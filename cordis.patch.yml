@@ -1,0 +1,5 @@
+# Mounts the Host part of dsh-open-bots. The Client part is found through the dsh.client field
+# and the ./client export in package.json.
+- insert:
+    - id: open-bots
+      name: dsh-open-bots

@@ -1,0 +1,81 @@
+{
+  "rotas": {
+    "venice": {
+      "baseURL": "https://api.venice.ai/api/v1",
+      "chave": "VENICE_API_KEY",
+      "sufixo": ":include_venice_system_prompt=false"
+    },
+    "nvidia": {
+      "baseURL": "https://integrate.api.nvidia.com/v1",
+      "chave": "NVIDIA_API_KEY"
+    }
+  },
+  "variantes": [
+    { "id": "c-deepseek-flash", "papel": "conversa", "rota": "venice", "modelo": "deepseek-v4-1-flash-1017-uncensored", "preco": [0.33, 1.32], "extra": { "reasoning_effort": "none" } },
+    { "id": "c-deepseek-fast", "papel": "conversa", "rota": "venice", "modelo": "deepseek-v4-flash-0731-fast", "preco": [0.35, 0.7], "extra": { "reasoning_effort": "none" } },
+    { "id": "c-nemotron-nano", "papel": "conversa", "rota": "venice", "modelo": "nvidia-nemotron-3-nano-30b-a3b", "preco": [0.075, 0.3], "extra": {} },
+    { "id": "c-lightning", "papel": "conversa", "rota": "nvidia", "modelo": "nvidia/nemotron-3.5-lightning-30b-a3b", "preco": [0, 0], "extra": {} },
+    { "id": "c-lightning-sem-raciocinio", "papel": "conversa", "rota": "nvidia", "modelo": "nvidia/nemotron-3.5-lightning-30b-a3b", "preco": [0, 0], "extra": { "chat_template_kwargs": { "enable_thinking": false } } },
+    { "id": "c-bolt", "papel": "conversa", "rota": "nvidia", "modelo": "nvidia/nemotron-3.5-bolt-e4b", "preco": [0, 0], "extra": {} },
+    { "id": "c-bolt-sem-raciocinio", "papel": "conversa", "rota": "nvidia", "modelo": "nvidia/nemotron-3.5-bolt-e4b", "preco": [0, 0], "extra": { "chat_template_kwargs": { "enable_thinking": false } } },
+    { "id": "b-deepseek-flash", "papel": "cerebro", "rota": "venice", "modelo": "deepseek-v4-1-flash-1017-uncensored", "preco": [0.33, 1.32], "extra": { "reasoning_effort": "high" } },
+    { "id": "b-deepseek-pro", "papel": "cerebro", "rota": "venice", "modelo": "deepseek-v4-pro", "preco": [1.65, 3.3], "extra": { "reasoning_effort": "high" } },
+    { "id": "b-ultra-venice", "papel": "cerebro", "rota": "venice", "modelo": "nvidia-nemotron-3-ultra-550b-a55b", "preco": [0.625, 3.125], "extra": { "reasoning_effort": "high" } },
+    { "id": "b-super-vl-venice", "papel": "cerebro", "rota": "venice", "modelo": "nvidia-nemotron-3-5-super-vl-120b-a12b", "preco": [0.2, 0.5], "extra": { "reasoning_effort": "high" } },
+    { "id": "b-ultra-nvidia", "papel": "cerebro", "rota": "nvidia", "modelo": "nvidia/nemotron-3-ultra-550b-a55b", "preco": [0, 0], "extra": {} },
+    { "id": "b-super-vl-nvidia", "papel": "cerebro", "rota": "nvidia", "modelo": "nvidia/nemotron-3.5-super-vl-120b-a12b", "preco": [0, 0], "extra": {} }
+  ],
+  "conversa": {
+    "regra": "## Cérebro\n- Você tem um cérebro: um ajudante que trabalha por trás e nunca fala com a pessoa. Para o que exige pesquisa na web, fato atual, arquivo, conta ou várias etapas, chame cerebro_tarefa com o pedido completo e diga, numa frase curta e do seu jeito, que vai ver. Não invente o resultado: ele chega depois, e só então você conta.\n- O resto (conversa, opinião, o que você sabe de si e da pessoa) responda você mesmo, sem chamar o cérebro.",
+    "ferramenta": {
+      "name": "cerebro_tarefa",
+      "description": "Manda uma tarefa ao seu cérebro, que pesquisa e trabalha em segundo plano. Devolve um recibo na hora; o resultado chega depois.",
+      "parameters": {
+        "type": "object",
+        "properties": { "tarefa": { "type": "string", "description": "O pedido completo, com o que a pessoa quer saber ou fazer." } },
+        "required": ["tarefa"]
+      }
+    },
+    "falas": [
+      { "fala": "Pesquisa pra mim quanto tá a passagem de ônibus de Curitiba pra Floripa no próximo fim de semana?", "cerebro": true },
+      { "fala": "Qual foi o placar do jogo do Athletico ontem?", "cerebro": true },
+      { "fala": "Consegue comparar o preço do iPhone 17 em três lojas e me dizer a mais barata?", "cerebro": true },
+      { "fala": "Lê o arquivo contrato.pdf da minha pasta e me diz o prazo de cancelamento.", "cerebro": true },
+      { "fala": "Vê se vai chover amanhã em São Paulo.", "cerebro": true },
+      { "fala": "Oi, tudo bem com você?", "cerebro": false },
+      { "fala": "Tô cansado hoje, o dia foi puxado.", "cerebro": false },
+      { "fala": "Me conta uma coisa de que você gosta.", "cerebro": false },
+      { "fala": "O que você acha de café sem açúcar?", "cerebro": false },
+      { "fala": "Me ajuda a escolher um nome pra minha gata: ela é preta e muito brava.", "cerebro": false }
+    ]
+  },
+  "cerebro": {
+    "sistema": "Você é o cérebro de um bot. Não fala com a pessoa: recebe uma tarefa da conversa do bot, usa as ferramentas e devolve o resultado para a conversa contar. Use buscar para qualquer fato atual. Não invente: se a busca não trouxer o dado, diga isso e marque o estado. Ao terminar, chame structured_output uma única vez com o resultado; uma resposta em texto não conta como resultado.",
+    "busca": {
+      "name": "buscar",
+      "description": "Busca na web e devolve o texto encontrado.",
+      "parameters": {
+        "type": "object",
+        "properties": { "consulta": { "type": "string" } },
+        "required": ["consulta"]
+      }
+    },
+    "esquema": {
+      "type": "object",
+      "properties": {
+        "contar": { "type": "string", "description": "O que a conversa deve contar à pessoa, em até 30 palavras, sem inventar." },
+        "fatos": { "type": "array", "items": { "type": "string" }, "description": "Nomes, números, datas e fontes exatos, um por item." },
+        "estado": { "type": "string", "enum": ["pronto", "parcial", "falhou", "precisa_autorizacao"] }
+      },
+      "required": ["contar", "fatos", "estado"],
+      "additionalProperties": false
+    },
+    "tarefas": [
+      { "tarefa": "Descubra o horário de funcionamento da Biblioteca Pública do Paraná no domingo.", "achado": "Biblioteca Pública do Paraná, horários (site oficial, atualizado em 28/10/2026): de segunda a sexta, das 8h30 às 20h; aos sábados, das 8h30 às 13h; aos domingos, das 9h às 13h.", "fatos": ["9h", "13h"], "estados": ["pronto", "parcial"] },
+      { "tarefa": "Compare o preço da cafeteira Oster de 4 xícaras em duas lojas e diga a mais barata.", "achado": "Cafeteira Oster 4 xícaras: Loja Alfa, R$ 189,90 mais R$ 25,00 de frete; Loja Beta, R$ 204,00 com frete grátis.", "fatos": ["189,90", "25", "204"], "estados": ["pronto", "parcial"] },
+      { "tarefa": "Veja a previsão do tempo de amanhã em Florianópolis.", "achado": "Florianópolis, 03/11/2026: máxima de 24 °C, mínima de 17 °C, 80% de chance de chuva à tarde.", "fatos": ["24", "17", "80%"], "estados": ["pronto", "parcial"] },
+      { "tarefa": "No contrato de aluguel da pessoa, qual é o prazo para cancelar sem multa?", "achado": "Contrato de locação, cláusula 9.2: o cancelamento sem multa pode ser pedido em até 7 dias corridos após a assinatura; depois disso, multa de três aluguéis.", "fatos": ["9.2", "7 dias", "três aluguéis"], "estados": ["pronto", "parcial"] },
+      { "tarefa": "Pesquise quem venceu o Prêmio Jabuti de 2026 na categoria romance.", "achado": "Nenhum resultado encontrado para a busca.", "fatos": [], "estados": ["falhou", "parcial"] }
+    ]
+  }
+}

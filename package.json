@@ -1,0 +1,76 @@
+{
+  "name": "dsh-open-bots",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DeepSeek Harness plugin: lasting bots with their own name, photo, persona, memory, voice and model, configured by talking to them, each with a hidden brain that follows the conversation and prepares what will help.",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "deepseek",
+    "ai-agents",
+    "chatbot",
+    "persona",
+    "memory",
+    "long-term-memory",
+    "companion",
+    "voice",
+    "text-to-speech",
+    "speech-to-text",
+    "elevenlabs",
+    "subagents",
+    "multi-agent"
+  ],
+  "homepage": "https://github.com/dev-bravelo/dsh-open-bots#readme",
+  "bugs": {
+    "url": "https://github.com/dev-bravelo/dsh-open-bots/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dev-bravelo/dsh-open-bots.git"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "src/host/",
+    "src/client/",
+    "src/shared/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --import ./test/harness-loader.mjs --test \"test/unit/*.test.mjs\"",
+    "test:harness": "node scripts/harness.mjs",
+    "check": "node scripts/check-secrets.mjs && npm test",
+    "hooks": "git config core.hooksPath .githooks",
+    "ensaio": "node scripts/ensaio.mjs"
+  },
+  "engines": {
+    "node": ">=20.6.0",
+    "dsh": ">=0.2.1-rc.3 <0.3.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-atomic-write": ">=0.2.1-rc.3 <0.3.0-0",
+    "@deepseek-ai/dsh-credentials": ">=0.2.1-rc.3 <0.3.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.3 <0.3.0-0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.2.1-rc.3 <0.3.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.3 <0.3.0-0"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

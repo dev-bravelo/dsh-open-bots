@@ -1,0 +1,3119 @@
+// Client part of dsh-open-bots (the screen). The Harness finds it through the dsh.client field and the
+// ./client export in package.json, and loads it as a plain script, not as an ES module: the file
+// registers itself with the screen loader (window.__ModuleLoader__), in the same format as the
+// official packages. Only react arrives through the factory's require; no internal Harness component
+// packages, which change without notice. Colors come from the theme's --dsw-alias-* tokens.
+//
+// What the screen has:
+// - the "Bots" panel: an icon in the sidebar list (sidebar.panellist) and the page in the main slot,
+//   with the leader highlighted, the list of the others with the start of their last message, the
+//   live state of each one and each bot's settings;
+// - the bot's photo next to the title of its conversation (conversation.session.header.actions) and
+//   in front of its conversation in the Harness conversation list (sidebar.session.row.leading);
+// - renaming a bot's conversation in the Harness list renames the bot.
+//
+// The data comes from the /api/open-bots/bots route, which waits for the next change (up to 25 s) and
+// is requested again right after. The last list is kept in the browser, so the panel opens instantly.
+window.__ModuleLoader__.load({
+  id: 'dsh-open-bots',
+  factory: (require) => {
+    const exports = {}
+    Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
+
+    const PANEL_ID = 'dsh-open-bots'
+    const CACHE_KEY = 'dsh-open-bots:lista'
+    const LAST_KEY = 'dsh-open-bots:ultimo'
+    const WAIT_MS = 25000
+    const PHOTO_SOURCE_MAX = 20 * 1024 * 1024
+    /** The model catalog is valid for one minute: a new key shows up without reloading the screen. */
+    const MODELS_TTL_MS = 60000
+    const PERMISSION_LABELS = { 'read-only': 'Só leitura', 'workspace-write': 'Escrita na pasta', 'danger-full-access': 'Acesso total' }
+    const MODULE_LABELS = {
+      roster: 'cadastro',
+      model: 'modelo por bot',
+      prompt: 'persona',
+      memory: 'memória',
+      tools: 'ferramentas dos bots',
+      messages: 'mensagens entre bots',
+      permission: 'permissão por bot',
+      appearance: 'fotos',
+      preview: 'última mensagem',
+      failures: 'erros para os bots',
+      voice: 'voz',
+      speech: 'fala dos bots',
+      voiceMode: 'conversa por voz',
+      api: 'canal da tela',
+    }
+    /** Parts that only work when the user turns on a Harness feature: waiting is not a problem. */
+    const OPTIONAL_MODULES = new Set(['voice'])
+
+    /** Address of a Host route relative to the page: works in the browser and in the app (dsh-app://app/). */
+    const apiUrl = (path) => new URL(path.replace(/^\//, ''), document.baseURI).href
+    /** The JSON body of a Host response; without JSON, the error says the plugin did not answer. */
+    async function readJson(response) {
+      try {
+        return await response.json()
+      } catch {
+        throw new Error(`O plugin não respondeu (HTTP ${response.status}).`)
+      }
+    }
+    const permissionLabel = (mode) => PERMISSION_LABELS[mode] ?? mode
+    const modelKey = (selection) => (selection ? `${selection.provider}/${selection.model}` : '')
+
+    /** Dark or light text over the color chosen for the avatar, by contrast. */
+    function inkFor(hex) {
+      const match = /^#([0-9a-f]{6})$/i.exec(hex ?? '')
+      if (!match) return undefined
+      const [r, g, b] = [0, 2, 4].map((i) => parseInt(match[1].slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.4 ? '#0f1115' : '#ffffff'
+    }
+
+    /** First letter of the name, whole even when it is a composed character. */
+    const initialOf = (name) => (Array.from((name ?? '').trim())[0] ?? '?').toUpperCase()
+
+    function readCache() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(CACHE_KEY) ?? 'null')
+        return saved && Array.isArray(saved.bots) ? saved : undefined
+      } catch {
+        return undefined
+      }
+    }
+    function readLast() {
+      try {
+        return localStorage.getItem(LAST_KEY) ?? ''
+      } catch {
+        return ''
+      }
+    }
+    function writeLast(id) {
+      try {
+        localStorage.setItem(LAST_KEY, id)
+      } catch {}
+    }
+    function writeCache(state) {
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ bots: state.bots, permissionModes: state.permissionModes, speaks: state.speaks }))
+      } catch {}
+    }
+
+    /**
+     * Screen state: the latest list from the Host, the connection and the model catalog. The list arrives
+     * through the response that waits for a change; an old response never overwrites a newer one, because
+     * only one request runs at a time.
+     */
+    function createStore(fetchImpl = (...args) => fetch(...args)) {
+      const cached = readCache()
+      let state = {
+        rev: '',
+        bots: cached?.bots ?? null,
+        permissionModes: cached?.permissionModes ?? [],
+        /** There is a voice for "Ouvir" (a speaking service, with a key). */
+        speaks: cached?.speaks === true,
+        modules: [],
+        notices: [],
+        /** Notices born in the screen itself, such as a rejected name. */
+        localNotices: [],
+        online: true,
+        loaded: Boolean(cached),
+        fresh: false,
+      }
+      const listeners = new Set()
+      const set = (patch) => {
+        state = { ...state, ...patch }
+        for (const listener of [...listeners]) listener()
+      }
+      let models
+      let modelsAt = 0
+
+      const store = {
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        getSnapshot: () => state,
+        botBySession: (sessionId) => (state.bots ?? []).find((bot) => bot.sessionId === sessionId),
+        /** The bot that owns a conversation, including one of its old conversations. */
+        botForSession: (sessionId) => (state.bots ?? []).find((bot) => bot.sessionId === sessionId || bot.previousSessions?.includes(sessionId)),
+        /** The voices a bot can use, with the current one (the first query already gives a voice to a bot without one). */
+        async voices(botId) {
+          const response = await fetchImpl(apiUrl(`api/open-bots/voices?bot=${encodeURIComponent(botId)}`), { cache: 'no-store' })
+          const body = await readJson(response)
+          if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+          return body
+        },
+        /** Requests the list non-stop until the signal aborts. With no connection, waits longer each time, up to 15 s. */
+        async run(signal) {
+          let failures = 0
+          while (!signal.aborted) {
+            try {
+              const query = state.rev ? `?since=${encodeURIComponent(state.rev)}&wait=${WAIT_MS}` : ''
+              const response = await fetchImpl(apiUrl(`api/open-bots/bots${query}`), { signal, cache: 'no-store' })
+              if (!response.ok) throw new Error(`HTTP ${response.status}`)
+              const body = await response.json()
+              failures = 0
+              // Came back on timeout, no change: nothing to redraw or rewrite.
+              if (body.rev && body.rev === state.rev && state.online) continue
+              set({
+                rev: body.rev ?? '',
+                bots: body.bots,
+                permissionModes: body.permissionModes ?? [],
+                speaks: body.speaks === true,
+                modules: body.modules ?? [],
+                notices: body.notices ?? [],
+                online: true,
+                loaded: true,
+                fresh: true,
+              })
+              if (body.bots) writeCache(state)
+            } catch (error) {
+              if (signal.aborted) return
+              failures += 1
+              if (state.online) set({ online: false })
+              await new Promise((resolve) => {
+                const timer = setTimeout(resolve, Math.min(1000 * 2 ** (failures - 1), 15000))
+                signal.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true })
+              })
+            }
+          }
+        },
+        /** An action on the roster; the new list arrives through the response that waits for a change. */
+        async act(action, fields) {
+          const response = await fetchImpl(apiUrl('api/open-bots/action'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action, ...fields }),
+          })
+          const body = await readJson(response)
+          if (!body.ok) throw new Error(body.error ?? 'A ação falhou.')
+          return body.value
+        },
+        /** A notice from the screen itself, alongside the plugin's notices (the last 5). */
+        notify(message) {
+          set({ localNotices: [...state.localNotices, { at: new Date().toISOString(), message }].slice(-5) })
+        },
+        /** The model catalog, kept for one minute. */
+        models() {
+          if (!models || Date.now() - modelsAt > MODELS_TTL_MS) {
+            modelsAt = Date.now()
+            models = fetchImpl(apiUrl('api/open-bots/models'), { cache: 'no-store' })
+              .then(async (response) => {
+                const body = await response.json()
+                if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+                return body
+              })
+              .catch((error) => {
+                models = undefined
+                throw error
+              })
+          }
+          return models
+        },
+      }
+      return store
+    }
+
+    /**
+     * Renaming a bot's conversation in the Harness list renames the bot. Only a title change counts, never
+     * a mere difference: the bot list and the conversation list arrive through different paths, and
+     * comparing the two at an arbitrary moment would undo a new name.
+     */
+    function createRenameSync(store, getList) {
+      const titles = new Map()
+      return function check() {
+        const byId = getList()?.byId ?? {}
+        for (const bot of store.getSnapshot().bots ?? []) {
+          const summary = byId[bot.sessionId]
+          if (!summary) continue
+          const title = (summary.title ?? '').trim()
+          const before = titles.get(bot.sessionId)
+          titles.set(bot.sessionId, title)
+          if (before === undefined || before === title || !title || title === bot.name) continue
+          store.act('updateIdentity', { id: bot.id, name: title, motivo: 'conversa renomeada na lista do Harness' }).catch((error) => {
+            store.notify(`A conversa virou "${title}", mas o bot continua ${bot.name}: ${error.message}`)
+          })
+        }
+      }
+    }
+
+    let React
+    let h
+
+    const CSS = `
+.dob-page{container-type:inline-size;box-sizing:border-box;height:100%;overflow:auto;color:var(--dsw-alias-label-primary);font-size:14px}
+.dob-inner{padding:30px 48px 48px}
+.dob-head{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.dob-h1{flex:1;margin:0;font-size:20px;line-height:28px;font-weight:500}
+.dob-offline{font-size:12px;color:var(--dsw-alias-state-warn-label)}
+.dob-primary,.dob-secondary,.dob-quiet{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+.dob-primary{border:0;border-radius:16px;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted)}
+.dob-primary:hover{background:var(--dsw-alias-button-primary-hover)}
+.dob-secondary{border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:transparent;color:inherit;padding:0 12px}
+.dob-quiet{border:0;border-radius:12px;background:transparent;color:var(--dsw-alias-label-secondary);padding:0 10px}
+.dob-primary:disabled,.dob-secondary:disabled,.dob-quiet:disabled{opacity:.45;cursor:default}
+.dob-secondary:hover,.dob-quiet:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-page button:disabled,.dob-page select:disabled{opacity:.5;cursor:default}
+.dob-page :focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+.dob-body{max-width:640px}
+.dob-hero{display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 0 14px}
+.dob-hero-open{display:flex;flex-direction:column;align-items:center;gap:6px;max-width:100%;padding:12px 20px 10px;border:0;border-radius:16px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.dob-hero-open:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-hero-open.dob-current{background:var(--dsw-alias-interactive-bg-active)}
+.dob-hero-face{position:relative;display:inline-grid}
+.dob-star{position:absolute;right:-3px;bottom:-3px;display:grid;place-items:center;width:22px;height:22px;box-sizing:border-box;border:2px solid var(--dsw-alias-bg-base);border-radius:50%;background:var(--dsw-alias-state-warn-primary);color:#fff}
+.dob-hero-name{max-width:100%;font-weight:500;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dob-hero .dob-meta{max-width:360px;text-align:center}
+.dob-hero .dob-quiet{height:28px;font-size:12px}
+.dob-hero .dob-settings{align-self:stretch;margin-left:0}
+.dob-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.dob-row{display:flex;align-items:center;border-radius:12px}
+.dob-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-open{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:10px 8px;border:0;border-radius:12px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.dob-text{display:flex;flex-direction:column;min-width:0}
+.dob-name{font-weight:500;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dob-title{font-weight:400;color:var(--dsw-alias-label-secondary)}
+.dob-meta{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dob-live{color:var(--dsw-alias-label-secondary)}
+.dob-dot{display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary);vertical-align:1px;animation:dob-pulse 1.6s ease-in-out infinite}
+@keyframes dob-pulse{50%{opacity:.3}}
+.dob-fail{color:var(--dsw-alias-label-secondary)}
+.dob-dot-fail{background:var(--dsw-alias-state-warn-primary);animation:none}
+.dob-row.dob-current{background:var(--dsw-alias-interactive-bg-active)}
+.dob-gear{opacity:0;flex:none;display:grid;place-items:center;width:32px;height:32px;margin-right:6px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+.dob-gear:hover,.dob-gear[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary)}
+.dob-row:hover .dob-gear,.dob-row:focus-within .dob-gear,.dob-gear[aria-expanded="true"]{opacity:1}
+@media (hover:none){.dob-gear{opacity:1}}
+.dob-new{flex:none;display:grid;place-items:center;width:32px;height:32px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.dob-new:hover{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary)}
+.dob-new:disabled{opacity:.45;cursor:default}
+.dob-new[data-failed]{color:var(--dsw-alias-state-warn-primary)}
+@media (hover:none){.dob-new,.dob-gear{width:40px;height:40px}}
+.dob-hero-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:4px}
+.dob-card{display:grid;grid-template-columns:96px minmax(0,1fr);gap:14px 16px;align-items:start;padding:16px;border:1px solid var(--dsw-alias-settings-card-stroke);border-radius:12px;background:var(--dsw-alias-settings-card-fill)}
+.dob-settings{margin:4px 0 10px 56px}
+.dob-form{margin-bottom:16px}
+.dob-label{font-size:13px;line-height:32px;color:var(--dsw-alias-label-secondary)}
+.dob-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.dob-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dob-select,.dob-input{box-sizing:border-box;height:32px;max-width:100%;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:inherit;font:inherit;font-size:13px}
+.dob-input{width:100%}
+.dob-select{align-self:flex-start;min-width:240px}
+.dob-inline .dob-select{min-width:0;flex:1 1 200px}
+.dob-inline .dob-select.dob-speed{flex:0 0 auto;width:auto}
+textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
+.dob-help{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dob-warn{color:var(--dsw-alias-state-warn-label)}
+.dob-error{color:var(--dsw-alias-state-error-primary)}
+.dob-actions{grid-column:1/-1;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dob-status{margin-left:auto;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.dob-quiet.dob-danger{color:var(--dsw-alias-state-error-primary)}
+.dob-danger-solid{display:inline-flex;align-items:center;height:32px;padding:0 14px;border:0;border-radius:12px;background:var(--dsw-alias-state-error-primary);color:#fff;font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap}
+.dob-danger-solid:disabled{opacity:.45;cursor:default}
+.dob-confirm{grid-column:1/-1;display:flex;flex-direction:column;gap:12px;margin-top:4px;padding:14px;border:1px solid var(--dsw-alias-state-error-primary);border-radius:12px}
+.dob-confirm p{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+.dob-confirm strong{color:var(--dsw-alias-label-primary);font-weight:600}
+.dob-confirm-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dob-more{display:flex;flex-direction:column;gap:8px;min-width:0}
+.dob-more-toggle{align-self:flex-start;height:28px;padding:0 8px;font-size:12px}
+.dob-more-body{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;min-width:0}
+.dob-more-modes{display:flex;flex-wrap:wrap;gap:4px;padding:3px;border-radius:10px;background:var(--dsw-alias-interactive-bg-hover);align-self:flex-start;max-width:100%}
+.dob-more-mode{height:28px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.dob-more-mode.dob-on{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-weight:500;box-shadow:0 0 0 1px var(--dsw-alias-border-l1)}
+.dob-more-query{flex:1 1 160px;min-width:0}
+.dob-more-design{display:flex;flex-direction:column;gap:6px}
+.dob-more-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.dob-more-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1)}
+.dob-more-row:first-child{border-top:0}
+.dob-more-text{display:flex;flex-direction:column;min-width:0;flex:1 1 160px}
+.dob-more-name{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:13px;font-weight:500;line-height:20px}
+.dob-more-about{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dob-more-tag{font-size:11px;font-weight:400;line-height:16px;padding:0 6px;border-radius:6px;border:1px solid currentColor;color:var(--dsw-alias-label-tertiary)}
+.dob-more-tag.dob-warn{color:var(--dsw-alias-state-warn-label)}
+.dob-more-actions{display:flex;align-items:center;gap:4px;flex:none}
+.dob-voice-listen{height:32px}
+.dob-flash{margin:0 0 8px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+.dob-flash:empty{margin:0}
+.dob-notices{margin:0 0 16px;padding:10px 12px;border-radius:12px;background:var(--dsw-alias-state-warn-tertiary);font-size:13px;line-height:20px}
+.dob-notices summary{cursor:pointer;color:var(--dsw-alias-state-warn-label);font-weight:500}
+.dob-notices ul{margin:6px 0 0;padding-left:18px}
+.dob-empty{padding:48px 0;text-align:center;color:var(--dsw-alias-label-secondary)}
+.dob-empty p{margin:0 0 12px}
+.dob-skel{display:flex;align-items:center;gap:12px;padding:10px 8px}
+.dob-skel i{display:block;border-radius:6px;background:var(--dsw-alias-bg-skeleton)}
+.dob-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@container (max-width:560px){.dob-inner{padding:24px 16px}.dob-card{grid-template-columns:minmax(0,1fr);gap:6px}.dob-label{line-height:20px}.dob-settings{margin-left:0}}
+@media (prefers-reduced-motion:reduce){.dob-dot{animation:none}}
+`
+
+    function useStore(store) {
+      return React.useSyncExternalStore(store.subscribe, store.getSnapshot)
+    }
+
+    function Icon({ size = 16, path }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, path)
+    }
+    /** Panel icon: a simple robot head, in the stroke of the sidebar icons. */
+    function BotsIcon({ size }) {
+      return Icon({
+        size,
+        path: [h('rect', { key: 'r', x: 2.5, y: 5, width: 11, height: 8.5, rx: 2.5 }), h('path', { key: 'p', d: 'M8 5V2.5M6 9h.01M10 9h.01M6 11.5h4' })],
+      })
+    }
+    const SlidersIcon = () =>
+      Icon({
+        path: [
+          h('path', { key: 'p', d: 'M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6' }),
+          h('circle', { key: 'a', cx: 10, cy: 4.5, r: 1.5 }),
+          h('circle', { key: 'b', cx: 6, cy: 11.5, r: 1.5 }),
+        ],
+      })
+    const StarIcon = () =>
+      h('svg', { width: 11, height: 11, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true }, h('path', { d: 'M8 1.5l1.9 4.1 4.5.5-3.3 3.1.9 4.4L8 11.4l-4 2.2.9-4.4L1.6 6.1l4.5-.5z' }))
+    const PlusIcon = () => Icon({ size: 14, path: h('path', { d: 'M8 3v10M3 8h10' }) })
+    /** New conversation: the square with a pencil, the usual "new chat" sign of other apps. */
+    const NewChatIcon = () =>
+      Icon({
+        path: [
+          h('path', { key: 'q', d: 'M13.5 8.5v3a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3' }),
+          h('path', { key: 'l', d: 'M11.7 2.3a1.27 1.27 0 0 1 1.8 1.8L8.4 9.2l-2.4.6.6-2.4z' }),
+        ],
+      })
+
+    /** What the new conversation keeps and what it leaves behind: said on the button, so nobody fears losing anything. */
+    const freshHint = (bot) =>
+      `Começa uma conversa do zero com ${bot.name}. A conversa de agora fica guardada na lista, e ${bot.name} continua com a memória, os arquivos e as rotinas.`
+
+    /**
+     * New conversation with the bot: creates and opens it right away, like the "new chat" of other apps.
+     * Nothing is lost, so it asks for no confirmation. A failure stays on the button itself and in the
+     * plugin's notices.
+     */
+    function NewChatButton({ bot, store, onCreated, className, label = true }) {
+      const [busy, setBusy] = React.useState(false)
+      const [failure, setFailure] = React.useState('')
+      async function start() {
+        setBusy(true)
+        setFailure('')
+        try {
+          const fresh = await store.act('newConversation', { id: bot.id })
+          if (fresh?.sessionId) onCreated(fresh)
+        } catch (error) {
+          setFailure(error.message)
+          store.notify(`A conversa nova de ${bot.name} não abriu: ${error.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+      const text = busy ? 'Abrindo…' : failure ? 'Tentar de novo' : 'Nova conversa'
+      return h(
+        'button',
+        {
+          type: 'button',
+          className,
+          disabled: busy,
+          'aria-busy': busy || undefined,
+          'aria-label': `Nova conversa com ${bot.name}`,
+          title: failure ? `Não abriu: ${failure}` : freshHint(bot),
+          'data-failed': failure ? true : undefined,
+          onClick: start,
+        },
+        h(NewChatIcon),
+        label ? h('span', { className: 'dob-new-label' }, text) : null,
+      )
+    }
+    /** The header button lives outside the plugin's screens: its style goes to the page once. */
+    const HEAD_CSS = `
+.dob-head-new{display:inline-flex;align-items:center;gap:6px;height:28px;margin-left:6px;padding:0 10px;border:1px solid var(--dsw-alias-settings-card-stroke);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:1;white-space:nowrap;cursor:pointer}
+.dob-head-new:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dob-head-new:disabled{opacity:.5;cursor:default}
+.dob-head-new[data-failed]{color:var(--dsw-alias-state-warn-primary)}
+.dob-head-new:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+@media (max-width:640px){.dob-head-new{width:32px;padding:0;justify-content:center}.dob-head-new .dob-new-label{display:none}}
+`
+
+    /** Avatar: the photo, or the shape with color and emoji, or the initial of the name. */
+    function Avatar({ bot, size }) {
+      // Remembers which address failed: a new photo tries again.
+      const [broken, setBroken] = React.useState('')
+      const look = bot.appearance ?? {}
+      const radius = look.shape === 'quadrado' ? Math.round(size * 0.18) : look.shape === 'arredondado' ? Math.round(size * 0.32) : '50%'
+      const base = { flex: 'none', width: size, height: size, borderRadius: radius, overflow: 'hidden', display: 'grid', placeItems: 'center' }
+      if (bot.photoUrl && broken !== bot.photoUrl) {
+        // The frame crops the photo by shape (clip-path): cropping by the rounded border did not work on the
+        // photo in the trial, and clip-path did.
+        const clipPath = radius === '50%' ? 'circle(50%)' : `inset(0 round ${radius}px)`
+        return h('span', { style: { ...base, clipPath } }, h('img', { src: apiUrl(bot.photoUrl), alt: '', width: size, height: size, style: { display: 'block', width: '100%', height: '100%', objectFit: 'cover' }, onError: () => setBroken(bot.photoUrl) }))
+      }
+      const background = look.color || 'var(--dsw-alias-interactive-bg-active)'
+      const color = inkFor(look.color) ?? 'var(--dsw-alias-label-secondary)'
+      const text = look.emoji || initialOf(bot.name)
+      return h('span', { 'aria-hidden': true, style: { ...base, background, color, fontSize: Math.round(size * (look.emoji ? 0.55 : 0.42)), fontWeight: 500, lineHeight: 1 } }, text)
+    }
+
+    function Notices({ state }) {
+      const waiting = state.modules.filter((entry) => entry.state !== 'ativo' && !OPTIONAL_MODULES.has(entry.name))
+      // Internal notices stay in the Harness log and go to the bots; only the user's are shown here.
+      const notices = [...state.notices.filter((notice) => notice.user).slice(-10), ...state.localNotices].sort((a, b) => (a.at < b.at ? 1 : -1))
+      if (!waiting.length && !notices.length) return null
+      const lines = [
+        ...waiting.map((entry) => {
+          const what = MODULE_LABELS[entry.name] ?? entry.name
+          return `A parte "${what}" está indisponível agora.`
+        }),
+        ...notices.map((notice) => notice.message),
+      ]
+      return h(
+        'details',
+        { className: 'dob-notices', open: waiting.length > 0 },
+        h('summary', null, `Avisos do plugin (${lines.length})`),
+        h('ul', null, lines.map((line, i) => h('li', { key: i }, line))),
+      )
+    }
+
+    function NewBotForm({ store, onDone }) {
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const nameRef = React.useRef(null)
+      React.useEffect(() => nameRef.current?.focus(), [])
+      async function submit(event) {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        setBusy(true)
+        setError('')
+        try {
+          await store.act('create', { name: data.get('name'), title: data.get('title'), description: data.get('description') })
+          onDone()
+        } catch (failure) {
+          setError(failure.message)
+          setBusy(false)
+        }
+      }
+      const field = (label, input) => [h('label', { key: `l${label}`, className: 'dob-label', htmlFor: input.props.id }, label), h('div', { key: `f${label}`, className: 'dob-field' }, input)]
+      return h(
+        'form',
+        { className: 'dob-card dob-form', onSubmit: submit, onKeyDown: (event) => event.key === 'Escape' && onDone(), 'aria-label': 'Novo bot' },
+        field('Nome', h('input', { id: 'dob-novo-nome', name: 'name', className: 'dob-input', required: true, maxLength: 60, ref: nameRef, autoComplete: 'off' })),
+        field('Título', h('input', { id: 'dob-novo-titulo', name: 'title', className: 'dob-input', maxLength: 80, placeholder: 'como pesquisadora ou revisor de código', autoComplete: 'off' })),
+        field('Para que serve', h('textarea', { id: 'dob-novo-descricao', name: 'description', className: 'dob-input', maxLength: 500 })),
+        h(
+          'div',
+          { className: 'dob-actions' },
+          h('button', { type: 'submit', className: 'dob-primary', disabled: busy }, busy ? 'Criando…' : 'Criar bot'),
+          h('button', { type: 'button', className: 'dob-quiet', onClick: onDone }, 'Cancelar'),
+          h('span', { className: `dob-status${error ? ' dob-error' : ''}`, role: 'status' }, error || 'O bot novo se apresenta na conversa dele.'),
+        ),
+      )
+    }
+
+    function BotSettings({ bot, state, store, onClose, onRemoved = () => {} }) {
+      const [busy, setBusy] = React.useState(false)
+      const [message, setMessage] = React.useState({ text: '', error: false })
+      const [catalog, setCatalog] = React.useState({ loading: true })
+      const [confirming, setConfirming] = React.useState(false)
+      const fileRef = React.useRef(null)
+      const cancelRef = React.useRef(null)
+      // The confirmation opens with focus on "Cancelar": the safe path is the easiest one.
+      React.useEffect(() => {
+        if (confirming) cancelRef.current?.focus()
+      }, [confirming])
+      React.useEffect(() => {
+        let live = true
+        store.models().then(
+          (value) => live && setCatalog({ value }),
+          (error) => live && setCatalog({ error: error.message }),
+        )
+        return () => {
+          live = false
+        }
+      }, [store])
+
+      const leaderWithOthers = bot.leader && (state.bots?.length ?? 0) > 1
+
+      /**
+       * Deletes the bot. The result goes to a status line of the panel, which stays in view when the
+       * settings disappear; only a conversation that did not leave the list becomes a plugin notice.
+       */
+      async function removeBot() {
+        const result = await store.act('remove', { id: bot.id })
+        const archived = result?.archived ?? 0
+        const missed = result?.notArchived ?? 0
+        onRemoved(`${bot.name} foi apagado. ${archived === 1 ? '1 conversa saiu' : `${archived} conversas saíram`} da lista.`)
+        if (missed) store.notify(`${missed === 1 ? '1 conversa' : `${missed} conversas`} de ${bot.name} não ${missed === 1 ? 'pôde' : 'puderam'} sair da lista e ${missed === 1 ? 'ficou' : 'ficaram'} como conversa comum.`)
+      }
+
+      async function run(label, task) {
+        setBusy(true)
+        setMessage({ text: `${label}…`, error: false })
+        try {
+          await task()
+          setMessage({ text: 'Salvo.', error: false })
+        } catch (error) {
+          setMessage({ text: error.message, error: true })
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      function choosePhoto(event) {
+        const file = event.currentTarget.files?.[0]
+        event.currentTarget.value = ''
+        if (!file) return
+        if (file.size > PHOTO_SOURCE_MAX) return setMessage({ text: 'A imagem passa de 20 MB.', error: true })
+        run('Guardando a foto', async () => {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => resolve(reader.result)
+            reader.onerror = () => reject(new Error('Não consegui ler a imagem.'))
+            reader.readAsDataURL(file)
+          })
+          await store.act('setAppearance', { id: bot.id, foto: dataUrl, motivo: 'foto escolhida no painel' })
+        })
+      }
+
+      const value = catalog.value
+      const current = modelKey(bot.model)
+      const options = []
+      if (value) {
+        options.push(h('option', { key: '', value: '' }, `Padrão do usuário (${modelKey(value.default)})`))
+        const listed = new Set()
+        for (const provider of value.providers) {
+          const children = provider.models.map((model) => {
+            listed.add(`${provider.id}/${model.id}`)
+            return h('option', { key: model.id, value: `${provider.id}/${model.id}` }, model.name === model.id ? model.id : `${model.name} (${model.id})`)
+          })
+          if (children.length) options.push(h('optgroup', { key: provider.id, label: provider.id }, children))
+        }
+        if (current && !listed.has(current)) options.push(h('option', { key: 'fora', value: current }, `${current} (fora do catálogo)`))
+      }
+      const effective = bot.model ?? value?.default
+      const images = value && effective ? value.providers.find((p) => p.id === effective.provider)?.models.find((m) => m.id === effective.model)?.images : undefined
+
+      function chooseModel(event) {
+        const key = event.currentTarget.value
+        const slash = key.indexOf('/')
+        const model = key ? { provider: key.slice(0, slash), model: key.slice(slash + 1) } : null
+        run('Trocando o modelo', () => store.act('setModel', { id: bot.id, model }))
+      }
+
+      const regionId = `dob-ajustes-${bot.id}`
+      return h(
+        'div',
+        {
+          id: regionId,
+          role: 'group',
+          'aria-label': `Ajustes de ${bot.name}`,
+          className: 'dob-card dob-settings',
+          onKeyDown: (event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              onClose()
+            }
+          },
+        },
+        h('span', { className: 'dob-label' }, 'Foto'),
+        h(
+          'div',
+          { className: 'dob-field' },
+          h(
+            'div',
+            { className: 'dob-inline' },
+            h(Avatar, { bot, size: 40 }),
+            h('button', { type: 'button', className: 'dob-secondary', disabled: busy, onClick: () => fileRef.current?.click() }, 'Escolher imagem…'),
+            bot.appearance?.photo
+              ? h('button', { type: 'button', className: 'dob-quiet', disabled: busy, onClick: () => run('Tirando a foto', () => store.act('setAppearance', { id: bot.id, foto: 'nenhuma', motivo: 'foto tirada no painel' })) }, 'Tirar foto')
+              : null,
+            h('input', { ref: fileRef, type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', className: 'dob-hidden', tabIndex: -1, 'aria-hidden': true, onChange: choosePhoto }),
+          ),
+          h('p', { className: 'dob-help' }, 'PNG, JPEG, WebP ou GIF. O plugin guarda uma miniatura.'),
+        ),
+        h('label', { className: 'dob-label', htmlFor: `${regionId}-modelo` }, 'Modelo'),
+        h(
+          'div',
+          { className: 'dob-field' },
+          catalog.error
+            ? h('p', { className: 'dob-help dob-error' }, `Não consegui ler o catálogo: ${catalog.error}`)
+            : h('select', { id: `${regionId}-modelo`, className: 'dob-select', value: current, disabled: busy || !value, onChange: chooseModel }, value ? options : h('option', { value: current }, 'Carregando modelos…')),
+          images === false
+            ? h('p', { className: 'dob-help dob-warn' }, 'Este modelo não lê imagens: uma foto mandada na conversa não chega ao bot. Use "Escolher imagem" aqui.')
+            : null,
+        ),
+        h('label', { className: 'dob-label', htmlFor: `${regionId}-permissao` }, 'Permissão'),
+        h(
+          'div',
+          { className: 'dob-field' },
+          h(
+            'select',
+            {
+              id: `${regionId}-permissao`,
+              className: 'dob-select',
+              value: bot.permission ?? '',
+              disabled: busy || !state.permissionModes.length,
+              onChange: (event) => {
+                const mode = event.currentTarget.value || null
+                run('Trocando a permissão', () => store.act('setPermission', { id: bot.id, permission: mode, motivo: 'escolhida no painel' }))
+              },
+            },
+            h('option', { value: '' }, 'Padrão do usuário'),
+            state.permissionModes.map((mode) => h('option', { key: mode, value: mode }, permissionLabel(mode))),
+            bot.permission && !state.permissionModes.includes(bot.permission) ? h('option', { value: bot.permission }, `${bot.permission} (fora do perfil)`) : null,
+          ),
+          h('p', { className: 'dob-help' }, 'Limitar vale na hora e nas conversas novas deste bot.'),
+        ),
+        h('label', { className: 'dob-label', htmlFor: `${regionId}-voz` }, 'Voz'),
+        h(VoiceField, { bot, store, regionId, disabled: busy }),
+        confirming
+          ? h(
+              'div',
+              { className: 'dob-confirm', role: 'group', 'aria-label': `Apagar ${bot.name}` },
+              h(
+                'p',
+                null,
+                h('strong', null, `Apagar ${bot.name}?`),
+                ` Somem o perfil, a memória própria, as skills, os arquivos e as fotos de ${bot.name}, e as conversas dele saem da lista. A memória sobre você, que os outros bots leem, fica. Não dá para desfazer.`,
+              ),
+              h(
+                'div',
+                { className: 'dob-confirm-actions' },
+                h('button', { type: 'button', className: 'dob-danger-solid', disabled: busy, onClick: () => run('Apagando', () => removeBot()) }, busy ? 'Apagando…' : 'Apagar de vez'),
+                h('button', { type: 'button', ref: cancelRef, className: 'dob-secondary', disabled: busy, onClick: () => setConfirming(false) }, 'Cancelar'),
+                h('span', { className: `dob-status${message.error ? ' dob-error' : ''}`, role: 'status' }, message.text),
+              ),
+            )
+          : h(
+              'div',
+              { className: 'dob-actions' },
+              bot.leader ? null : h('button', { type: 'button', className: 'dob-secondary', disabled: busy, onClick: () => run('Trocando o líder', () => store.act('setLeader', { id: bot.id })) }, 'Tornar líder'),
+              // The leader only leaves when another bot takes over; if it is the only one, it can leave.
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dob-quiet dob-danger',
+                  disabled: busy || leaderWithOthers,
+                  title: leaderWithOthers ? 'Torne outro bot líder antes de apagar este.' : undefined,
+                  onClick: () => (setMessage({ text: '', error: false }), setConfirming(true)),
+                },
+                'Apagar bot',
+              ),
+              h('span', { className: `dob-status${message.error ? ' dob-error' : ''}`, role: 'status' }, leaderWithOthers && !message.text ? 'Para apagar o líder, torne outro bot líder antes.' : message.text),
+            ),
+      )
+    }
+
+    /** Second line of a bot: working, the start of the last message, or the model and the permission. */
+    function metaOf(bot, running) {
+      if (running) return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), 'Trabalhando…')
+      // The failure is explained by the bot or the leader; here there is only a signal, with the reason in the title.
+      if (bot.failure) return h('span', { className: 'dob-fail', title: bot.failure.reason }, h('span', { className: 'dob-dot dob-dot-fail', 'aria-hidden': true }), 'Não respondeu agora')
+      if (bot.lastMessage?.text) return bot.lastMessage.text
+      return [bot.sessionId ? null : 'Sem conversa ainda', bot.model ? bot.model.model : 'Modelo padrão', bot.permission ? permissionLabel(bot.permission) : null].filter(Boolean).join(' · ')
+    }
+    const settingsLabel = (bot) => `Ajustes de ${bot.name}`
+    /** How long a short confirmation stays at the top of the panel. */
+    const FLASH_MS = 8000
+
+    /** The leader highlighted at the top: big photo with the badge, name, title and last message. */
+    function LeaderHero({ bot, running, current, expanded, onToggle, onOpen, newChat, children }) {
+      const toggleRef = React.useRef(null)
+      return h(
+        'section',
+        { className: 'dob-hero', 'aria-label': 'Bot líder' },
+        h(
+          'button',
+          { type: 'button', className: `dob-hero-open${current ? ' dob-current' : ''}`, disabled: !bot.sessionId, onClick: onOpen, title: bot.description || undefined },
+          h('span', { className: 'dob-hero-face' }, h(Avatar, { bot, size: 64 }), h('span', { className: 'dob-star', title: 'Líder' }, h(StarIcon))),
+          h('span', { className: 'dob-hero-name' }, bot.name, bot.title ? h('span', { className: 'dob-title' }, ` · ${bot.title}`) : null, h('span', { className: 'dob-hidden' }, ', líder')),
+          h('span', { className: 'dob-meta' }, metaOf(bot, running)),
+        ),
+        h(
+          'div',
+          { className: 'dob-hero-actions' },
+          newChat('texto'),
+          h(
+            'button',
+            { type: 'button', ref: toggleRef, className: 'dob-quiet', 'aria-expanded': expanded, 'aria-controls': `dob-ajustes-${bot.id}`, 'aria-label': settingsLabel(bot), onClick: onToggle },
+            h(SlidersIcon),
+            'Ajustes',
+          ),
+        ),
+        expanded ? children(() => (onToggle(), toggleRef.current?.focus())) : null,
+      )
+    }
+
+    function BotRow({ bot, running, current, expanded, onToggle, onOpen, newChat, children }) {
+      const gearRef = React.useRef(null)
+      return h(
+        'li',
+        null,
+        h(
+          'div',
+          { className: `dob-row${current ? ' dob-current' : ''}` },
+          h(
+            'button',
+            { type: 'button', className: 'dob-open', disabled: !bot.sessionId, onClick: onOpen, title: bot.description || undefined },
+            h(Avatar, { bot, size: 36 }),
+            h(
+              'span',
+              { className: 'dob-text' },
+              h('span', { className: 'dob-name' }, bot.name, bot.title ? h('span', { className: 'dob-title' }, ` · ${bot.title}`) : null),
+              h('span', { className: 'dob-meta' }, metaOf(bot, running)),
+            ),
+          ),
+          newChat('icone'),
+          h(
+            'button',
+            {
+              type: 'button',
+              ref: gearRef,
+              className: 'dob-gear',
+              'aria-expanded': expanded,
+              'aria-controls': `dob-ajustes-${bot.id}`,
+              'aria-label': settingsLabel(bot),
+              title: 'Ajustes',
+              onClick: onToggle,
+            },
+            h(SlidersIcon),
+          ),
+        ),
+        expanded ? children(() => (onToggle(), gearRef.current?.focus())) : null,
+      )
+    }
+
+    function BotsPage({ store, openSession, useSessions, useSessionStatus }) {
+      const state = useStore(store)
+      const statuses = useSessionStatus ? useSessionStatus((s) => s) : undefined
+      const byId = useSessions ? useSessions((s) => s.byId) : undefined
+      const [expanded, setExpanded] = React.useState(null)
+      const [creating, setCreating] = React.useState(false)
+      /** A short confirmation (such as "foi apagado", "deleted"), which disappears by itself. */
+      const [flash, setFlash] = React.useState('')
+      React.useEffect(() => {
+        if (!flash) return undefined
+        const timer = setTimeout(() => setFlash(''), FLASH_MS)
+        return () => clearTimeout(timer)
+      }, [flash])
+      const [last, setLast] = React.useState(readLast)
+      const open = (bot) => {
+        if (!bot.sessionId) return
+        writeLast(bot.id)
+        setLast(bot.id)
+        openSession(bot.sessionId)
+      }
+      const running = (sessionId) => Boolean(sessionId && (statuses?.get?.(sessionId)?.running ?? byId?.[sessionId]?.running))
+      // Leader first; the others in creation order, as the roster keeps them.
+      const bots = state.bots ? [...state.bots].sort((a, b) => Number(b.leader) - Number(a.leader)) : null
+
+      let body
+      if (!bots && !state.loaded) {
+        body = h('div', { 'aria-busy': true, 'aria-label': 'Carregando os bots' }, [0, 1, 2].map((i) => h('div', { key: i, className: 'dob-skel' }, h('i', { style: { width: 36, height: 36, borderRadius: '50%' } }), h('i', { style: { width: 160 + i * 40, height: 12 } }))))
+      } else if (!bots) {
+        body = h('div', { className: 'dob-empty' }, h('p', null, 'O cadastro de bots está indisponível agora. Veja os avisos acima.'))
+      } else if (!bots.length) {
+        body = h('div', { className: 'dob-empty' }, h('p', null, 'Nenhum bot ainda.'), creating ? null : h('button', { type: 'button', className: 'dob-secondary', onClick: () => setCreating(true) }, 'Criar bot'))
+      } else {
+        const props = (bot) => ({
+          key: bot.id,
+          bot,
+          running: running(bot.sessionId),
+          current: last === bot.id,
+          expanded: expanded === bot.id,
+          onToggle: () => setExpanded((shown) => (shown === bot.id ? null : bot.id)),
+          onOpen: () => open(bot),
+          // Always in view, next to the bot: starting from scratch is not hidden in the settings.
+          newChat: (form) => h(NewChatButton, { bot, store, label: form === 'texto', className: form === 'texto' ? 'dob-quiet' : 'dob-new', onCreated: open }),
+        })
+        const settings = (bot) => (close) => h(BotSettings, { bot, state, store, onClose: close, onRemoved: setFlash })
+        const leader = bots.find((bot) => bot.leader)
+        const others = bots.filter((bot) => bot !== leader)
+        body = [
+          leader ? h(LeaderHero, props(leader), settings(leader)) : null,
+          others.length ? h('ul', { key: 'lista', className: 'dob-list', 'aria-label': 'Outros bots' }, others.map((bot) => h(BotRow, props(bot), settings(bot)))) : null,
+        ]
+      }
+
+      return h(
+        'div',
+        { className: 'dob-page' },
+        h('style', null, CSS),
+        h(
+          'div',
+          { className: 'dob-inner' },
+          h(
+            'div',
+            { className: 'dob-head' },
+            h('h1', { className: 'dob-h1' }, 'Bots'),
+            state.online ? null : h('span', { className: 'dob-offline', role: 'status' }, 'Sem conexão com o plugin. Tentando de novo…'),
+            state.bots ? h('button', { type: 'button', className: 'dob-primary', onClick: () => setCreating(true), disabled: creating }, h(PlusIcon), 'Novo bot') : null,
+          ),
+          h(Notices, { state }),
+          h('p', { className: 'dob-flash', role: 'status' }, flash),
+          h('div', { className: 'dob-body' }, creating ? h(NewBotForm, { store, onDone: () => setCreating(false) }) : null, body),
+        ),
+      )
+    }
+
+    /** Photo and title of the bot next to the title of its conversation; nothing in ordinary conversations. */
+    function HeaderBadge({ store, sessionId }) {
+      useStore(store)
+      const bot = store.botBySession(sessionId)
+      if (!bot) return null
+      return h(
+        'span',
+        { style: { display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 4, fontSize: 13, color: 'var(--dsw-alias-label-secondary)' }, title: bot.description || bot.name },
+        h(Avatar, { bot, size: 20 }),
+        bot.title ? h('span', null, bot.title) : null,
+      )
+    }
+
+    /** "Nova conversa" in the header of a bot's conversation, right after its photo. */
+    function HeaderNewChat({ store, openSession, sessionId }) {
+      // Only redraws when the bot of this conversation changes; ordinary conversations never.
+      const who = React.useSyncExternalStore(store.subscribe, () => {
+        const bot = store.botBySession(sessionId)
+        return bot ? `${bot.id}\n${bot.name}` : ''
+      })
+      const bot = who ? store.botBySession(sessionId) : undefined
+      if (!bot) return null
+      return h(NewChatButton, {
+        bot,
+        store,
+        className: 'dob-head-new',
+        onCreated: (fresh) => {
+          writeLast(fresh.id)
+          openSession(fresh.sessionId)
+        },
+      })
+    }
+
+    /** Bot photo in place of the status dot of the conversation row, in the Harness list. */
+    function RowAvatar({ store, sessionId }) {
+      // Only redraws when what the row shows changes; rows that are not bots never.
+      const look = React.useSyncExternalStore(store.subscribe, () => {
+        const bot = store.botBySession(sessionId)
+        return bot ? JSON.stringify([bot.name, bot.photoUrl, bot.appearance]) : ''
+      })
+      const bot = look ? store.botBySession(sessionId) : undefined
+      return bot ? h(Avatar, { bot, size: 16 }) : null
+    }
+
+    /** The bytes of a text in base64. */
+    function fromBase64(text) {
+      const binary = atob(text)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      return bytes
+    }
+    /** Whole audios kept to listen again without spending credit. */
+    const REPLAYS = 8
+
+    /**
+     * The MediaSource that plays streamed MP3 in this browser: the usual one (desktop, Android) or
+     * ManagedMediaSource, the only one the iPhone has (iOS 17.1 onward; Chrome on the iPhone uses the same
+     * engine). null when none plays MP3: then speech goes in whole segments. On 2026-11-02 voice mode on
+     * the iPhone listened and transcribed but did not speak: `new MediaSource()` does not exist there.
+     */
+    function streamingSource(scope = globalThis) {
+      for (const name of ['MediaSource', 'ManagedMediaSource']) {
+        const Source = scope[name]
+        if (typeof Source === 'function' && Source.isTypeSupported?.('audio/mpeg')) return () => new Source()
+      }
+      return null
+    }
+    /** The browser refused to play without a tap from the person (autoplay rule). */
+    const blockedPlay = (error) => error?.name === 'NotAllowedError'
+    /** One tenth of a second of silence (WAV, 8 kHz, mono), to unlock sound without playing anything. */
+    function silentWav() {
+      const samples = 800
+      const bytes = new Uint8Array(44 + samples * 2)
+      const view = new DataView(bytes.buffer)
+      const text = (at, value) => [...value].forEach((char, i) => (bytes[at + i] = char.charCodeAt(0)))
+      text(0, 'RIFF')
+      view.setUint32(4, 36 + samples * 2, true)
+      text(8, 'WAVEfmt ')
+      view.setUint32(16, 16, true)
+      view.setUint16(20, 1, true)
+      view.setUint16(22, 1, true)
+      view.setUint32(24, 8000, true)
+      view.setUint32(28, 16000, true)
+      view.setUint16(32, 2, true)
+      view.setUint16(34, 16, true)
+      text(36, 'data')
+      view.setUint32(40, samples * 2, true)
+      return `data:audio/wav;base64,${toBase64(bytes.buffer)}`
+    }
+
+    /** Adjusts an <audio> for voice: speed without changing pitch, and no AirPlay (ManagedMediaSource requires it). */
+    function voiceAudio(audio, src, speed) {
+      audio.disableRemotePlayback = true
+      audio.defaultPlaybackRate = speed
+      audio.playbackRate = speed
+      audio.preservesPitch = true
+      audio.src = src
+      return audio
+    }
+
+    /**
+     * An MP3 audio stream: each piece goes to the MediaSource as soon as it arrives, and the <audio> starts
+     * playing with the first one, at the given speed, without changing pitch. finish() says nothing more is
+     * coming; the end of the audio calls onEnded. Serves "Ouvir" and each voice-mode reply. If the browser
+     * refuses the sound without a tap, it calls onBlocked, and retry() tries again (inside the tap).
+     * audio: the voice mode's <audio>, a single one for the conversation (the iPhone unlocks sound per
+     * element, with a tap); it is only taken when this reply starts playing, and until then the pieces wait.
+     */
+    function createMp3Stream({ audio = null, makeAudio, makeMedia, mediaUrl, speed = 1, held = false, onPlaying = () => {}, onEnded = () => {}, onError = () => {}, onBlocked = onError }) {
+      audio ??= makeAudio()
+      const queue = []
+      const chunks = []
+      let media = null
+      let src = null
+      let buffer = null
+      let started = false
+      let finished = false
+      const pump = () => {
+        if (!buffer || buffer.updating) return
+        if (queue.length) return buffer.appendBuffer(queue.shift())
+        if (finished && media.readyState === 'open') media.endOfStream()
+      }
+      /** Attaches a new MediaSource to the <audio> and starts feeding it. */
+      const attach = () => {
+        media = makeMedia()
+        src = mediaUrl(media)
+        media.addEventListener(
+          'sourceopen',
+          () => {
+            buffer = media.addSourceBuffer('audio/mpeg')
+            buffer.addEventListener('updateend', pump)
+            pump()
+          },
+          { once: true },
+        )
+        voiceAudio(audio, src, speed)
+        audio.onplaying = () => onPlaying()
+        audio.onended = () => onEnded()
+        audio.onerror = () => onError(new Error('O áudio não tocou.'))
+      }
+      const play = () => Promise.resolve(audio.play()).catch((error) => (blockedPlay(error) ? onBlocked(error) : onError(error)))
+      const begin = () => {
+        if (started || held || !chunks.length) return
+        started = true
+        attach()
+        play()
+      }
+      return {
+        get src() {
+          return src
+        },
+        audio,
+        chunks,
+        get started() {
+          return started
+        },
+        push(bytes) {
+          queue.push(bytes)
+          chunks.push(bytes)
+          pump()
+          begin()
+        },
+        /** The end of a segment: in streaming nothing changes, the audio just goes on. */
+        cut() {},
+        /** Tries to play again after a block; called inside a tap from the person. */
+        retry() {
+          if (started) play()
+        },
+        /** While held, the audio gathers the pieces and only plays when released: the voice-mode queue. */
+        release() {
+          held = false
+          if (finished && !chunks.length) return onEnded()
+          begin()
+        },
+        finish() {
+          finished = true
+          // With no piece there is nothing to play: it ends at once (or when released).
+          if (!chunks.length) return held ? undefined : onEnded()
+          pump()
+        },
+        stop() {
+          // One that has not played yet does not touch the <audio>: it may be holding another reply.
+          if (!started) return
+          audio.onended = audio.onerror = audio.onplaying = null
+          audio.pause()
+        },
+      }
+    }
+
+    /**
+     * The same reply without streaming, for a browser that does not play MP3 through MediaSource: the
+     * pieces of each segment (one sentence or more, until the provider marks its end with cut()) become a
+     * file, which plays whole; the segments play in order, in the same <audio> (unlocked by one tap, valid
+     * for all). Same interface as createMp3Stream.
+     */
+    function createMp3Clips({ audio: shared = null, makeAudio, toUrl, revoke, speed = 1, held = false, onPlaying = () => {}, onEnded = () => {}, onError = () => {}, onBlocked = onError }) {
+      const chunks = []
+      const ready = []
+      let piece = []
+      let audio = null
+      let playing = null
+      let started = false
+      let finished = false
+      let stopped = false
+      let over = false
+      const end = () => {
+        if (over) return
+        over = true
+        onEnded()
+      }
+      const play = () => Promise.resolve(audio.play()).catch((error) => (blockedPlay(error) ? onBlocked(error) : onError(error)))
+      const next = () => {
+        if (stopped || held || playing) return
+        if (!ready.length) return finished ? end() : undefined
+        playing = ready.shift()
+        // The voice mode's <audio> (or its own) is only taken now, when this reply starts playing.
+        audio ??= shared ?? makeAudio()
+        audio.onplaying = () => onPlaying()
+        audio.onerror = () => {
+          stop()
+          onError(new Error('O áudio não tocou.'))
+        }
+        audio.onended = () => {
+          revoke(playing)
+          playing = null
+          next()
+        }
+        voiceAudio(audio, playing, speed)
+        started = true
+        play()
+      }
+      function stop() {
+        stopped = true
+        // Only touches the <audio> if it is playing a segment of this reply: it may belong to another one.
+        if (audio && playing) {
+          audio.onended = audio.onerror = audio.onplaying = null
+          audio.pause()
+        }
+        if (playing) revoke(playing)
+        playing = null
+        ready.splice(0).forEach(revoke)
+      }
+      const cut = () => {
+        if (!piece.length) return
+        ready.push(toUrl(piece))
+        piece = []
+        next()
+      }
+      return {
+        src: null,
+        get audio() {
+          return audio
+        },
+        chunks,
+        get started() {
+          return started
+        },
+        push(bytes) {
+          piece.push(bytes)
+          chunks.push(bytes)
+        },
+        cut,
+        retry() {
+          if (playing) play()
+        },
+        release() {
+          held = false
+          next()
+        },
+        finish() {
+          finished = true
+          // What arrived without the end marked (the connection dropped) plays anyway.
+          cut()
+          next()
+        },
+        stop,
+      }
+    }
+
+    /**
+     * Whoever plays the bots' voice: one audio at a time on the whole screen. Each button reads its state
+     * from here: 'parado', 'carregando', 'tocando' or 'erro' (with the message). The bot's speed applies
+     * when playing, without changing pitch.
+     *
+     * Streaming (2026-11-01): the Host gives an address with a single-use token, the screen talks directly
+     * to the provider and plays each MP3 piece as soon as it arrives (MediaSource), without waiting for the
+     * whole audio. The provider marks the end of each segment (is_final_audio_for_turn). Without streaming
+     * (provider without streaming, or browser without MediaSource for MP3), the Host sends the reply in
+     * whole pieces, and the next one is requested while the current one plays. Audio that finished whole is
+     * kept: listening again costs no credit.
+     */
+    function createSpeaker({
+      fetchImpl = (...args) => fetch(...args),
+      makeAudio = () => new Audio(),
+      makeSocket = (url) => new WebSocket(url),
+      makeMedia = () => streamingSource()(),
+      canStream = () => typeof WebSocket !== 'undefined' && Boolean(streamingSource()),
+      toUrl = (bytes, type = 'audio/mpeg') => URL.createObjectURL(new Blob(Array.isArray(bytes) ? bytes : [bytes], { type })),
+      mediaUrl = (media) => URL.createObjectURL(media),
+      revoke = (url) => URL.revokeObjectURL(url),
+    } = {}) {
+      const IDLE = { state: 'parado', message: '' }
+      const listeners = new Set()
+      const states = new Map()
+      const replays = new Map()
+      let current = null
+      const set = (key, state, message = '') => {
+        if (state === 'parado') states.delete(key)
+        else states.set(key, { state, message })
+        for (const listener of [...listeners]) listener()
+      }
+      async function ask(body) {
+        const response = await fetchImpl(apiUrl('api/open-bots/speak'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        const answer = await readJson(response)
+        if (!response.ok) throw new Error(answer.error ?? `HTTP ${response.status}`)
+        return answer
+      }
+      const fetchPart = (request, part) => ask({ ...request, part })
+      function remember(key, chunks, speed) {
+        const old = replays.get(key)
+        if (old) revoke(old.url)
+        replays.delete(key)
+        replays.set(key, { url: toUrl(chunks), speed })
+        while (replays.size > REPLAYS) {
+          const [oldest, entry] = replays.entries().next().value
+          revoke(entry.url)
+          replays.delete(oldest)
+        }
+      }
+      function stop() {
+        if (!current) return
+        const { key, audio, urls, done, stream } = current
+        current = null
+        audio?.pause()
+        done?.()
+        urls.forEach(revoke)
+        if (stream?.src) revoke(stream.src)
+        set(key, 'parado')
+      }
+      /** Plays as a stream: each MP3 piece goes to the MediaSource as soon as it arrives from the provider. */
+      function playStream(run, body) {
+        return new Promise((resolve, reject) => {
+          const { url, voice, texts } = body.stream
+          const speed = Number(body.speed) || 1
+          let finals = 0
+          let socket = null
+          const close = () => {
+            if (!socket) return
+            socket.onmessage = socket.onclose = socket.onerror = null
+            try {
+              socket.close()
+            } catch {}
+            socket = null
+          }
+          const fail = (message) => {
+            close()
+            reject(new Error(message))
+          }
+          run.done = () => {
+            close()
+            resolve()
+          }
+          const complete = () => finals >= texts.length
+          const player = createMp3Stream({
+            makeAudio,
+            makeMedia,
+            mediaUrl,
+            speed,
+            onPlaying: () => current === run && set(run.key, 'tocando'),
+            onEnded: () => {
+              close()
+              if (complete()) remember(run.key, player.chunks, speed)
+              resolve()
+            },
+            onError: (error) => fail(error?.message ?? 'O áudio não tocou.'),
+          })
+          // The stream address only exists when it starts playing: it is read on stop.
+          run.stream = player
+          run.audio = player.audio
+          socket = makeSocket(url)
+          socket.onopen = () => {
+            socket.send(JSON.stringify({ voices: [voice], context_id: 'ouvir' }))
+            texts.forEach((text, index) => socket.send(JSON.stringify({ inputs: [{ text, voice_id: voice, new_turn: index === 0 }], flush: true, context_id: 'ouvir' })))
+          }
+          socket.onmessage = (event) => {
+            let message
+            try {
+              message = JSON.parse(event.data)
+            } catch {
+              return
+            }
+            if (message.audio) player.push(fromBase64(message.audio))
+            else if (message.is_final_audio_for_turn) {
+              finals += 1
+              if (complete()) {
+                close()
+                player.finish()
+              }
+            } else if (message.error) fail(`A voz não veio: ${message.message ?? message.error}`)
+          }
+          socket.onclose = () => {
+            if (!complete()) fail('A conexão com o serviço de voz caiu antes do fim.')
+          }
+          socket.onerror = () => {}
+        })
+      }
+      function playOne(run, url, speed) {
+        return new Promise((resolve, reject) => {
+          const audio = voiceAudio(makeAudio(), url, speed)
+          run.audio = audio
+          run.done = resolve
+          audio.onended = resolve
+          audio.onerror = () => reject(new Error('O áudio não tocou.'))
+          Promise.resolve(audio.play()).then(() => current === run && set(run.key, 'tocando'), reject)
+        })
+      }
+      async function play(key, request) {
+        stop()
+        const run = { key, audio: null, done: null, urls: [] }
+        current = run
+        set(key, 'carregando')
+        try {
+          // Already heard in full: plays the stored one, without asking again.
+          const saved = replays.get(key)
+          if (saved) {
+            await playOne(run, saved.url, saved.speed)
+            if (current === run) stop()
+            return
+          }
+          if (canStream()) {
+            const body = await ask({ ...request, stream: true })
+            if (current !== run) return
+            if (body.stream) {
+              await playStream(run, body)
+              if (current === run) stop()
+              return
+            }
+          }
+          let next = fetchPart(request, 0)
+          const chunks = []
+          let speed = 1
+          while (next) {
+            const body = await next
+            if (current !== run) return
+            next = body.part + 1 < body.parts ? fetchPart(request, body.part + 1) : null
+            // The next piece may fail while this one plays: the error shows up when its turn comes.
+            next?.catch(() => {})
+            const bytes = fromBase64(body.audio)
+            chunks.push(bytes)
+            speed = Number(body.speed) || 1
+            const url = toUrl(bytes, body.mime || 'audio/mpeg')
+            run.urls.push(url)
+            await playOne(run, url, speed)
+            if (current !== run) return
+          }
+          remember(key, chunks, speed)
+          stop()
+        } catch (error) {
+          if (current !== run) return
+          stop()
+          set(key, 'erro', error?.message ?? String(error))
+        }
+      }
+      return {
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        stateOf: (key) => states.get(key) ?? IDLE,
+        /** Plays, or stops if this same audio is already playing or loading. */
+        toggle(key, request) {
+          if (current?.key === key) return stop()
+          play(key, request)
+        },
+        stop,
+      }
+    }
+
+    const SpeakerIcon = () =>
+      Icon({ size: 15, path: [h('path', { key: 'b', d: 'M2.5 6.2h2.3L8 3.5v9L4.8 9.8H2.5z' }), h('path', { key: 'w', d: 'M10.6 5.6a3.4 3.4 0 0 1 0 4.8M12.5 3.8a6 6 0 0 1 0 8.4' })] })
+    const StopIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true }, h('rect', { x: 4, y: 4, width: 8, height: 8, rx: 1.5 }))
+    const SpinIcon = () => Icon({ size: 15, path: h('path', { d: 'M8 2.5a5.5 5.5 0 1 1-5.5 5.5' }) })
+
+    /** The style of "Ouvir" in the reply's action row: same size and colors as its official buttons. */
+    const LISTEN_CSS = `
+.dob-listen{display:inline-flex;align-items:center;justify-content:center;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));padding:6px;border:none;border-radius:var(--dsw-radius-sm);background:0 0;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+.dob-listen svg{width:calc(15px + var(--dsh-content-font-delta,0px));height:calc(15px + var(--dsh-content-font-delta,0px))}
+.dob-listen:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+.dob-listen:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+.dob-listen[data-state="tocando"],.dob-listen[data-state="carregando"]{color:var(--dsw-alias-label-primary)}
+.dob-listen[data-state="erro"]{color:var(--dsw-alias-state-warn-label)}
+.dob-listen[data-state="carregando"] svg{animation:dob-spin .9s linear infinite}
+@keyframes dob-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.dob-listen[data-state="carregando"] svg{animation:none}}
+`
+
+    /**
+     * "Ouvir" on each reply (official slot conversation.chat.assistant-actions): plays the reply in the
+     * bot's voice, or in the default voice in an ordinary conversation, and the same button stops it.
+     * Without a speaking voice service (with a key), it does not appear.
+     */
+    function ListenAction({ messageId, sessionId, store, speaker }) {
+      const bot = React.useSyncExternalStore(store.subscribe, () => store.botForSession(sessionId))
+      const speaks = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().speaks)
+      const status = React.useSyncExternalStore(speaker.subscribe, () => speaker.stateOf(messageId))
+      if (!speaks || !messageId) return null
+      const active = status.state === 'tocando' || status.state === 'carregando'
+      const label = active ? 'Parar' : status.state === 'erro' ? `Ouvir de novo (falhou: ${status.message})` : bot ? `Ouvir na voz de ${bot.name}` : 'Ouvir em voz alta'
+      return h(
+        'button',
+        // The label already changes (Ouvir/Parar): adding aria-pressed as well would make the screen reader
+        // say "Parar, pressionado".
+        { type: 'button', className: 'dob-listen', 'aria-label': label, title: label, 'data-state': status.state, onClick: () => speaker.toggle(messageId, { sessionId, messageId }) },
+        status.state === 'carregando' ? h(SpinIcon) : status.state === 'tocando' ? h(StopIcon) : h(SpeakerIcon),
+      )
+    }
+
+    const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
+    const speedLabel = (speed) => `${String(speed).replace('.', ',')}x${speed === 1 ? ' (normal)' : ''}`
+
+    /** The bot's voice in the settings: the voice (the cast first), the speed and a sample to listen to. */
+    function VoiceField({ bot, store, regionId, disabled }) {
+      const [options, setOptions] = React.useState({ loading: true })
+      const [message, setMessage] = React.useState({ text: '', error: false })
+      const [saving, setSaving] = React.useState(false)
+      const speaker = store.speaker
+      // One sample per voice: switching voice stops the previous sample, and "Ouvir" plays the new one.
+      const sampleKey = `amostra:${bot.id}:${options.value?.current?.id ?? ''}`
+      const status = React.useSyncExternalStore(speaker?.subscribe ?? noSubscribe, () => speaker?.stateOf(sampleKey))
+      const load = React.useCallback(() => {
+        let live = true
+        store.voices(bot.id).then(
+          (value) => live && setOptions({ value }),
+          (error) => live && setOptions({ error: error.message }),
+        )
+        return () => {
+          live = false
+        }
+      }, [store, bot.id])
+      React.useEffect(load, [load])
+      React.useEffect(() => () => speaker?.stateOf(sampleKey).state !== 'parado' && speaker?.stop(), [speaker, sampleKey])
+      if (options.error) return h('p', { className: 'dob-help dob-warn' }, options.error)
+      const value = options.value
+      async function save(fields, label) {
+        setSaving(true)
+        setMessage({ text: `${label}…`, error: false })
+        try {
+          await store.act('setVoice', { id: bot.id, ...fields, motivo: 'escolhida no painel' })
+          setMessage({ text: 'Salvo.', error: false })
+          load()
+        } catch (error) {
+          setMessage({ text: error.message, error: true })
+        } finally {
+          setSaving(false)
+        }
+      }
+      const voice = value?.current
+      const listed = !value || !voice || value.voices.some((item) => item.id === voice.id)
+      const optionOf = (item) => h('option', { key: item.id, value: item.id }, item.usedBy ? `${item.name} · usada por ${item.usedBy}` : item.name)
+      const cast = value?.voices.filter((item) => item.cast) ?? []
+      const others = value?.voices.filter((item) => !item.cast) ?? []
+      const speeds = voice && !SPEEDS.includes(voice.speed) ? [...SPEEDS, voice.speed].sort((a, b) => a - b) : SPEEDS
+      const playing = status?.state === 'tocando' || status?.state === 'carregando'
+      const off = disabled || saving || !value
+      return h(
+        'div',
+        { className: 'dob-field' },
+        h(
+          'div',
+          { className: 'dob-inline' },
+          h(
+            'select',
+            {
+              id: `${regionId}-voz`,
+              className: 'dob-select',
+              value: voice?.id ?? '',
+              disabled: off,
+              onChange: (event) => save({ voice: event.currentTarget.value }, 'Trocando a voz'),
+            },
+            value
+              ? [
+                  listed ? null : h('option', { key: 'fora', value: voice.id }, `${voice.name || voice.id} (fora da conta)`),
+                  cast.length && others.length ? h('optgroup', { key: 'elenco', label: 'Elenco' }, cast.map(optionOf)) : cast.map(optionOf),
+                  others.length ? h('optgroup', { key: 'outras', label: 'Outras vozes da conta' }, others.map(optionOf)) : null,
+                ]
+              : h('option', { value: '' }, 'Carregando vozes…'),
+          ),
+          h(
+            'select',
+            {
+              className: 'dob-select dob-speed',
+              'aria-label': 'Velocidade da voz',
+              value: voice ? String(voice.speed) : '1',
+              disabled: off,
+              onChange: (event) => save({ speed: Number(event.currentTarget.value) }, 'Trocando a velocidade'),
+            },
+            speeds.map((speed) => h('option', { key: speed, value: String(speed) }, speedLabel(speed))),
+          ),
+          speaker
+            ? h(
+                'button',
+                { type: 'button', className: 'dob-secondary', disabled: off, onClick: () => speaker.toggle(sampleKey, { sample: { botId: bot.id, voice: voice?.id } }) },
+                playing ? h(StopIcon) : h(SpeakerIcon),
+                playing ? 'Parar' : 'Ouvir',
+              )
+            : null,
+        ),
+        h(
+          'p',
+          { className: `dob-help${message.error || status?.state === 'erro' ? ' dob-error' : ''}`, role: 'status' },
+          message.text || (status?.state === 'erro' ? status.message : value ? `Pela ${value.provider.name}. Vale no "Ouvir" de cada resposta e na conversa por voz.` : ''),
+        ),
+        value ? h(MoreVoices, { bot, store, provider: value.provider, disabled: off, onChanged: load }) : null,
+      )
+    }
+
+    /**
+     * A sample player for the voice list: only one plays at a time, nothing plays by itself and everything
+     * stops when the list goes away. play(key, source) receives an address or a function that returns it.
+     */
+    function usePreviewPlayer() {
+      const [playing, setPlaying] = React.useState('')
+      const audioRef = React.useRef(null)
+      // The turn of each request: a sample that finishes loading after another click does not play.
+      const turnRef = React.useRef(0)
+      const stop = React.useCallback(() => {
+        turnRef.current += 1
+        audioRef.current?.pause()
+        audioRef.current = null
+        setPlaying('')
+      }, [])
+      React.useEffect(() => stop, [stop])
+      const toggle = React.useCallback(
+        async (key, source) => {
+          if (playing === key) return stop()
+          stop()
+          const turn = turnRef.current
+          setPlaying(key)
+          try {
+            const src = typeof source === 'function' ? await source() : source
+            if (turnRef.current !== turn) return
+            const audio = new Audio(src)
+            audioRef.current = audio
+            audio.onended = () => audioRef.current === audio && stop()
+            await audio.play()
+          } catch {
+            stop()
+          }
+        },
+        [playing, stop],
+      )
+      return { playing, toggle, stop }
+    }
+
+    const genderLabel = (value) => ({ female: 'feminina', male: 'masculina', neutral: 'neutra' })[value] ?? value
+    const ageLabel = (value) => ({ young: 'jovem', middle_aged: 'meia-idade', old: 'madura' })[value] ?? value
+    // The library labels come in English; the common ones become Portuguese (agreeing with "voz", which is feminine).
+    const accentLabel = (value) => ({ brazilian: 'brasileira', 'pt-brazilian': 'brasileira', european: 'de Portugal', portuguese: 'de Portugal', american: 'americana', british: 'britânica', spanish: 'espanhola', latin: 'latina' })[value] ?? value
+    const styleLabel = (value) => ({ calm: 'calma', casual: 'descontraída', confident: 'confiante', deep: 'grave', warm: 'calorosa', professional: 'profissional', young: 'jovial', serious: 'séria', soft: 'suave', energetic: 'enérgica', hyped: 'animada', cute: 'meiga', friendly: 'simpática', formal: 'formal', husky: 'rouca', smooth: 'suave', whispery: 'sussurrada', raspy: 'áspera', bright: 'brilhante', mature: 'madura' })[value] ?? value
+    const rateLabel = (rate) => `custa ${String(rate).replace('.', ',')}x`
+    /** With "Mais vozes" open, the list of what the bot found or created is re-read at this interval. */
+    const REFRESH_MORE_MS = 15_000
+
+    /**
+     * "Mais vozes" in the bot's settings: search the provider's library and create by description. It is
+     * the same thing the bot does through the conversation (bot_voice): the voices it found and the previews
+     * it created show up here, for the user to listen to and choose. Listening and searching are free;
+     * whatever spends credit or takes a slot says so on the button.
+     */
+    function MoreVoices({ bot, store, provider, disabled, onChanged }) {
+      const [open, setOpen] = React.useState(false)
+      const [mode, setMode] = React.useState('biblioteca')
+      const [state, setState] = React.useState({ found: null, previews: [], description: '' })
+      const [query, setQuery] = React.useState('')
+      const [gender, setGender] = React.useState('')
+      const [describe, setDescribe] = React.useState('')
+      const [sample, setSample] = React.useState('')
+      const [busy, setBusy] = React.useState('')
+      const [note, setNote] = React.useState({ text: '', error: false })
+      const player = usePreviewPlayer()
+      const urls = React.useRef(new Map())
+      const regionId = `dob-mais-vozes-${bot.id}`
+      // Previews play from a local address, made once per preview and undone on close.
+      React.useEffect(
+        () => () => {
+          for (const url of urls.current.values()) URL.revokeObjectURL?.(url)
+          urls.current.clear()
+        },
+        [],
+      )
+      const refresh = React.useCallback(async () => {
+        try {
+          const value = await store.act('voicePreviews', { id: bot.id })
+          setState({ found: value?.found ?? null, previews: value?.previews ?? [], description: value?.description ?? '' })
+          return value
+        } catch (error) {
+          setNote({ text: error.message, error: true })
+        }
+      }, [store, bot.id])
+      React.useEffect(() => {
+        if (!open) return player.stop()
+        // On opening with previews waiting for a choice, shows their tab.
+        refresh().then((value) => value?.previews?.length && setMode('criar'))
+        // The bot may search or create previews through the conversation while the section is open.
+        const timer = setInterval(refresh, REFRESH_MORE_MS)
+        return () => clearInterval(timer)
+      }, [open, refresh])
+
+      async function run(label, task, done) {
+        setBusy(label)
+        setNote({ text: `${label}…`, error: false })
+        try {
+          const result = await task()
+          setNote({ text: done(result), error: false })
+        } catch (error) {
+          setNote({ text: error.message, error: true })
+        } finally {
+          setBusy('')
+        }
+      }
+      const search = (event) => {
+        event.preventDefault()
+        run(
+          'Buscando',
+          async () => {
+            const found = await store.act('voiceLibrary', { id: bot.id, busca: query, genero: gender })
+            setState((current) => ({ ...current, found }))
+            return found
+          },
+          (found) => (found.voices.length ? `${found.voices.length} vozes. Ouça antes de usar; ouvir não gasta nada.` : 'Nenhuma voz com essa busca. Tente outras palavras.'),
+        )
+      }
+      const adopt = (voice) =>
+        run(
+          'Trocando a voz',
+          async () => {
+            player.stop()
+            await store.act('voiceAdopt', { id: bot.id, voice: voice.id })
+            onChanged()
+          },
+          () => `${bot.name} agora fala com a voz ${voice.name}.${voice.rate > 1 ? ` Ela ${rateLabel(voice.rate)} por caractere.` : ''}`,
+        )
+      const design = (event) => {
+        event.preventDefault()
+        run(
+          'Gerando as prévias',
+          async () => {
+            player.stop()
+            await store.act('voiceDesign', { id: bot.id, descricao: describe, amostra: sample })
+            for (const url of urls.current.values()) URL.revokeObjectURL?.(url)
+            urls.current.clear()
+            await refresh()
+          },
+          () => 'Prévias prontas. Ouça e escolha uma; elas valem por 30 minutos.',
+        )
+      }
+      const keep = (preview) =>
+        run(
+          'Salvando a voz',
+          async () => {
+            player.stop()
+            await store.act('voiceKeep', { id: bot.id, previa: preview.n })
+            onChanged()
+            await refresh()
+          },
+          () => `Voz salva na conta e em uso por ${bot.name}.`,
+        )
+      const previewSource = (preview) => async () => {
+        const key = `${preview.at}:${preview.n}`
+        const known = urls.current.get(key)
+        if (known) return known
+        const { audio, mime } = await store.act('voicePreview', { id: bot.id, previa: preview.n })
+        const url = URL.createObjectURL(new Blob([fromBase64(audio)], { type: mime }))
+        urls.current.set(key, url)
+        return url
+      }
+      const off = disabled || Boolean(busy)
+      const listen = (key, source, label) =>
+        h(
+          'button',
+          { type: 'button', className: 'dob-quiet dob-voice-listen', disabled: !source, 'aria-label': `${player.playing === key ? 'Parar' : 'Ouvir'} ${label}`, onClick: () => player.toggle(key, source) },
+          player.playing === key ? h(StopIcon) : h(SpeakerIcon),
+          player.playing === key ? 'Parar' : 'Ouvir',
+        )
+      const voiceRow = (voice) => {
+        const about = [genderLabel(voice.gender), ageLabel(voice.age), accentLabel(voice.accent), styleLabel(voice.descriptive)].filter(Boolean).join(' · ')
+        return h(
+          'li',
+          { key: voice.id, className: 'dob-more-row' },
+          h(
+            'span',
+            { className: 'dob-more-text' },
+            h('span', { className: 'dob-more-name' }, voice.name, voice.rate > 1 ? h('span', { className: 'dob-more-tag dob-warn' }, rateLabel(voice.rate)) : null, voice.owned ? h('span', { className: 'dob-more-tag' }, 'na conta') : null),
+            about ? h('span', { className: 'dob-more-about' }, about) : null,
+          ),
+          h(
+            'span',
+            { className: 'dob-more-actions' },
+            listen(`lib:${voice.id}`, voice.preview, voice.name),
+            h('button', { type: 'button', className: 'dob-secondary', disabled: off, onClick: () => adopt(voice) }, 'Usar'),
+          ),
+        )
+      }
+
+      return h(
+        'div',
+        { className: 'dob-more' },
+        h(
+          'button',
+          { type: 'button', className: 'dob-quiet dob-more-toggle', 'aria-expanded': open, 'aria-controls': regionId, onClick: () => setOpen((value) => !value) },
+          open ? null : h(PlusIcon),
+          open ? 'Fechar mais vozes' : 'Mais vozes',
+        ),
+        open
+          ? h(
+              'div',
+              { id: regionId, className: 'dob-more-body' },
+              h(
+                'div',
+                { className: 'dob-more-modes', role: 'radiogroup', 'aria-label': 'Como achar a voz' },
+                [
+                  ['biblioteca', `Da biblioteca da ${provider.name}`],
+                  ['criar', 'Criar por descrição'],
+                ].map(([key, label]) =>
+                  h('button', { key, type: 'button', role: 'radio', 'aria-checked': mode === key, className: `dob-more-mode${mode === key ? ' dob-on' : ''}`, onClick: () => setMode(key) }, label),
+                ),
+              ),
+              mode === 'biblioteca'
+                ? h(
+                    React.Fragment,
+                    null,
+                    h(
+                      'form',
+                      { className: 'dob-inline', onSubmit: search },
+                      h('input', { className: 'dob-input dob-more-query', value: query, maxLength: 100, placeholder: 'em inglês: calm, narrator, deep…', 'aria-label': 'Buscar voz na biblioteca (em inglês)', onChange: (event) => setQuery(event.currentTarget.value) }),
+                      h(
+                        'select',
+                        { className: 'dob-select dob-speed', value: gender, 'aria-label': 'Gênero da voz', onChange: (event) => setGender(event.currentTarget.value) },
+                        h('option', { value: '' }, 'Qualquer'),
+                        h('option', { value: 'feminina' }, 'Feminina'),
+                        h('option', { value: 'masculina' }, 'Masculina'),
+                      ),
+                      h('button', { type: 'submit', className: 'dob-secondary', disabled: off }, 'Buscar'),
+                    ),
+                    state.found
+                      ? h(
+                          React.Fragment,
+                          null,
+                          h('p', { className: 'dob-help' }, state.found.query ? `Busca "${state.found.query}"${state.found.language ? `, em "${state.found.language}"` : ''}.` : `As mais usadas${state.found.language ? ` em "${state.found.language}"` : ''}.`, ' Usar uma voz da biblioteca não ocupa vaga da conta.'),
+                          state.found.voices.length ? h('ul', { className: 'dob-more-list', 'aria-label': 'Vozes da biblioteca' }, state.found.voices.map(voiceRow)) : null,
+                        )
+                      : null,
+                  )
+                : h(
+                    React.Fragment,
+                    null,
+                    h(
+                      'form',
+                      { className: 'dob-more-design', onSubmit: design },
+                      h('label', { className: 'dob-help', htmlFor: `${regionId}-descricao` }, 'Como é a voz? Escreva em inglês: língua nativa e sotaque, gênero e idade, persona, emoção, timbre e ritmo.'),
+                      h('textarea', {
+                        id: `${regionId}-descricao`,
+                        className: 'dob-input',
+                        value: describe,
+                        maxLength: 1000,
+                        rows: 3,
+                        placeholder: 'Native Brazilian Portuguese. Female, 30s. Warm, calm narrator. Soft timbre, relaxed pace.',
+                        onChange: (event) => setDescribe(event.currentTarget.value),
+                      }),
+                      h('label', { className: 'dob-help', htmlFor: `${regionId}-amostra` }, 'Texto que as prévias falam (opcional, de 100 a 1000 caracteres).'),
+                      h('textarea', { id: `${regionId}-amostra`, className: 'dob-input', value: sample, maxLength: 1000, rows: 2, onChange: (event) => setSample(event.currentTarget.value) }),
+                      h('div', { className: 'dob-inline' }, h('button', { type: 'submit', className: 'dob-secondary', disabled: off || describe.trim().length < 20 }, busy === 'Gerando as prévias' ? 'Gerando…' : 'Gerar 3 prévias · gasta crédito')),
+                    ),
+                    state.previews.length
+                      ? h(
+                          React.Fragment,
+                          null,
+                          h('p', { className: 'dob-help' }, 'Prévias prontas. Salvar uma ocupa uma vaga de voz da conta.'),
+                          h(
+                            'ul',
+                            { className: 'dob-more-list', 'aria-label': 'Prévias da voz' },
+                            state.previews.map((preview) =>
+                              h(
+                                'li',
+                                { key: preview.n, className: 'dob-more-row' },
+                                h('span', { className: 'dob-more-text' }, h('span', { className: 'dob-more-name' }, `Prévia ${preview.n}`), h('span', { className: 'dob-more-about' }, `${Math.round(preview.seconds)} s`)),
+                                h(
+                                  'span',
+                                  { className: 'dob-more-actions' },
+                                  listen(`previa:${preview.n}`, previewSource(preview), `a prévia ${preview.n}`),
+                                  h('button', { type: 'button', className: 'dob-secondary', disabled: off, onClick: () => keep(preview) }, 'Usar esta'),
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      : null,
+                  ),
+              h('p', { className: `dob-help${note.error ? ' dob-error' : ''}`, role: 'status' }, note.text),
+            )
+          : null,
+      )
+    }
+
+    // ---- Voice conversation mode: the engine on the screen ------------------------------
+    // Plan: docs/voice-mode.md. The screen talks directly to the provider (single-use tokens from the Host
+    // part): the microphone goes as 16 kHz PCM to the live listening; the user's speech enters the bot's
+    // conversation through the official path; the streamed reply is cut into sentences and spoken over a
+    // single connection, with one context per reply. Speaking over the bot interrupts it.
+
+    /** The provider closes the speech connection after 20 s without a message; the keep-alive goes every 10 s. */
+    const KEEP_ALIVE_MS = 10000
+    /** User words, while the bot speaks, that count as an interruption (a short noise does not). */
+    const BARGE_WORDS = 2
+    /** Minimum size of the segments after the first: the provider waits for about 40 characters to generate. */
+    const MIN_PIECE = 40
+    /** Samples per microphone piece: 100 ms at 16 kHz. */
+    const MIC_CHUNK = 1600
+    /** Wait before reopening a connection that dropped, while the mode is on. */
+    const REOPEN_MS = 1500
+    /**
+     * Wait after a closed speech segment: if the person keeps going, the next segment goes along. It was
+     * 0.7 s; users felt they were being cut off (2026-11-02). Added to the pause that closes the segment in
+     * the listening (1.2 s, so the segment carries the whole sentence), the message goes out about 2.4 s
+     * after the person stops talking.
+     */
+    const JOIN_MS = 1200
+    /** Maximum wait for a segment that started and has not closed yet. */
+    const HOLD_MS = 4000
+    /** Time thinking with no text from the model before the screen warns that it is slow. */
+    const SLOW_MS = 8000
+    /**
+     * After the bot goes quiet, for how long the transcription may still carry its voice (echo): the end of
+     * the speech closes a few seconds later (2026-11-02: the echo arrived about 3 s after it stopped). It
+     * only discards what repeats the bot; a reply with new words goes through.
+     */
+    const ECHO_TAIL_MS = 4000
+    /**
+     * The microphone's volume barrier while the bot speaks: only sound with at least half the strength of
+     * the person's voice (measured while they speak) goes through to the listening. The bot's voice that
+     * leaks into the microphone, even from headphones, arrives much weaker; the person speaking over it
+     * goes through and interrupts as before.
+     */
+    const GATE_SHARE = 0.5
+    /** Sound below this (average strength over 100 ms) is silence or noise, and does not count as voice. */
+    const VOICE_FLOOR = 0.01
+    /** The voice strength before the person's is measured: that of ordinary speech near the microphone. */
+    const VOICE_START = 0.05
+    /**
+     * The sound must also be much stronger than the recent leak: if the device ignores the request to turn
+     * off automatic gain, the leak grows little by little (within a few seconds it cut off the bot's speech
+     * on the iPhone); the person's voice comes in all at once, above it.
+     */
+    const LEAK_RATIO = 2
+    /** After passing, the barrier stays open for a moment: the ends and starts of syllables are weaker. */
+    const GATE_HOLD_MS = 500
+    /** The barrier carries on for a moment after the bot goes quiet: the rest of its voice may still be in the air. */
+    const GATE_TAIL_MS = 800
+    /** For how long what the bot said serves to recognize the echo. */
+    const ECHO_MEMORY_MS = 90000
+
+    /** Words of someone who wants to interrupt (already without accents and with repeated letters reduced). */
+    const STOP_WORDS = new Set(['para', 'pare', 'espera', 'pera', 'chega', 'calma', 'stop'])
+    /** The words of a text: no accents or punctuation, repeated letters reduced ("Ééé" becomes "e"). */
+    const plainWords = (text) =>
+      (String(text).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').match(/[a-z0-9]+/g) ?? []).map((word) => word.replace(/(.)\1+/g, '$1'))
+    /** By the first 4 letters, "errado" and "errada" (masculine and feminine "wrong") match. */
+    const stem = (word) => word.slice(0, 4)
+    /**
+     * Is the transcript the bot's voice coming back through the microphone? On an iPhone, on 2026-11-02:
+     * - without headphones, a sentence the bot had just spoken came back as user speech, with slightly
+     *   different wording, and the bot answered itself;
+     * - with headphones, the start of replies (for example "Well, the plan...") came back as "Weeell..."
+     *   and "Well.", interrupted the reply and became a message.
+     * A speech of 3 long words or more is an echo when all of them, or at least 3 and half of them, are in
+     * what the bot said (short words such as "é", "a" and "do" appear in any sentence and do not count). A
+     * short speech is an echo when all its words, even the short ones, are in what the bot said. A speech
+     * with new words goes through.
+     */
+    function isEcho(heard, spoken) {
+      const words = plainWords(heard)
+      if (!words.length) return false
+      // A stop command belongs to the person, even with words the bot also says ("para, para").
+      if (words.length <= 3 && words.some((word) => STOP_WORDS.has(word))) return false
+      const known = new Set(spoken.flatMap(plainWords).map(stem))
+      const long = words.filter((word) => word.length >= 3).map(stem)
+      if (long.length < 3) return words.every((word) => known.has(stem(word)))
+      const matched = long.filter((word) => known.has(word)).length
+      return matched === long.length || (matched >= 3 && matched / long.length >= 0.5)
+    }
+
+    /** The microphone processor: Float32 becomes PCM16 in 100 ms pieces, with the voice level. */
+    const MIC_WORKLET = `
+class OpenBotsMic extends AudioWorkletProcessor {
+  constructor() { super(); this.buffer = new Int16Array(${MIC_CHUNK}); this.length = 0; this.sum = 0 }
+  process(inputs) {
+    const channel = inputs[0] && inputs[0][0]
+    if (!channel) return true
+    for (let i = 0; i < channel.length; i++) {
+      const s = Math.max(-1, Math.min(1, channel[i]))
+      this.buffer[this.length++] = s < 0 ? s * 0x8000 : s * 0x7fff
+      this.sum += s * s
+      if (this.length === this.buffer.length) {
+        this.port.postMessage({ pcm: this.buffer.buffer.slice(0), level: Math.sqrt(this.sum / this.length) })
+        this.length = 0
+        this.sum = 0
+      }
+    }
+    return true
+  }
+}
+registerProcessor('open-bots-mic', OpenBotsMic)
+`
+
+    /**
+     * The browser microphone: with echo cancellation (the bot does not hear its own voice), in a 16 kHz
+     * AudioContext, which already converts the rate. onData receives { pcm, level } every 100 ms.
+     */
+    async function openBrowserMic(onData) {
+      // No automatic gain: with the person quiet, it raised the volume until the bot's voice leaking from the
+      // headphones became speech in the transcription (iPhone, 2026-11-02). Without it, the person's voice
+      // stays much stronger than the leak.
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } })
+      const context = new AudioContext({ sampleRate: 16000 })
+      const url = URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' }))
+      try {
+        await context.audioWorklet.addModule(url)
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+      const node = new AudioWorkletNode(context, 'open-bots-mic')
+      node.port.onmessage = ({ data }) => onData(data)
+      context.createMediaStreamSource(stream).connect(node)
+      return {
+        close() {
+          stream.getTracks().forEach((track) => track.stop())
+          context.close().catch(() => {})
+        },
+      }
+    }
+
+    /** The bytes in base64, in blocks, so the stack does not overflow with large audio. */
+    function toBase64(buffer) {
+      const bytes = new Uint8Array(buffer)
+      let binary = ''
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
+      return btoa(binary)
+    }
+
+    /**
+     * The text of a segment ready to be spoken: no code, links or Markdown marks. Emotion marks stay only
+     * for a voice that understands them.
+     */
+    function spokenText(text, tags) {
+      let out = String(text ?? '')
+        // Model markers that leak into the text (such as <|tool_call|>) are never spoken.
+        .replace(/<\|[^|<>]{0,40}\|>/g, ' ')
+        .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/<?https?:\/\/[^\s>)]+>?/g, ' ')
+        .replace(/`([^`]*)`/g, '$1')
+        .replace(/(\*\*|__|~~|`)/g, '')
+        .replace(/^\s*(#{1,6}|[-*+]|\d+[.)]|>)\s+/gm, '')
+      // The combined mark ([low, sensual]) and the one described in natural language also go out; the same
+      // rule is in speakable, in the Host part.
+      if (!tags) out = out.replace(/\[[a-z][a-z' ,-]{0,60}\]/gi, ' ')
+      return out.replace(/\s+/g, ' ').trim()
+    }
+
+    /**
+     * The sentence cutter for the streamed reply: returns the segments ready to be spoken. The first one
+     * goes out as soon as the first sentence closes, so the voice starts early; the following ones gather
+     * sentences up to MIN_PIECE characters. flush() returns the rest, at the end of the reply or before a tool.
+     */
+    function createSplitter({ tags = false } = {}) {
+      let pending = ''
+      let first = true
+      const take = (cut) => {
+        const piece = spokenText(pending.slice(0, cut), tags)
+        pending = pending.slice(cut)
+        if (piece) first = false
+        return piece ? [piece] : []
+      }
+      return {
+        push(text) {
+          pending += text
+          const ends = [...pending.matchAll(/[.!?…]+["'”)\]]*\s+|\n+/g)].map((match) => match.index + match[0].length)
+          if (!ends.length) return []
+          if (first) return take(ends[0])
+          const last = ends[ends.length - 1]
+          return spokenText(pending.slice(0, last), tags).length >= MIN_PIECE ? take(last) : []
+        },
+        flush: () => take(pending.length),
+      }
+    }
+
+    /**
+     * The engine of a voice conversation in a bot's conversation. start() turns the mode on in the Host
+     * part, opens the microphone, the listening and the speech; stop() turns everything off and gives back
+     * the bot's reasoning. The state (phase) is 'iniciando', 'ouvindo', 'pensando', 'falando', 'pausado',
+     * 'erro' or 'parado'.
+     */
+    function createLiveEngine({
+      sessionId,
+      sessions,
+      fetchImpl = (...args) => fetch(...args),
+      makeSocket = (url) => new WebSocket(url),
+      makeAudio = () => new Audio(),
+      makeMedia = () => streamingSource()(),
+      canStream = () => Boolean(streamingSource()),
+      mediaUrl = (media) => URL.createObjectURL(media),
+      toUrl = (bytes) => URL.createObjectURL(new Blob(bytes, { type: 'audio/mpeg' })),
+      revoke = (url) => URL.revokeObjectURL(url),
+      makeMic = openBrowserMic,
+      setTimer = setTimeout,
+      clearTimer = clearTimeout,
+      setRepeat = setInterval,
+      clearRepeat = clearInterval,
+      now = () => Date.now(),
+    }) {
+      const listeners = new Set()
+      // blocked: the browser refused the sound without a tap; the screen shows the button that plays.
+      let state = { phase: 'parado', message: '', caption: '', muted: false, voice: '', slow: false, blocked: false }
+      /**
+       * Whoever wants the microphone level (0 to 1), outside the state: the screen puts it in a CSS
+       * variable, with no redraw.
+       */
+      const levels = new Set()
+      const set = (patch) => {
+        // The slow-response warning only applies while the bot is thinking.
+        state = { ...state, ...(patch.phase && patch.phase !== 'pensando' ? { slow: false } : {}), ...patch }
+        for (const listener of [...listeners]) listener()
+      }
+      let running = false
+      let info = null
+      let speech = null
+      let listen = null
+      let mic = null
+      let feedOff = null
+      let renewTimer = null
+      let aliveTimer = null
+      /** The replies in the speech queue, in order: the first plays, the others wait their turn. */
+      const queue = []
+      /** The reply that is receiving text right now (the last in the queue). */
+      let reply = null
+      let replies = 0
+      let waiting = false
+      /** What was said while the speech connection was still opening: goes out when it opens. */
+      let outbox = []
+      /** What the person has already said and may still continue (consecutive segments go together). */
+      let heard = ''
+      let heardTimer = null
+      let slowTimer = null
+      /** Interrupted replies: audio that still arrives for them is ignored. */
+      const dropped = new Set()
+      /** What the bot was told to speak ({ text, context, at }) and when each reply went quiet: to recognize the echo. */
+      const spoken = []
+      const silentAt = new Map()
+      let quietAt = 0
+      /** The strength of the person's voice, measured while they speak; and until when the barrier stays open. */
+      let voiceLevel = VOICE_START
+      let leakLevel = 0
+      let gateOpenUntil = 0
+      /**
+       * The conversation's single <audio>. The iPhone only plays sound on an element after a tap, and then
+       * unlocks that element for good: with a single one for all replies, one tap covers the whole
+       * conversation (2026-11-02: with one per reply, a tap was needed at every bot utterance).
+       */
+      let speaker = null
+      const speakerOf = () => (speaker ??= makeAudio())
+      /** Plays a moment of silence on the conversation's <audio>: unlocks the sound, or shows that a tap is missing. */
+      function prime() {
+        const audio = speakerOf()
+        audio.onplaying = audio.onended = audio.onerror = null
+        voiceAudio(audio, silentWav(), 1)
+        Promise.resolve(audio.play()).then(
+          () => state.blocked && set({ blocked: false }),
+          (error) => blockedPlay(error) && running && set({ blocked: true }),
+        )
+      }
+      const timers = new Set()
+      const later = (fn, ms) => {
+        const id = setTimer(() => {
+          timers.delete(id)
+          fn()
+        }, ms)
+        timers.add(id)
+        return id
+      }
+      const cancel = (id) => {
+        timers.delete(id)
+        clearTimer(id)
+      }
+      /**
+       * The bot thinks about the reply. After SLOW_MS with no text from the model, the screen discreetly warns
+       * that it is slow: the plugin does not speak for the bot, it only shows that it did not freeze
+       * (2026-11-01: Nemotron took 97 s on a story, and the screen only said "Pensando…").
+       */
+      function think() {
+        set({ phase: 'pensando' })
+        if (slowTimer !== null) return
+        slowTimer = later(() => {
+          slowTimer = null
+          if (waiting && state.phase === 'pensando') set({ slow: true })
+        }, SLOW_MS)
+      }
+      /** The text arrived (or the step ended): the slow-response warning goes away. */
+      function calm() {
+        cancel(slowTimer)
+        slowTimer = null
+        if (state.slow) set({ slow: false })
+      }
+
+      /** What the person said goes to the conversation after `ms` without them continuing. */
+      function holdHeard(ms) {
+        cancel(heardTimer)
+        heardTimer = later(() => {
+          const said = heard
+          heard = ''
+          set({ caption: '' })
+          if (said) userSaid(said)
+        }, ms)
+      }
+
+      async function live(action, extra = {}) {
+        const response = await fetchImpl(apiUrl('api/open-bots/live'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action, sessionId, ...extra }),
+        })
+        const body = await readJson(response)
+        if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+        return body
+      }
+      const conversation = () => sessions.scope(sessionId).get('conversation')
+      const idle = () => (state.muted ? 'pausado' : 'ouvindo')
+
+      // ---- Speech: one connection for the whole conversation, one context per reply.
+      function sendSpeech(message) {
+        if (speech?.readyState === 1) speech.send(JSON.stringify(message))
+        else outbox.push(message)
+      }
+      async function openSpeech() {
+        const { url } = await live('token', { kind: 'fala' })
+        if (!running) return
+        const socket = makeSocket(url)
+        speech = socket
+        socket.onopen = () => {
+          socket.send(JSON.stringify({ voices: [info.voice.id], context_id: 'espera' }))
+          const pending = outbox
+          outbox = []
+          pending.forEach((message) => socket.send(JSON.stringify(message)))
+          clearRepeat(aliveTimer)
+          aliveTimer = setRepeat(() => sendSpeech({ keep_alive: true, context_id: 'espera' }), KEEP_ALIVE_MS)
+        }
+        socket.onmessage = (event) => {
+          let message
+          try {
+            message = JSON.parse(event.data)
+          } catch {
+            return
+          }
+          const context = message.context_id ?? message.contextId
+          const target = queue.find((item) => item.context === context)
+          if (!target || dropped.has(context)) return
+          if (message.audio) target.player.push(fromBase64(message.audio))
+          else if (message.is_final_audio_for_turn) {
+            target.finals += 1
+            target.player.cut()
+            finishReply(target)
+          }
+        }
+        socket.onclose = () => {
+          if (speech === socket) speech = null
+          // This connection's replies receive nothing more: they play what arrived and leave the queue.
+          reply = null
+          for (const item of [...queue]) {
+            item.settled = true
+            item.finals = item.sent
+            item.player.finish()
+          }
+          if (running) later(() => running && !speech && openSpeech().catch(fail), REOPEN_MS)
+        }
+        socket.onerror = () => {}
+      }
+
+      /** The end of a reply: it spoke everything it was sent and the model finished. */
+      function finishReply(target) {
+        if (target.settled && target.finals >= target.sent) target.player.finish()
+      }
+
+      /** Removes the reply from the queue and releases the next one to play. */
+      function done(target) {
+        revoke(target.player.src)
+        const index = queue.indexOf(target)
+        if (index < 0) return
+        queue.splice(index, 1)
+        if (reply === target) reply = null
+        quietAt = now()
+        silentAt.set(target.context, quietAt)
+        if (queue.length) queue[0].player.release()
+        else if (waiting) think()
+        else set({ phase: idle() })
+      }
+
+      function startReply(attemptId) {
+        replies += 1
+        const context = `r${replies}`
+        // fromUser: reply to a user utterance; the others are turns opened by the Harness.
+        const current = { attemptId, context, sent: 0, finals: 0, settled: false, fromUser: waiting, splitter: createSplitter({ tags: info.tags }) }
+        // Streaming where the browser plays MP3 through MediaSource; otherwise segment by segment (older iPhone).
+        current.player = (canStream() ? createMp3Stream : createMp3Clips)({
+          audio: speakerOf(),
+          makeAudio,
+          makeMedia,
+          mediaUrl,
+          toUrl,
+          revoke,
+          speed: info.voice.speed,
+          // With another reply playing, this one gathers the audio and waits its turn.
+          held: queue.length > 0,
+          onPlaying: () => set({ phase: 'falando', blocked: false }),
+          onEnded: () => done(current),
+          onError: () => done(current),
+          onBlocked: () => set({ blocked: true }),
+        })
+        queue.push(current)
+        reply = current
+        sendSpeech({ voices: [info.voice.id], context_id: context })
+        return current
+      }
+
+      function say(current, pieces) {
+        for (const text of pieces) {
+          sendSpeech({ inputs: [{ text, voice_id: info.voice.id, new_turn: current.sent === 0 }], flush: true, context_id: current.context })
+          current.sent += 1
+          spoken.push({ text, context: current.context, at: now() })
+        }
+        while (spoken.length && now() - spoken[0].at > ECHO_MEMORY_MS) silentAt.delete(spoken.shift().context)
+      }
+
+      /** What the microphone transcribed is the bot's voice: only while it speaks or has just gone quiet. */
+      function echo(text) {
+        if (!queue.length && now() - quietAt > ECHO_TAIL_MS) return false
+        // Only what is playing or just played: what the bot said in old replies does not come back now.
+        const live = (context) => queue.some((item) => item.context === context) || now() - (silentAt.get(context) ?? -Infinity) <= ECHO_TAIL_MS
+        return isEcho(text, spoken.filter((item) => live(item.context)).map((item) => item.text))
+      }
+
+      /** Stops the speech: the queue's replies are silenced, and audio that still arrives for them is ignored. */
+      function silence() {
+        for (const item of queue.splice(0)) {
+          dropped.add(item.context)
+          dropped.add(item.attemptId)
+          silentAt.set(item.context, now())
+          item.player.stop()
+          revoke(item.player.src)
+          sendSpeech({ close_context: true, context_id: item.context })
+        }
+        reply = null
+        quietAt = now()
+        if (state.blocked) set({ blocked: false })
+      }
+
+      /** Interrupt: the voice stops at once and the bot's turn is cancelled (same as the official stop button). */
+      function bargeIn() {
+        if (!queue.length) return
+        silence()
+        try {
+          conversation().cancel()
+        } catch {}
+        set({ phase: idle() })
+      }
+
+      // ---- The bot's reply, streamed, through the official conversation.
+      function onFeed(snapshot) {
+        const change = snapshot?.change
+        if (!change) return
+        if (change.kind === 'append') {
+          for (const entry of change.entries ?? []) {
+            if (entry?.type !== 'transient' || entry.event?.type !== 'assistant/live-chunk') continue
+            const { attemptId, chunk } = entry.event.data ?? {}
+            if (!chunk || dropped.has(attemptId)) continue
+            let current = reply?.attemptId === attemptId ? reply : null
+            if (chunk.type === 'text-delta' && chunk.text) {
+              if (!current) {
+                // A new reply (another step of the turn, or a turn opened by the Harness): the
+                // previous one has already received everything and joins the queue before this one.
+                if (reply) {
+                  say(reply, reply.splitter.flush())
+                  reply.settled = true
+                  finishReply(reply)
+                }
+                current = startReply(attemptId)
+              }
+              waiting = false
+              calm()
+              say(current, current.splitter.push(chunk.text))
+            } else if (current && chunk.type === 'block-start' && chunk.blockType !== 'text' && chunk.blockType !== 'reasoning') {
+              // Before a tool, the warning sentence goes out at once, even without punctuation.
+              say(current, current.splitter.flush())
+            }
+          }
+        }
+        // A model step ended with no text in progress: the bot is no longer just thinking up what to say.
+        if (change.kind === 'settle-assistant' && !reply) {
+          waiting = false
+          calm()
+        }
+        if (change.kind === 'settle-assistant' && reply?.attemptId === change.attemptId) {
+          const current = reply
+          say(current, current.splitter.flush())
+          current.settled = true
+          reply = null
+          finishReply(current)
+        }
+      }
+
+      // ---- Listening: the microphone goes to the live transcription; the end of the speech becomes a message.
+      async function openListen() {
+        // The listening language comes from the Host part (that of the bot's voice, of dictation or of the
+        // settings), not from the screen.
+        const { url } = await live('token', { kind: 'escuta' })
+        if (!running) return
+        const socket = makeSocket(url)
+        listen = socket
+        socket.onmessage = (event) => {
+          let message
+          try {
+            message = JSON.parse(event.data)
+          } catch {
+            return
+          }
+          if (message.message_type === 'partial_transcript') {
+            const text = String(message.text ?? '').trim()
+            // The bot's own voice coming back through the microphone does not show, holds nothing and does not
+            // interrupt.
+            if (echo(text)) return
+            // Still speaking: the already closed segment waits for this one, so they go together. The wait is
+            // long, but it ends: if the new segment never closes, the previous one goes out anyway.
+            if (text && heard) holdHeard(HOLD_MS)
+            set({ caption: [heard, text].filter(Boolean).join(' ') })
+            // Only interrupts the reply to a user utterance: a result that arrived on its own keeps speaking.
+            if (queue.some((item) => item.fromUser) && state.phase === 'falando' && text.split(/\s+/).filter(Boolean).length >= BARGE_WORDS) bargeIn()
+          } else if (message.message_type === 'committed_transcript') {
+            // A short pause closes the segment, but the speech may continue: consecutive segments go
+            // together in a single message (in a test session on 2026-11-01, two fragments of the same sentence
+            // became separate messages, and the second interrupted the reply to the first). An empty
+            // segment (noise) adds nothing, but releases what was already waiting. The echo is discarded.
+            const text = String(message.text ?? '').trim()
+            // With the bot speaking, only speech of 2 words or more counts, the same rule as interrupting: a
+            // short "é" or "hum" (noise, or the echo that got through) neither cuts the reply nor becomes a message.
+            // With the person's own speech waiting, a short segment is their continuation and goes along.
+            const short = state.phase === 'falando' && !heard && text.split(/\s+/).filter(Boolean).length < BARGE_WORDS
+            if (text && (short || echo(text))) {
+              if (heard) holdHeard(JOIN_MS)
+              else set({ caption: '' })
+              return
+            }
+            heard = [heard, text].filter(Boolean).join(' ')
+            if (!heard) return
+            set({ caption: heard })
+            holdHeard(JOIN_MS)
+          }
+        }
+        socket.onclose = () => {
+          if (listen === socket) listen = null
+          if (running) later(() => running && !listen && openListen().catch(fail), REOPEN_MS)
+        }
+        socket.onerror = () => {}
+      }
+
+      /** What the user said goes to the conversation: with the bot working silently, it enters the turn (steer). */
+      function userSaid(text) {
+        if (queue.length) bargeIn()
+        const busy = waiting
+        waiting = true
+        think()
+        const content = [{ type: 'text', text }]
+        const session = sessions.binding(sessionId)?.session
+        const enqueue = () => conversation().send(text)
+        Promise.resolve()
+          .then(() => (busy && typeof session?.prompt === 'function' ? session.prompt(content, 'steer') : enqueue()))
+          .catch(() => (busy ? enqueue() : Promise.reject(new Error('A mensagem não foi enviada.'))))
+          .catch(fail)
+      }
+
+      /** The microphone error in simple words. */
+      function micError(error) {
+        const name = error?.name ?? ''
+        if (/NotAllowed|Security|Permission/i.test(`${name} ${error?.message ?? ''}`)) return new Error('O microfone foi negado. Libere o microfone para o Harness e toque em "Tentar de novo".')
+        if (/NotFound|Overconstrained/i.test(name)) return new Error('Nenhum microfone encontrado. Ligue um microfone e toque em "Tentar de novo".')
+        if (/NotReadable|Abort/i.test(name)) return new Error('O microfone está em uso por outro programa. Feche-o e toque em "Tentar de novo".')
+        return new Error(`O microfone não abriu: ${error?.message ?? error}`)
+      }
+
+      /**
+       * Does the microphone piece go to the listening? Outside the bot's speech, always (and it measures the
+       * person's voice). With the bot speaking, or just after, only sound as strong as the person's voice.
+       */
+      function passes(level) {
+        // Speaking since play(), without waiting for the notice that it started playing.
+        const speaking = state.phase === 'falando' || queue.some((item) => item.player.started)
+        if (!speaking && now() - quietAt > GATE_TAIL_MS) {
+          // The voice strength is only learned with the person speaking (the listening showing what they say),
+          // not with noise.
+          if (level > VOICE_FLOOR && state.caption) voiceLevel += (level - voiceLevel) * 0.05
+          leakLevel *= 0.9
+          return true
+        }
+        if (level >= Math.max(VOICE_FLOOR, voiceLevel * GATE_SHARE, leakLevel * LEAK_RATIO)) gateOpenUntil = now() + GATE_HOLD_MS
+        // What did not pass is the leak: the barrier follows its strength, fast going up and slow coming down.
+        else leakLevel += (level - leakLevel) * (level > leakLevel ? 0.5 : 0.05)
+        return now() < gateOpenUntil
+      }
+
+      async function openMic() {
+        const silence = new ArrayBuffer(MIC_CHUNK * 2)
+        mic = await makeMic((data) => {
+          if (listen?.readyState !== 1) return
+          // Paused, silence goes out: the listening closes after 15 s with nothing.
+          listen.send(JSON.stringify({ message_type: 'input_audio_chunk', audio_base_64: toBase64(state.muted || !passes(data.level) ? silence : data.pcm), commit: false, sample_rate: 16000 }))
+          const level = !state.muted && state.phase === 'ouvindo' ? Math.min(1, data.level * 6) : 0
+          for (const listener of levels) listener(level)
+        })
+        // Ended while the microphone was opening: closes at once.
+        if (!running) {
+          mic.close()
+          mic = null
+        }
+      }
+
+      /** Error: closes microphone and connections ("Tentar de novo" starts clean) and shows the reason. */
+      function fail(error) {
+        if (!running) return
+        closeAll()
+        set({ phase: 'erro', message: error?.message ?? String(error), caption: '' })
+      }
+
+      function closeAll() {
+        running = false
+        clearRepeat(renewTimer)
+        clearRepeat(aliveTimer)
+        timers.forEach(clearTimer)
+        timers.clear()
+        heard = ''
+        slowTimer = null
+        // Restarting does not inherit the wait: the first utterance would go as a steer to a stopped bot.
+        waiting = false
+        feedOff?.()
+        feedOff = null
+        silence()
+        outbox = []
+        for (const socket of [speech, listen]) {
+          if (!socket) continue
+          socket.onclose = socket.onmessage = null
+          try {
+            socket.close()
+          } catch {}
+        }
+        speech = listen = null
+        mic?.close()
+        mic = null
+      }
+
+      return {
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        getSnapshot: () => state,
+        /** The microphone level every 100 ms, while listening; 0 in the other states. */
+        onLevel(listener) {
+          levels.add(listener)
+          return () => levels.delete(listener)
+        },
+        async start() {
+          if (running) return
+          running = true
+          set({ phase: 'iniciando', message: '', caption: '', blocked: false })
+          try {
+            // Before any wait: called by a tap ("Tentar de novo"), the sound is already unlocked.
+            prime()
+            info = await live('start')
+            // The tab closed while it was turning on: turns off again in the Host part.
+            if (!running) return void live('stop').catch(() => {})
+            if (!running) return
+            set({ voice: info.voice.name })
+            renewTimer = setRepeat(() => live('renew').catch(() => {}), info.renewMs || 60000)
+            const source = sessions.binding(sessionId).eventSource
+            feedOff = source.subscribe(() => onFeed(source.getSnapshot()))
+            await Promise.all([openSpeech(), openListen(), openMic().catch((error) => Promise.reject(micError(error)))])
+            // With the microphone open, the iPhone may unlock sound by itself: tries again before asking for the tap.
+            if (running && state.blocked) prime()
+            if (running) set({ phase: idle() })
+          } catch (error) {
+            fail(error)
+          }
+        },
+        async stop() {
+          const was = running || state.phase === 'erro'
+          closeAll()
+          set({ phase: 'parado', caption: '' })
+          if (was) await live('stop').catch(() => {})
+        },
+        /** Silences the microphone without leaving the mode (silence goes to the listening). */
+        mute(on) {
+          set({ muted: on, phase: state.phase === 'ouvindo' || state.phase === 'pausado' ? (on ? 'pausado' : 'ouvindo') : state.phase })
+        },
+        /** Stops the bot's speech (same as speaking over it). */
+        interrupt: () => bargeIn(),
+        /** The sound the browser refused plays now: called on the person's tap on the screen button. */
+        unblock() {
+          set({ blocked: false })
+          // Inside the tap: the reply that was waiting plays; without one, the silence unlocks the <audio> for
+          // the next ones.
+          if (queue[0]?.player.started) queue[0].player.retry()
+          else prime()
+        },
+        // For the tests.
+        onFeed,
+        userSaid,
+      }
+    }
+
+    // ---- Voice conversation mode: the screen ---------------------------------------------------------
+
+    /** Conversations with the "Voz" tab open: the text box chain hides the box in them. */
+    function createLiveViews() {
+      const open = new Set()
+      const listeners = new Set()
+      let version = 0
+      const emit = () => {
+        version += 1
+        for (const listener of [...listeners]) listener()
+      }
+      return {
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        getSnapshot: () => version,
+        has: (sessionId) => open.has(sessionId),
+        add(sessionId) {
+          open.add(sessionId)
+          emit()
+        },
+        delete(sessionId) {
+          if (open.delete(sessionId)) emit()
+        },
+      }
+    }
+
+    const PHASE_LABELS = { iniciando: 'Conectando…', ouvindo: 'Ouvindo', pensando: 'Pensando…', falando: 'Falando', pausado: 'Microfone pausado', parado: 'Conversa encerrada' }
+
+    const MicIcon = ({ off }) =>
+      Icon({
+        size: 18,
+        path: [
+          h('rect', { key: 'c', x: 5.5, y: 1.8, width: 5, height: 8, rx: 2.5 }),
+          h('path', { key: 'b', d: 'M3.2 7.6a4.8 4.8 0 0 0 9.6 0M8 12.4v2' }),
+          off ? h('path', { key: 'x', d: 'M2.5 2.5l11 11' }) : null,
+        ],
+      })
+
+    // Design direction (2026-11-01): a calm, face-to-face conversation. The bot's face fills the screen, a
+    // ring around it breathes with whoever is speaking, and only two controls stay within thumb reach. The
+    // direction of the motion says who speaks: when listening, waves enter the photo and follow the
+    // microphone (neutral color); when speaking, they leave it (accent color); when connecting and
+    // thinking, an arc spins, because there is no volume to show. The photo does not move. The volume goes
+    // in a CSS variable (--lvl), written outside React, with no invented number: stopped, the ring stays still.
+    const LIVE_CSS = `
+.dob-live{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;height:100%;min-height:0;padding:24px 16px max(20px,env(safe-area-inset-bottom));color:var(--dsw-alias-label-primary);overflow:auto}
+.dob-live :focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:4px}
+.dob-live-stage{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:100%;max-width:560px;text-align:center}
+.dob-live-orb{--lvl:0;--ring:var(--dsw-alias-label-tertiary);position:relative;display:grid;place-items:center;width:clamp(120px,min(44vw,36vh),240px);aspect-ratio:1;margin-bottom:18px;padding:0;border:0;border-radius:50%;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent}
+/* The Harness gives everything a squircle shape (corner-shape); the ring and the photo are true circles, like the official spinner. */
+.dob-live-orb,.dob-live-orb::before,.dob-live-orb::after,.dob-live-arc,.dob-live-face,.dob-live-mic{corner-shape:round}
+.dob-live-orb::before,.dob-live-orb::after,.dob-live-arc{content:'';position:absolute;inset:-12px;border-radius:50%;pointer-events:none}
+.dob-live-orb::before{border:3px solid var(--ring);opacity:calc(.35 + var(--lvl) * .6);transform:scale(calc(1 + var(--lvl) * .1));transition:transform .1s linear,opacity .2s,border-color .3s}
+.dob-live-orb::after{border:2px solid var(--ring);opacity:0}
+.dob-live-arc{inset:-13px;opacity:0;background:conic-gradient(from 0deg,transparent 0 62%,var(--dsw-alias-link) 100%);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px));mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px))}
+.dob-live-orb[data-phase="ouvindo"]::after{opacity:calc(var(--lvl) * .7);animation:dob-in 1.4s ease-out infinite}
+.dob-live-orb[data-phase="falando"]{--ring:var(--dsw-alias-link)}
+.dob-live-orb[data-phase="falando"]::before{opacity:.85}
+.dob-live-orb[data-phase="falando"]::after{animation:dob-out 1.6s ease-out infinite}
+.dob-live-orb[data-phase="iniciando"] .dob-live-arc,.dob-live-orb[data-phase="pensando"] .dob-live-arc{opacity:1;animation:dob-spin 1.4s linear infinite}
+.dob-live-orb[data-phase="pausado"]::before,.dob-live-orb[data-phase="parado"]::before{opacity:.18}
+.dob-live-orb[data-phase="pausado"] .dob-live-face,.dob-live-orb[data-phase="parado"] .dob-live-face{opacity:.55}
+.dob-live-orb[data-phase="erro"]{--ring:var(--dsw-alias-state-error-primary)}
+.dob-live-orb[data-phase="erro"]::before{opacity:.8}
+@keyframes dob-in{from{transform:scale(1.22)}to{transform:scale(1);opacity:0}}
+@keyframes dob-out{from{transform:scale(1);opacity:.6}to{transform:scale(1.3);opacity:0}}
+.dob-live-face{position:relative;width:100%;height:100%;border-radius:50%;overflow:hidden;transition:opacity .3s}
+.dob-live-face>span{width:100% !important;height:100% !important}
+.dob-live-name{margin:0;font-size:22px;line-height:30px;font-weight:600;letter-spacing:-.01em}
+.dob-live-phase{margin:0;font-size:15px;line-height:22px;color:var(--dsw-alias-label-secondary)}
+.dob-live-phase.dob-error{color:var(--dsw-alias-state-error-primary)}
+.dob-live-caption{min-height:44px;margin:6px 0 0;max-width:440px;font-size:15px;line-height:22px;color:var(--dsw-alias-label-tertiary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dob-live-controls{display:flex;align-items:center;justify-content:center;gap:16px;padding-top:12px}
+.dob-live-mic{display:grid;place-items:center;width:52px;height:52px;border:1px solid var(--dsw-alias-border-l2);border-radius:50%;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);cursor:pointer;transition:background .15s}
+.dob-live-mic:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-live-mic[aria-pressed="true"]{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-state-warn-label);border-color:transparent}
+.dob-live-end,.dob-live-retry{height:52px;padding:0 26px;border:0;border-radius:26px;font:inherit;font-size:15px;font-weight:500;cursor:pointer;transition:filter .15s}
+.dob-live-end{background:var(--dsw-alias-state-error-primary);color:#fff}
+.dob-live-retry{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted)}
+.dob-live-end:hover,.dob-live-retry:hover{filter:brightness(1.08)}
+.dob-live-mic:disabled{opacity:.4;cursor:default}
+.dob-live-note{max-width:420px;margin:0 0 8px;color:var(--dsw-alias-label-secondary);font-size:15px;line-height:22px;text-align:center}
+@media (max-height:560px){.dob-live{padding-top:12px}.dob-live-stage{gap:6px}.dob-live-orb{width:clamp(84px,30vh,160px);margin-bottom:10px}.dob-live-caption{min-height:22px;-webkit-line-clamp:1}.dob-live-name{font-size:18px;line-height:24px}}
+@media (prefers-reduced-motion:reduce){.dob-live-orb::before,.dob-live-orb::after,.dob-live-arc{animation:none !important;transition:none;transform:none}.dob-live-orb[data-phase="falando"]::after{opacity:0}}
+`
+
+    const PHASE_HINTS = { ouvindo: 'Pode falar.', pausado: 'Toque no microfone para voltar a falar.' }
+    const SLOW_HINT = 'O modelo está demorando para responder.'
+    const BLOCKED_HINT = 'O navegador pede um toque para tocar a voz do bot.'
+
+    /**
+     * The "Voz" tab of a bot's conversation: the big photo, the state, a short caption and two controls,
+     * with no text box. Opening the tab turns the mode on; ending it (the button, tapping the photo or
+     * Esc) turns it off and goes straight back to Chat. Leaving the tab also turns it off.
+     */
+    function VoiceView({ sessionId, store, liveViews, makeEngine, openView }) {
+      const bot = React.useSyncExternalStore(store.subscribe, () => store.botBySession(sessionId))
+      const speaks = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().speaks)
+      const engine = React.useMemo(() => (bot && speaks ? makeEngine(sessionId) : null), [bot?.id, speaks, sessionId])
+      const state = React.useSyncExternalStore(engine?.subscribe ?? noSubscribe, () => engine?.getSnapshot())
+      const orbRef = React.useRef(null)
+      React.useEffect(() => {
+        liveViews.add(sessionId)
+        return () => liveViews.delete(sessionId)
+      }, [liveViews, sessionId])
+      React.useEffect(() => {
+        if (!engine) return undefined
+        engine.start()
+        return () => {
+          engine.stop()
+        }
+      }, [engine])
+      // The microphone volume goes straight to the ring's --lvl variable: rises fast and falls slowly.
+      React.useEffect(() => {
+        if (!engine || typeof requestAnimationFrame !== 'function') return undefined
+        let target = 0
+        let shown = 0
+        let frame = 0
+        const off = engine.onLevel((level) => {
+          target = level
+        })
+        const tick = () => {
+          shown += (target - shown) * (target > shown ? 0.5 : 0.12)
+          orbRef.current?.style.setProperty('--lvl', shown < 0.01 ? '0' : shown.toFixed(3))
+          frame = requestAnimationFrame(tick)
+        }
+        frame = requestAnimationFrame(tick)
+        return () => {
+          off()
+          cancelAnimationFrame(frame)
+        }
+      }, [engine])
+      const end = React.useCallback(() => {
+        Promise.resolve(engine?.stop()).finally(() => openView?.('chat'))
+      }, [engine, openView])
+      React.useEffect(() => {
+        // Esc ends it, except when it comes from a dialog or menu opened on top.
+        const onKey = (event) => event.key === 'Escape' && !event.defaultPrevented && !event.target?.closest?.('[role="dialog"],[role="menu"],[role="listbox"]') && end()
+        window.addEventListener?.('keydown', onKey)
+        return () => window.removeEventListener?.('keydown', onKey)
+      }, [end])
+      const back = h('button', { type: 'button', className: 'dob-secondary', onClick: () => openView?.('chat') }, 'Voltar ao chat')
+      const note = (text) => h('div', { className: 'dob-live' }, h('div', { className: 'dob-live-stage' }, h('p', { className: 'dob-live-note' }, text), back))
+      if (!bot) return note('A conversa por voz é com um bot. Abra um bot no painel Bots e escolha a aba "Voz" na conversa dele.')
+      if (!speaks) return note('Para conversar por voz, cole a chave de um serviço de voz na seção "Voz" do plugin, no painel de Plugins.')
+      const phase = state?.phase ?? 'iniciando'
+      const failed = phase === 'erro'
+      const restart = failed || phase === 'parado'
+      // The caption is what the person says; when stopped, it gives the hint for the state, or warns that the
+      // model is slow (the state becomes "Ainda pensando…", which the screen reader announces).
+      const slow = Boolean(state?.slow && !state?.caption)
+      const caption = state?.caption ? `“${state.caption}”` : state?.blocked ? BLOCKED_HINT : slow ? SLOW_HINT : PHASE_HINTS[phase] ?? ''
+      return h(
+        'div',
+        { className: 'dob-live' },
+        h(
+          'div',
+          { className: 'dob-live-stage' },
+          h(
+            'button',
+            {
+              ref: orbRef,
+              type: 'button',
+              className: 'dob-live-orb',
+              'data-phase': phase,
+              'aria-label': restart ? 'Começar de novo' : 'Encerrar a conversa por voz',
+              title: restart ? 'Começar de novo' : 'Encerrar',
+              onClick: () => (restart ? engine.start() : end()),
+            },
+            h('span', { className: 'dob-live-arc', 'aria-hidden': true }),
+            h('span', { className: 'dob-live-face' }, h(Avatar, { bot, size: 240 })),
+          ),
+          h('h2', { className: 'dob-live-name' }, bot.name),
+          h('p', { className: `dob-live-phase${failed ? ' dob-error' : ''}`, role: 'status', 'aria-live': 'polite' }, failed ? state.message : state?.blocked ? 'Som desligado pelo navegador' : slow ? 'Ainda pensando…' : PHASE_LABELS[phase] ?? ''),
+          h('p', { className: 'dob-live-caption', 'aria-hidden': true }, caption),
+        ),
+        h(
+          'div',
+          { className: 'dob-live-controls' },
+          restart
+            ? h('button', { type: 'button', className: 'dob-live-retry', onClick: () => engine.start() }, 'Tentar de novo')
+            : state?.blocked
+              ? // The browser only plays sound after a tap (iPhone rule): this is the tap.
+                h('button', { type: 'button', className: 'dob-live-retry', onClick: () => engine.unblock() }, 'Ligar o som')
+              : h(
+                'button',
+                { type: 'button', className: 'dob-live-mic', 'aria-label': 'Silenciar o microfone', 'aria-pressed': Boolean(state?.muted), title: state?.muted ? 'Voltar a ouvir' : 'Silenciar o microfone', disabled: phase === 'iniciando', onClick: () => engine.mute(!state?.muted) },
+                h(MicIcon, { off: Boolean(state?.muted) }),
+              ),
+          h('button', { type: 'button', className: 'dob-live-end', onClick: end }, 'Encerrar'),
+        ),
+      )
+    }
+
+    /** The text box disappears while the "Voz" tab is open (conversation.composer chain). */
+    function VoiceComposer() {
+      return null
+    }
+
+    /** Official dictation package: the voice section also appears on its details page. */
+    const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+    const CAN_LABELS = { ditado: 'ditado', fala: 'fala', 'ao-vivo': 'voz ao vivo' }
+
+    /** Where a voice service's key comes from, in simple words. */
+    function keySourceLabel(row) {
+      if (row.source === 'sem-chave') return 'Não usa chave'
+      if (!row.configured) return 'Sem chave'
+      if (row.source === 'file') return 'Chave no cofre do Harness'
+      if (row.source === 'env') return 'Chave no ambiente'
+      if (row.source === 'project-env' || row.source === 'user-env') return 'Chave num arquivo .env'
+      return 'Chave guardada'
+    }
+
+    /** The sentence for the result of a pasted key, with the tone: '' (neutral), 'warn' or 'error'. */
+    function keyResultMessage(result) {
+      const name = result?.provider?.name ?? 'o serviço'
+      const by = result?.provider ? ` com a ${name}` : ''
+      switch (result?.outcome) {
+        case 'pronto':
+          return result.message
+            ? { tone: 'warn', text: `Chave da ${name} guardada, e o ditado passou a usar ${name}. O serviço não deixou conferir tudo (${result.message}); se o ditado falhar, veja as permissões da chave.` }
+            : { tone: '', text: `Chave da ${name} aceita. O ditado passou a usar ${name}.` }
+        case 'invalida':
+          return { tone: 'error', text: `A ${name} recusou a chave. Confira se copiou a chave inteira. Nada foi guardado.` }
+        case 'erro':
+          return { tone: 'error', text: `Não foi possível usar a chave${by}${result.message ? `: ${result.message}` : ''}. Nada foi guardado.` }
+        case 'guardada':
+          return { tone: 'warn', text: `Chave da ${name} guardada, mas o ditado não passou a usá-la${result.message ? ` (${result.message})` : ''}. Escolha ${name} na lista "Recognition service" do "Voice input".` }
+        case 'recusada':
+          return { tone: 'error', text: result.message || 'Cole só a chave, sem espaço nem aspas.' }
+        case 'escolher':
+          return { tone: '', text: 'Não reconheci o formato desta chave. Diga de qual serviço ela é.' }
+        default:
+          return { tone: 'error', text: result?.message || 'O plugin não respondeu. Tente de novo.' }
+      }
+    }
+
+    const VOICE_CSS = `
+.dob-voice{display:flex;flex-direction:column;gap:12px;max-width:720px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}
+.dob-voice :focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+.dob-voice-head{display:flex;align-items:baseline;gap:10px}
+.dob-voice-title{margin:0;font-size:14px;font-weight:500;line-height:20px}
+.dob-voice-count{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.dob-voice-intro{margin:0;color:var(--dsw-alias-label-secondary)}
+.dob-voice-list{margin:0;padding:0;list-style:none;border-top:1px solid var(--dsw-alias-border-l1)}
+.dob-voice-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dob-voice-name{min-width:96px;font-weight:500}
+.dob-voice-state{color:var(--dsw-alias-label-tertiary)}
+.dob-voice-state::before{content:'';display:inline-block;box-sizing:border-box;width:7px;height:7px;margin-right:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:50%;vertical-align:0}
+.dob-voice-on{color:var(--dsw-alias-label-secondary)}
+.dob-voice-on::before{border-color:transparent;background:var(--dsw-alias-state-success-primary)}
+.dob-voice-tag{height:18px;padding:0 7px;border-radius:9px;background:var(--dsw-alias-interactive-bg-active);font-size:11px;line-height:18px}
+.dob-voice-can{margin-left:auto;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.dob-voice-form{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+.dob-voice-label{color:var(--dsw-alias-label-secondary)}
+.dob-voice-entry{display:flex;gap:8px;flex-wrap:wrap}
+.dob-voice-entry .dob-input{flex:1;min-width:200px;max-width:420px}
+.dob-voice-choices{display:flex;flex-wrap:wrap;gap:6px 16px;margin:4px 0 0;padding:0;border:0}
+.dob-voice-choices legend{float:left;width:100%;margin-bottom:2px;padding:0}
+.dob-voice-choice{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.dob-voice-result{margin:0;min-height:20px}
+.dob-voice-result.dob-voice-warn{color:var(--dsw-alias-state-warn-label)}
+.dob-voice-result.dob-voice-error{color:var(--dsw-alias-state-error-primary)}
+.dob-voice-link{padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}
+@media (max-width:480px){.dob-voice-can{margin-left:0;width:100%}}
+`
+
+    /**
+     * "Voz" section: the voice services with the status of each key and a field to paste a new key. The
+     * Host recognizes the service by the format, tests the key only on it, stores it in the vault and
+     * chooses the recognizer. The key stays only in the field (no React state) and leaves it when
+     * accepted; no response brings it back.
+     */
+    /**
+     * Default fetch, a single one: a new default on every render would change the load and request the
+     * status non-stop.
+     */
+    const defaultFetch = (...args) => fetch(...args)
+    const noSubscribe = () => () => {}
+
+    function VoiceSection({ store, fetchImpl = defaultFetch }) {
+      const [state, setState] = React.useState({ loading: true, error: '', off: false, providers: [] })
+      const [busy, setBusy] = React.useState(false)
+      const [result, setResult] = React.useState(null)
+      const [choices, setChoices] = React.useState(null)
+      const [choice, setChoice] = React.useState('')
+      const keyRef = React.useRef(null)
+      const load = React.useCallback(async () => {
+        try {
+          const response = await fetchImpl(apiUrl('api/open-bots/voice'), { cache: 'no-store' })
+          const body = await response.json().catch(() => ({}))
+          if (response.status === 503) return setState({ loading: false, error: '', off: true, providers: [] })
+          if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`)
+          setState({ loading: false, error: '', off: false, providers: body.providers ?? [] })
+        } catch (failure) {
+          setState((current) => ({ ...current, loading: false, error: failure.message }))
+        }
+      }, [fetchImpl])
+      // The revision of the bot list changes when the Host changes something in the voice (a key added or
+      // deleted, a recognizer registered or chosen): the section re-reads the status, without polling.
+      const rev = React.useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.getSnapshot().rev ?? '')
+      React.useEffect(() => {
+        load()
+      }, [load, rev])
+
+      async function send(provider) {
+        setBusy(true)
+        setResult(null)
+        try {
+          const key = keyRef.current?.value ?? ''
+          const response = await fetchImpl(apiUrl('api/open-bots/voice'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(provider ? { key, provider } : { key }),
+          })
+          const body = await response.json().catch(() => ({ outcome: 'erro', message: `HTTP ${response.status}` }))
+          setChoices(body.outcome === 'escolher' ? (body.choices ?? []) : null)
+          // No service comes pre-selected: the key only goes to a service the person chose.
+          setChoice('')
+          setResult(keyResultMessage(body))
+          if (body.outcome === 'pronto') {
+            if (keyRef.current) keyRef.current.value = ''
+            load()
+          }
+        } catch {
+          setResult(keyResultMessage(undefined))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const withKey = state.providers.filter((row) => row.configured && row.source !== 'sem-chave').length
+      const chosenName = choices?.find((item) => item.id === choice)?.name
+      let body
+      if (state.loading) body = h('p', { className: 'dob-help' }, 'Lendo os serviços de voz…')
+      else if (state.off) body = h('p', { className: 'dob-help dob-warn' }, 'Ligue o “Voice input” no painel de Plugins para ditar com estes serviços.')
+      else if (state.error) {
+        body = h(
+          'p',
+          { className: 'dob-help dob-error' },
+          `Não foi possível ler os serviços de voz: ${state.error}. `,
+          h('button', { type: 'button', className: 'dob-voice-link', onClick: load }, 'Tentar de novo'),
+        )
+      } else {
+        body = h(
+          'ul',
+          { className: 'dob-voice-list' },
+          state.providers.map((row) =>
+            h(
+              'li',
+              { key: row.id, className: 'dob-voice-row' },
+              h('span', { className: 'dob-voice-name' }, row.name),
+              h('span', { className: `dob-voice-state${row.configured ? ' dob-voice-on' : ''}` }, keySourceLabel(row)),
+              row.selected ? h('span', { className: 'dob-voice-tag' }, 'em uso') : null,
+              h('span', { className: 'dob-voice-can' }, (row.can ?? []).map((item) => CAN_LABELS[item] ?? item).join(' · ')),
+            ),
+          ),
+        )
+      }
+      return h(
+        'section',
+        { className: 'dob-voice', 'aria-labelledby': 'dob-voz-titulo' },
+        h('style', null, CSS + VOICE_CSS),
+        h(
+          'div',
+          { className: 'dob-voice-head' },
+          h('h2', { id: 'dob-voz-titulo', className: 'dob-voice-title' }, 'Voz do dsh-open-bots'),
+          state.providers.length ? h('span', { className: 'dob-voice-count' }, withKey === 1 ? '1 serviço com chave' : `${withKey} serviços com chave`) : null,
+        ),
+        h('p', { className: 'dob-voice-intro' }, 'Cole a chave de um serviço de voz: o plugin reconhece o serviço, testa a chave, e o ditado passa a usá-lo, em português.'),
+        body,
+        state.off
+          ? null
+          : h(
+              'form',
+              {
+                className: 'dob-voice-form',
+                onSubmit: (event) => {
+                  event.preventDefault()
+                  if (choices && !choice) return
+                  send(choices ? choice : undefined)
+                },
+              },
+              h('label', { className: 'dob-voice-label', htmlFor: 'dob-voz-chave' }, 'Chave de API'),
+              h(
+                'div',
+                { className: 'dob-voice-entry' },
+                h('input', {
+                  id: 'dob-voz-chave',
+                  ref: keyRef,
+                  type: 'password',
+                  className: 'dob-input',
+                  required: true,
+                  autoComplete: 'off',
+                  spellCheck: false,
+                  placeholder: 'Cole aqui a chave',
+                  'data-1p-ignore': true,
+                  'aria-describedby': 'dob-voz-nota',
+                  onInput: () => {
+                    if (choices) {
+                      setChoices(null)
+                      setResult(null)
+                    }
+                  },
+                }),
+                h(
+                  'button',
+                  { type: 'submit', className: 'dob-primary', disabled: busy || Boolean(choices && !choice) },
+                  busy ? 'Testando…' : chosenName ? `Testar com ${chosenName}` : choices ? 'Escolha o serviço' : 'Usar chave',
+                ),
+              ),
+              choices
+                ? h(
+                    'fieldset',
+                    { className: 'dob-voice-choices' },
+                    h('legend', null, 'De qual serviço é esta chave?'),
+                    choices.map((item) =>
+                      h(
+                        'label',
+                        { key: item.id, className: 'dob-voice-choice' },
+                        h('input', { type: 'radio', name: 'dob-voz-servico', value: item.id, checked: choice === item.id, onChange: () => setChoice(item.id) }),
+                        item.name,
+                      ),
+                    ),
+                  )
+                : null,
+              h('p', { id: 'dob-voz-nota', className: 'dob-help' }, 'A chave fica no cofre do Harness e não volta para esta tela. O áudio do microfone vai para o serviço da chave.'),
+              h('p', { className: `dob-voice-result${result?.tone ? ` dob-voice-${result.tone}` : ''}`, role: 'status', 'aria-live': 'polite' }, result?.text ?? ''),
+            ),
+        h('p', { className: 'dob-help' }, 'Ditado sem internet: o reconhecedor local que vem com o Harness ainda não entende português. A opção local do plugin vem numa próxima versão.'),
+      )
+    }
+
+    /** On the "Voice input" details page, the voice section; on other pages, nothing. */
+    function VoiceDetailSection({ subject, store }) {
+      return subject?.kind === 'bundle' && subject.pkg?.name === VOICE_BUNDLE ? h(VoiceSection, { store }) : null
+    }
+
+    /** On the plugin's own page, the voice section. */
+    function VoiceConfigPage({ view, store }) {
+      return view === 'page' ? h(VoiceSection, { store }) : null
+    }
+
+    /** Deadline for the dictated text to reach the box: the dictation request has 60 s, plus the recording stopping. */
+    const DICTATION_WAIT_MS = 70000
+    /** Labels of the stop button on the official screen (locale/en.json and zh.json of "Voice input"). */
+    const STOP_LABELS = new Set(['Stop and transcribe', '停止并识别'])
+
+    /**
+     * Enter during official dictation ("Voice input"). The Harness voice button only stops through the stop
+     * button or cancels with Esc. Here, Enter stops the recording, waits for the text to land in the box and
+     * sends it, as Enter does in the box; Shift+Enter stops and leaves the text for review. It relies on two
+     * markers of the official screen: data-voice-activity, on the recording row, and data-composer-input, on
+     * the editor. If they disappear in a new version, Enter goes back to its usual behavior.
+     */
+    function createDictationEnter({ doc = document, setTimer = setTimeout, clearTimer = clearTimeout, step = 150, limit = DICTATION_WAIT_MS } = {}) {
+      /** Waits in progress, one per box: Enter in one box does not cancel another's wait. */
+      const waits = new Map()
+      /** The message box around an element: the first ancestor that has the editor. */
+      const composerOf = (node) => {
+        let element = node
+        while (element && !element.querySelector?.('[data-composer-input]')) element = element.parentElement
+        return element ?? null
+      }
+      const isEditable = (node) => Boolean(node && (node.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName ?? '')))
+      /** The element is inside this box (the wrapper closest to the editor is smaller than the whole box's). */
+      const holds = (composer, node) => Boolean(composer && node && (composer === node || composer.contains?.(node)))
+      function recordingRow() {
+        const rows = [...doc.querySelectorAll('[data-voice-activity="recording"]')]
+        if (rows.length <= 1) return rows[0]
+        // More than one box recording: only acts on the focused one.
+        return rows.find((row) => holds(composerOf(row), doc.activeElement))
+      }
+      /** The stop button: by the official screen's label; with no known label, only in today's two-button row. */
+      function stopButton(row) {
+        const buttons = [...row.querySelectorAll('button')]
+        return buttons.find((button) => STOP_LABELS.has(button.getAttribute('aria-label'))) ?? (buttons.length === 2 ? buttons[1] : undefined)
+      }
+      function waitAndSend(composer, before) {
+        let elapsed = 0
+        const check = () => {
+          waits.delete(composer)
+          const row = composer.querySelector('[data-voice-activity]')
+          const editor = composer.querySelector('[data-composer-input]')
+          if (!row) {
+            // New text in the box: sends it as the box's Enter does. With no new text (cancelled), it does not send.
+            if (editor && editor.textContent !== before) {
+              editor.focus()
+              editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
+            }
+            return
+          }
+          // Failure, empty dictation or changed box: the official screen shows the warning, and nothing is sent.
+          if (row.getAttribute('data-voice-activity') === 'feedback' || elapsed >= limit) return
+          elapsed += step
+          waits.set(composer, setTimer(check, step))
+        }
+        check()
+      }
+      const swallow = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return {
+        onKeyDown(event) {
+          if (!event.isTrusted || event.key !== 'Enter' || event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+          const active = doc.activeElement
+          // Enter again in the box that is waiting for the text: the send is already coming, and the box does
+          // not send the draft first.
+          if ([...waits.keys()].some((composer) => holds(composer, active))) return swallow(event)
+          const row = recordingRow()
+          if (!row) return
+          const composer = composerOf(row)
+          // Enter in another field (bot name, key, dialog) belongs to that field, not to the dictation.
+          if (isEditable(active) && !holds(composer, active)) return
+          const stop = stopButton(row)
+          if (!stop) return
+          const before = composer?.querySelector('[data-composer-input]')?.textContent ?? ''
+          swallow(event)
+          stop.click()
+          if (!event.shiftKey && composer) waitAndSend(composer, before)
+        },
+        dispose() {
+          for (const timer of waits.values()) clearTimer(timer)
+          waits.clear()
+        },
+      }
+    }
+
+    function apply(ctx) {
+      React = require('react')
+      h = React.createElement
+      const store = createStore()
+      const speaker = createSpeaker()
+      store.speaker = speaker
+
+      ctx.effect(() => {
+        const abort = new AbortController()
+        store.run(abort.signal)
+        return () => abort.abort()
+      }, 'dsh-open-bots: lista dos bots')
+      // The "Ouvir" style goes to the page once: the button lives in the conversation, outside the plugin's screens.
+      ctx.effect(() => {
+        if (typeof document.createElement !== 'function') return () => speaker.stop()
+        const style = document.createElement('style')
+        style.dataset.plugin = PANEL_ID
+        style.textContent = LISTEN_CSS + LIVE_CSS + HEAD_CSS
+        document.head.appendChild(style)
+        return () => {
+          speaker.stop()
+          style.remove()
+        }
+      }, 'dsh-open-bots: estilo do Ouvir')
+
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 5, label: 'Bots' }, BotsIcon))
+      ctx.slots.inject('main', () =>
+        ctx.slots.register(
+          { name: 'main', key: PANEL_ID, inject: () => ({ store, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
+          BotsPage,
+        ),
+      )
+      ctx.slots.inject('sidebar.session.row.leading', () =>
+        ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'dsh-open-bots-avatar', inject: () => ({ store }) }, RowAvatar),
+      )
+      ctx.slots.inject('conversation.session.header.actions', () =>
+        ctx.slots.register({ name: 'conversation.session.header.actions', id: 'dsh-open-bots-bot', order: -30, inject: () => ({ store }) }, HeaderBadge),
+      )
+      ctx.slots.inject('conversation.session.header.actions', () =>
+        ctx.slots.register(
+          { name: 'conversation.session.header.actions', id: 'dsh-open-bots-nova-conversa', order: -29, inject: () => ({ store, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
+          HeaderNewChat,
+        ),
+      )
+      // "Ouvir" on each reply of bot conversations; the slot hands the conversation to inject.
+      ctx.slots.inject('conversation.chat.assistant-actions', () =>
+        ctx.slots.register({ name: 'conversation.chat.assistant-actions', id: 'dsh-open-bots-ouvir', order: 20, inject: (sessionId) => ({ store, speaker, sessionId }) }, ListenAction),
+      )
+      // Voice mode: the "Voz" tab next to Chat and, while it is open, the text box disappears through the
+      // conversation.composer chain (priority 5: Harness approvals and questions, with priority 1, keep
+      // showing). Proven on a test Harness on 2026-11-01.
+      const liveViews = createLiveViews()
+      const makeEngine = (sessionId) => createLiveEngine({ sessionId, sessions: ctx.sessions })
+      ctx.slots.inject('conversation.view', () =>
+        ctx.slots.register({ name: 'conversation.view', id: 'dsh-open-bots-voz', order: 50, label: 'Voz', inject: (sessionId) => ({ store, liveViews, makeEngine, sessionId }) }, VoiceView),
+      )
+      // The chain only chooses again when its records change (the slot's version): each time the "Voz" tab
+      // is opened or closed, the entry is registered again, and the box disappears or returns at once.
+      ctx.slots.inject('conversation.composer', () => {
+        const register = () => ctx.slots.register({ name: 'conversation.composer', id: 'dsh-open-bots-voz', priority: 5, select: ({ sessionId }) => (liveViews.has(sessionId) ? sessionId : null) }, VoiceComposer)
+        let dispose = register()
+        const off = liveViews.subscribe(() => {
+          dispose()
+          dispose = register()
+        })
+        return () => {
+          off()
+          dispose()
+        }
+      })
+      // Enter during official dictation: stops, waits for the text and sends (before the editor sees the key).
+      ctx.effect(() => {
+        if (typeof window.addEventListener !== 'function') return () => {}
+        const dictation = createDictationEnter()
+        window.addEventListener('keydown', dictation.onKeyDown, true)
+        return () => {
+          window.removeEventListener('keydown', dictation.onKeyDown, true)
+          dictation.dispose()
+        }
+      }, 'dsh-open-bots: Enter no ditado')
+      // Voice: section on the "Voice input" page and on the plugin's own page (Plugins panel).
+      ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({ name: 'plugins.detail.section', id: 'dsh-open-bots-voz', order: 10, inject: () => ({ store }) }, VoiceDetailSection))
+      ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: PANEL_ID, inject: () => ({ store }) }, VoiceConfigPage))
+
+      const list = ctx.sessions.list
+      const check = createRenameSync(store, () => list.getSnapshot())
+      ctx.effect(() => {
+        const offList = list.subscribe(check)
+        const offStore = store.subscribe(check)
+        return () => {
+          offList()
+          offStore()
+        }
+      }, 'dsh-open-bots: nome pela lista de conversas')
+    }
+
+    exports.name = 'dsh-open-bots-client'
+    exports.inject = ['slots', 'sessions', 'uiWorkspace']
+    exports.apply = apply
+    // Pure pieces, exposed for the tests.
+    exports.internals = { createStore, createRenameSync, NewChatButton, HeaderNewChat, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho }
+    return exports
+  },
+})

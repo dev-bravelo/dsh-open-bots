@@ -1,0 +1,185 @@
+// Dynamic identity: persona built from the roster and the profiles, a hand edit counting from the
+// next step, changes through the tools with history, and undo.
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+import { createFiles, parseHistory } from '../../src/host/files.js'
+import { createIdentity } from '../../src/host/identity.js'
+import { buildPersona, PERSONA_LIMITS } from '../../src/host/persona.js'
+import * as prompt from '../../src/host/prompt.js'
+import * as roster from '../../src/host/roster.js'
+import * as tools from '../../src/host/tools.js'
+import { botPaths, userPersonaPath } from '../../src/shared/paths.js'
+import { harness, settle, sharedFor } from '../fakes.mjs'
+
+const roots = []
+after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })))
+
+async function setup() {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'open-bots-identity-'))
+  roots.push(home)
+  const h = harness()
+  const shared = sharedFor()
+  shared.files = createFiles()
+  shared.identity = createIdentity({ root: home, files: shared.files, shared })
+  roster.apply(h.ctx, { home }, shared)
+  await settle()
+  const leader = shared.roster.leader()
+  return { ...h, home, shared, leader, exec: { agent: { id: leader.sessionId } } }
+}
+
+test('the persona carries identity, profiles and rules, with no empty parts, and is stable', () => {
+  const bot = { name: 'Ana', title: 'pesquisadora', role: 'assistente', description: 'Ajuda a pesquisar.' }
+  const text = buildPersona({ bot, botProfile: 'Fala curto.', userProfile: '' })
+  assert.match(text, /^Você é Ana, pesquisadora\. Seu papel: assistente\. Ajuda a pesquisar\./)
+  assert.match(text, /## Seu perfil\nFala curto\./)
+  assert.doesNotMatch(text, /Sobre o usuário/)
+  assert.match(text, /## Regras\n- Quando o usuário pedir/)
+  // Leak fix (0.0.24): the brain only comes up if the person asks, and guidance is to be applied.
+  assert.match(text, /não fale em anotações, bastidor ou cérebro, a não ser que a pessoa pergunte dele diretamente/)
+  assert.match(text, /bloco "Como conduzir".*aplique com as suas palavras.*sem repetir a frase de uma nota.*Não conte a técnica nem a anuncie/)
+  assert.match(text, /passe com para "usar" e siga a conversa, sem anunciar/)
+  assert.equal(buildPersona({ bot, botProfile: 'Fala curto.' }), text)
+  const long = buildPersona({ bot, botProfile: 'x'.repeat(PERSONA_LIMITS.botProfile + 10) })
+  assert.match(long, /cortado: passou de 4000 caracteres/)
+})
+
+test('the memory rule states the three decisions, with examples of saving and not saving, and matches the code', () => {
+  // Real case (2026-11-02): with the old rule, a bot saved 18 facts, all of them only after an explicit "Registre" request.
+  const text = buildPersona({ bot: { name: 'Ana' } })
+  assert.match(text, /sem esperar pedido/)
+  assert.match(text, /vão para a persona, com bot_profile_update/, 'way of being and fixed rule')
+  assert.match(text, /é fato: bot_memory_write no "registro", com tema e assunto/)
+  assert.match(text, /alcance "usuario" e o motivo/, 'shared needs a reason, like the code (without a reason, it falls back to "bot")')
+  assert.match(text, /Grave, por exemplo: .*alérgico.*; .*22h/)
+  assert.match(text, /Não grave: .*cansado hoje.*; .*Memória guardada/)
+  assert.match(text, /inteiro enquanto a memória é pequena, ou os fatos ligados à mensagem quando ela cresce/, 'memory arrives on its own, as the code does')
+  assert.match(text, /procure com bot_memory_recall ou pergunte, em vez de inventar/)
+  assert.doesNotMatch(text, /Antes de responder sobre algo que pode estar guardado/, 'no "always search"')
+  assert.doesNotMatch(text, /camada "perfil" só para regras/, 'a rule is persona, not a fact')
+})
+
+test('the persona goes only in the bot conversation, with no interpolation, and a hand edit counts from the next step', async () => {
+  const { shared, home, leader, agents } = await setup()
+  const sections = []
+  const agent = agents.get(leader.sessionId)
+  agent.ctx.systemPrompt = {
+    section: (entry) => (sections.push(entry), () => sections.splice(sections.indexOf(entry), 1)),
+    context: () => () => {},
+  }
+  prompt.apply({ effect: (execute) => execute(), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  assert.equal(sections.length, 1)
+  assert.equal(sections[0].name, 'deployment:persona-prefix')
+  assert.equal(sections[0].order, 0)
+  assert.equal(sections[0].interpolate, false)
+  assert.match(sections[0].text(), /^Você é Assistente\./)
+
+  // Before the 0.0.20 migration separates the persona, the old profile applies: the first turn is not left without identity.
+  const legacy = botPaths(home, leader.id).profile
+  mkdirSync(path.dirname(legacy), { recursive: true })
+  writeFileSync(legacy, 'Perfil antigo: fala manso.')
+  assert.match(sections[0].text(), /Perfil antigo: fala manso\./)
+
+  const profile = botPaths(home, leader.id).persona
+  mkdirSync(path.dirname(profile), { recursive: true })
+  writeFileSync(profile, 'Responde com {{chaves}} e sem rodeios.')
+  assert.match(sections[0].text(), /Responde com \{\{chaves\}\} e sem rodeios\./)
+  writeFileSync(profile, 'Responde em versos!')
+  utimesSync(profile, new Date(), new Date(Date.now() + 5000))
+  assert.match(sections[0].text(), /Responde em versos!/)
+
+  mkdirSync(path.dirname(userPersonaPath(home)), { recursive: true })
+  writeFileSync(userPersonaPath(home), 'Mora em Curitiba.')
+  assert.match(sections[0].text(), /## Sobre o usuário\nMora em Curitiba\./)
+})
+
+test('renaming ("agora você se chama Ana") changes name and title, renames the conversation and records it in the history', async () => {
+  const { shared, exec, calls, leader } = await setup()
+  const done = await tools.botIdentityUpdate(shared).execute({ name: 'Ana', title: 'pesquisadora', motivo: 'pedido do usuário' }, exec)
+  assert.match(done, /Agora você é Ana, pesquisadora/)
+  assert.equal(shared.roster.get(leader.id).name, 'Ana')
+  assert.deepEqual(calls.rename.at(-1), { sessionId: leader.sessionId, title: 'Ana' })
+  const [entry] = shared.identity.history(leader.id)
+  assert.equal(entry.kind, 'identity')
+  assert.equal(entry.before.name, 'Assistente')
+  assert.equal(entry.after.name, 'Ana')
+  assert.equal(entry.reason, 'pedido do usuário')
+  assert.equal(await tools.botIdentityUpdate(shared).execute({ name: 'Ana', title: 'pesquisadora' }, exec), 'Nada mudou: já era assim.')
+  await assert.rejects(tools.botIdentityUpdate(shared).execute({}, exec), /Diga o que mudar/)
+})
+
+test('method: changes through conversation, goes to the history, enters the persona and has a limit', async () => {
+  // Common layer for whoever leads (0.0.26): the bot approach applies to it and to the brain.
+  const { shared, exec, leader } = await setup()
+  await tools.botIdentityUpdate(shared).execute({ metodo: 'psicanálise', motivo: 'conduz sessões' }, exec)
+  assert.equal(shared.roster.get(leader.id).metodo, 'psicanálise')
+  assert.equal(shared.identity.history(leader.id)[0].after.metodo, 'psicanálise')
+  assert.match(buildPersona({ bot: shared.roster.get(leader.id) }), /Seu método: psicanálise\./)
+  await assert.rejects(tools.botIdentityUpdate(shared).execute({ metodo: 'x'.repeat(301) }, exec), /O método passa de 300 caracteres/)
+  await tools.botIdentityUpdate(shared).execute({ metodo: '' }, exec)
+  assert.doesNotMatch(buildPersona({ bot: shared.roster.get(leader.id) }), /Seu método/, 'empty text removes the method')
+})
+
+test('profile: appends, replaces a unique passage, refuses a missing or repeated passage and what goes over the limit', async () => {
+  const { shared, exec, home, leader } = await setup()
+  const update = tools.botProfileUpdate(shared)
+  await update.execute({ novo: 'Fala curto.' }, exec)
+  await update.execute({ novo: 'Usa exemplos.' }, exec)
+  const file = botPaths(home, leader.id).persona
+  assert.equal(shared.files.read(file), 'Fala curto.\nUsa exemplos.\n')
+  await update.execute({ trecho: 'Fala curto.', novo: 'Fala bem curto.' }, exec)
+  assert.equal(shared.files.read(file), 'Fala bem curto.\nUsa exemplos.\n')
+  await assert.rejects(update.execute({ trecho: 'não existe', novo: 'x' }, exec), /não está na persona/)
+  await update.execute({ novo: 'Usa exemplos.' }, exec)
+  await assert.rejects(update.execute({ trecho: 'Usa exemplos.', novo: 'y' }, exec), /mais de uma vez/)
+  await assert.rejects(update.execute({ novo: 'x'.repeat(PERSONA_LIMITS.botProfile) }, exec), /passaria de 4000/)
+  assert.equal(parseHistory(shared.files.read(botPaths(home, leader.id).history)).length, 4)
+})
+
+test('a profile hand-edited on Windows (CRLF) still accepts replacing a multi-line passage', async () => {
+  const { shared, exec, home, leader } = await setup()
+  const file = botPaths(home, leader.id).persona
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, 'Fala curto.\r\nUsa exemplos.\r\nNunca usa gírias.\r\n')
+  await tools.botProfileUpdate(shared).execute({ trecho: 'Fala curto.\nUsa exemplos.', novo: 'Fala longo.' }, { ...exec })
+  assert.equal(shared.files.read(file), 'Fala longo.\nNunca usa gírias.\n')
+  assert.match(await tools.botUndo(shared).execute({}, exec), /persona voltou/)
+  assert.equal(shared.files.read(file), 'Fala curto.\nUsa exemplos.\nNunca usa gírias.\n')
+})
+
+test('undo goes back one change at a time and protects a hand edit', async () => {
+  const { shared, exec, home, leader } = await setup()
+  await tools.botIdentityUpdate(shared).execute({ name: 'Ana' }, exec)
+  await tools.botProfileUpdate(shared).execute({ novo: 'Fala curto.' }, exec)
+  const undo = tools.botUndo(shared)
+  assert.match(await undo.execute({}, exec), /persona voltou/)
+  assert.equal(shared.files.read(botPaths(home, leader.id).persona), '')
+  assert.match(await undo.execute({}, exec), /voltou a ser Assistente/)
+  assert.equal(shared.roster.get(leader.id).name, 'Assistente')
+  await assert.rejects(undo.execute({}, exec), /Não há mudança para desfazer/)
+
+  await tools.botProfileUpdate(shared).execute({ novo: 'Fala curto.' }, exec)
+  writeFileSync(botPaths(home, leader.id).persona, 'Editado à mão.\n')
+  await assert.rejects(undo.execute({}, exec), /mudou depois dessa mudança/)
+  assert.equal(shared.files.read(botPaths(home, leader.id).persona), 'Editado à mão.\n')
+})
+
+test('voice: the switch goes to the roster and the history, and undo brings back the previous voice', async () => {
+  const { shared, exec, leader } = await setup()
+  const first = { provider: 'elevenlabs', id: 'mf4', name: 'MF4', speed: 1 }
+  await shared.identity.updateVoice(leader.id, first, 'escolhida no painel')
+  const { changed } = await shared.identity.updateVoice(leader.id, { ...first, id: 'thais', name: 'Thais', speed: 1.25 }, 'pedido do usuário')
+  assert.equal(changed, true)
+  assert.deepEqual(shared.roster.get(leader.id).voice, { provider: 'elevenlabs', id: 'thais', name: 'Thais', speed: 1.25, language: '' })
+  assert.equal((await shared.identity.updateVoice(leader.id, { ...first, id: 'thais', name: 'Thais', speed: 1.25 })).changed, false)
+  assert.deepEqual(shared.identity.history(leader.id).map((entry) => entry.kind), ['voice', 'voice'])
+  assert.match(await tools.botUndo(shared).execute({}, exec), /a voz voltou a ser MF4/)
+  assert.equal(shared.roster.get(leader.id).voice.id, 'mf4')
+})
+
+test('the tools refuse a conversation that does not belong to a bot', async () => {
+  const { shared } = await setup()
+  await assert.rejects(tools.botUndo(shared).execute({}, { agent: { id: 'session-comum' } }), /não é de um bot/)
+})

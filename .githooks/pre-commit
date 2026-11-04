@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuse the commit when a staged file or the commit identity contains a secret, a personal path
+# or a term from .private-denylist.
+exec node scripts/check-secrets.mjs --staged

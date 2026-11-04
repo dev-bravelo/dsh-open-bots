@@ -1,0 +1,300 @@
+// Voice conversation mode, the host part. Turns the mode on and off in a bot conversation,
+// gives the interface single-use tokens to speak and listen straight to the provider (the key stays
+// here) and puts the mode's instructions in the system prompt. The engine (microphone, listening,
+// speech, interruption) runs in the interface.
+// Plan: docs/voice-mode.md.
+//
+// The mode does not touch the model or its reasoning. Version 0.0.8 lowered the reasoning on turning
+// on and restored it on turning off; changing the model configuration in the middle of a conversation
+// made Nemotron write tool calls as text ("<|tool_call|>"), in a loop (seen in one session on
+// 2026-11-01, the only one with this defect). The lowered flag in the roster only serves so that
+// startup restores the reasoning that 0.0.8 left lowered.
+//
+// The mode is marked in the bot's roster entry (voiceMode). The interface renews the mode every
+// minute; with no signal for IDLE_MS, it turns itself off, as when the interface disappears silently.
+import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { deliveryFor, deliveryLines } from './delivery.js'
+import { FORMATS } from './voice-providers.js'
+import { bodyOf, detailOf, fetchWithin, voiceEntries } from './voice.js'
+
+export const name = 'voiceMode'
+export const inject = ['credentials']
+
+/**
+ * The mode's instructions go in the system prompt, at the end (after the persona suffix, 10200), and
+ * apply on every turn while the mode lasts. As context (up to 0.0.10), they went in once, as an
+ * ordinary message in the middle of the history, and lost force: a bot only used the emotion tags
+ * after the user reminded it (2026-11-01). Turning the mode on and off changes the system prompt; on
+ * a route that does not update the history, that costs one turn of cache (measured with the persona).
+ */
+export const VOICE_SECTION = 'open-bots:modo-voz'
+export const VOICE_SECTION_ORDER = 10300
+
+/** Language code the provider accepts ("pt", "por"); "pt-BR" becomes "pt", and anything else becomes empty. */
+export function languageCode(value) {
+  const code = String(value ?? '').trim().toLowerCase().split(/[-_]/)[0]
+  return /^[a-z]{2,3}$/.test(code) ? code : ''
+}
+/** With no signal from the interface for this long, the mode turns itself off. */
+export const IDLE_MS = 3 * 60_000
+/** Time limit for the token request to the provider. */
+export const TOKEN_TIMEOUT_MS = 15_000
+
+/**
+ * The voice mode instructions. The core rule (2026-11-01): speak first, leave long work in the
+ * background and report the result when it arrives.
+ *
+ * The delivery direction (2026-11-02) has no hand-written list: it comes from the provider's capability
+ * and the vocabulary in delivery.js, and the user extends it through the configuration
+ * (voice.delivery.extra). Before, the prompt said "at most one tag per sentence", forbade effect markup
+ * and carried ten fixed tags: the model answered with one tag, two at most, and no breath, pause or anger.
+ */
+export function voicePrompt({ capability = null, extra = {}, intensity = 'natural' } = {}) {
+  return [
+    'Você está numa conversa por voz, ao vivo. Tudo o que você escrever será falado em voz alta pela sua voz.',
+    '- Fale como numa conversa: frases curtas, de uma a três por vez, e devolva a palavra. Se o assunto pedir mais, pergunte se a pessoa quer que você continue.',
+    '- Nada de Markdown, listas, títulos, tabelas, links, emojis ou código. Se algo precisar ficar escrito, diga em uma frase que deixou na conversa e fale só o resumo.',
+    '- Escreva números, datas, horas, valores, siglas e símbolos como se fala: "vinte e três reais", "três e meia da tarde".',
+    ...deliveryLines({ capability, extra, intensity }),
+    '- Use reticências e travessões para pausas, e MAIÚSCULAS só para uma ênfase rara.',
+    '- Fale primeiro, sempre. Antes de qualquer ferramenta, diga numa frase curta o que vai fazer, nomeando a tarefa ("vou abrir a sua agenda de amanhã"). Não comece com um "ok, entendi" vazio e não diga que está chamando ferramenta.',
+    '- Trabalho que leva mais que alguns segundos vai para segundo plano: um subagente, ou um comando com run_in_background. Diga que começou, siga a conversa com uma pergunta ou sugestão útil e não fique conferindo o andamento: quando terminar, o resultado chega sozinho para você.',
+    '- Em trabalho com vários passos, conte o passo concreto quando ele muda, numa frase ("achei a planilha... agora tô somando"), sem nomes de ferramentas, comandos ou caminhos. Não repita que ainda está trabalhando; se perguntarem, diga a etapa em que está, ou que ainda não mudou.',
+    '- Quando chegar o resultado de um trabalho em segundo plano, conte o essencial na hora, em uma ou duas frases. Se a conversa mudou de assunto, faça uma ponte curta ("ah, aquilo da planilha ficou pronto") e depois volte ao assunto.',
+    '- Se a pessoa interromper, deixe o que estava dizendo e responda ao que ela disse.',
+    // Speech recognition sometimes mishears. In a test session, misrecognized words were taken as real
+    // and the bot kept building on them; the rule below makes it ask instead.
+    '- O que a pessoa diz chega pelo reconhecimento de fala e às vezes vem trocado. Se uma palavra ou frase não fizer sentido na conversa, pergunte o que ela quis dizer, sem adivinhar nem construir em cima dela.',
+    '- Se a pessoa encerrar a conversa com trabalho rodando, diga que termina e deixa o resultado escrito na conversa.',
+  ].join('\n')
+}
+
+/**
+ * The address of a direct connection from the interface to the provider, with a single-use token:
+ * 'fala' (speech) or 'escuta' (listening). output: 'pcm' (voice mode) or 'mp3' ("Listen" as a stream).
+ * Serves both voice mode and speech.
+ */
+export async function liveUrl({ entry, key, kind, language = '', output = 'pcm', keyterms = [], fetchImpl = (...args) => fetch(...args) }) {
+  const format = FORMATS[entry.format].live
+  const request = format.token({ baseURL: entry.baseURL, key, kind })
+  const response = await fetchWithin(fetchImpl, request.url, { method: 'POST', headers: request.headers }, {
+    timeoutMs: TOKEN_TIMEOUT_MS,
+    timeoutMessage: `${entry.name} não deu o token em ${TOKEN_TIMEOUT_MS / 1000} s.`,
+  })
+  const body = await bodyOf(response)
+  if (!response.ok) throw new Error(`${entry.name} recusou o token de ${kind}: HTTP ${response.status}: ${detailOf(body)}`)
+  const token = format.tokenOf(body)
+  if (!token) throw new Error(`${entry.name} não mandou o token de ${kind}.`)
+  return format.url({ baseURL: entry.baseURL, kind, token, ttsModel: entry.ttsModel, sttModel: entry.liveSttModel, language, output, keyterms })
+}
+
+/**
+ * The voice mode. entries: the providers (voiceEntries); resolveKey: the key by name; shared: the
+ * roster, speech (the bot's voice) and the model (the reasoning).
+ */
+export function createVoiceMode({
+  entries,
+  resolveKey,
+  shared,
+  language = '',
+  /** Listening keywords from the configuration (voice.keyterms): the user's name, their terms. */
+  keyterms: keyterms0 = [],
+  /**
+   * Delivery direction from the configuration (voice.delivery): off turns the tags section off;
+   * intensity picks the quantity rule (sparse, natural, rich); extra adds intent → tag pairs,
+   * with no code changes.
+   */
+  delivery: deliverySettings = {},
+  warn = () => {},
+  fetchImpl = (...args) => fetch(...args),
+  now = () => Date.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  idleMs = IDLE_MS,
+}) {
+  const live = entries.filter((entry) => entry.ttsModel && entry.liveSttModel && FORMATS[entry.format]?.live)
+  /** Conversations with the mode on: conversation id → { botId, timer }. */
+  const active = new Map()
+  const roster = () => {
+    if (!shared.roster) throw new Error('O cadastro de bots está indisponível agora. Tente de novo em instantes.')
+    return shared.roster
+  }
+  const keyOf = async (entry) => (entry.keyName ? await resolveKey(entry.keyName).catch(() => '') : '')
+  const botOf = (sessionId) => {
+    const bot = roster().bySession(sessionId)
+    if (!bot) throw new Error('O modo voz é só para a conversa atual de um bot.')
+    return bot
+  }
+  const entryOf = (voice) => live.find((entry) => entry.id === voice.provider)
+
+  function arm(sessionId, botId) {
+    const current = active.get(sessionId)
+    if (current) clearTimer(current.timer)
+    const timer = setTimer(() => {
+      stop(sessionId).catch((error) => warn(`o modo voz não se desligou sozinho: ${error?.message ?? error}`))
+    }, idleMs)
+    timer?.unref?.()
+    active.set(sessionId, { botId, timer })
+  }
+
+  /** Turns the bot's mode off: restores the reasoning if it was lowered and removes the roster mark. */
+  async function finish(bot) {
+    if (bot.voiceMode?.lowered && shared.model) {
+      await shared.model.restoreEffort(bot).catch((error) => warn(`o raciocínio de ${bot.name} não voltou ao de antes: ${error?.message ?? error}`))
+    }
+    if (bot.voiceMode) await roster().setVoiceMode(bot.id, null)
+  }
+
+  /**
+   * The language the person speaks, so listening does not guess (without it, a short "okay, okay"
+   * was transcribed as Chinese). In this order: the bot voice's, the Harness official dictation's,
+   * the plugin configuration's and the one the provider marks on the voice (a voice may be labeled
+   * "pt"). The interface language does not work: with Windows set to English, Portuguese speech
+   * was transcribed as English (2026-11-01).
+   */
+  async function heardLanguage(bot) {
+    let dictation = ''
+    try {
+      dictation = shared.voice?.language?.() ?? ''
+    } catch {}
+    const named = [bot.voice.language, dictation, language].map(languageCode).find(Boolean)
+    if (named) return named
+    return languageCode(await Promise.resolve(shared.speech?.voiceLanguage?.(bot.voice)).catch(() => ''))
+  }
+  /** The listening language of each conversation, found once on turning on: the token does not wait for the voice list. */
+  const heard = new Map()
+
+  async function stop(sessionId) {
+    const current = active.get(sessionId)
+    if (current) clearTimer(current.timer)
+    active.delete(sessionId)
+    heard.delete(sessionId)
+    const bot = roster().bySession(sessionId) ?? (current && roster().get(current.botId))
+    if (bot) await finish(bot)
+    return { on: false }
+  }
+
+  return {
+    /** Whether the mode is on in this conversation (for the instructions). */
+    isOn: (sessionId) => active.has(sessionId),
+    /** The mode's instructions for this conversation, or empty with the mode off. */
+    contextFor(sessionId) {
+      const current = active.get(sessionId)
+      if (!current) return ''
+      const settings = deliverySettings ?? {}
+      const voice = roster().get(current.botId)?.voice
+      const entry = voice && entryOf(voice)
+      return voicePrompt({
+        // off removes only the delivery direction; the mode's rules (speak first, speak briefly) stay.
+        capability: entry && !settings.off ? deliveryFor(FORMATS[entry.format], entry.ttsModel) : null,
+        extra: settings.extra,
+        intensity: settings.intensity,
+      })
+    },
+    /**
+     * Turns the mode on in a bot's current conversation. Needs a provider that speaks and listens
+     * live, with a key, and the bot's voice must be from it. Returns what the interface needs to
+     * play: provider, voice, speed and tags.
+     */
+    async start(sessionId) {
+      const bot = botOf(sessionId)
+      if (!shared.speech) throw new Error('A fala está indisponível agora: o módulo de fala do plugin não está ativo.')
+      const voice = await shared.speech.ensure(bot)
+      const entry = entryOf(voice)
+      if (!entry) throw new Error(`A voz de ${bot.name} é de um serviço que ainda não faz conversa ao vivo pelo plugin. Escolha uma voz da ElevenLabs nos ajustes do bot.`)
+      if (entry.keyName && !(await keyOf(entry))) throw new Error(`Falta a chave ${entry.keyName} para a conversa por voz.`)
+      if (!active.has(sessionId)) {
+        // A 0.0.8 mode that was left with the reasoning lowered goes back to normal before turning on.
+        if (bot.voiceMode?.lowered) await finish(bot)
+        await roster().setVoiceMode(bot.id, { since: new Date(now()).toISOString(), lowered: false })
+      }
+      heard.set(sessionId, heardLanguage({ ...bot, voice }))
+      arm(sessionId, bot.id)
+      return {
+        on: true,
+        provider: { id: entry.id, name: entry.name },
+        voice: { id: voice.id, name: voice.name, speed: voice.speed },
+        tags: Boolean(deliveryFor(FORMATS[entry.format], entry.ttsModel)),
+        renewMs: Math.floor(idleMs / 3),
+      }
+    },
+    /** The interface is staying in the mode: postpones the automatic turn-off. */
+    renew(sessionId) {
+      const current = active.get(sessionId)
+      if (!current) return { on: false }
+      arm(sessionId, current.botId)
+      return { on: true }
+    },
+    stop,
+    /**
+     * The address with a single-use token for a connection: 'fala' (the bot's voice) or 'escuta'
+     * (the microphone). Only with the mode on in this conversation.
+     */
+    async token(sessionId, kind) {
+      if (kind !== 'fala' && kind !== 'escuta') throw new Error('Peça o token de "fala" ou de "escuta".')
+      const current = active.get(sessionId)
+      if (!current) throw new Error('O modo voz não está ligado nesta conversa.')
+      const bot = roster().get(current.botId)
+      const entry = bot?.voice && entryOf(bot.voice)
+      if (!entry) throw new Error('A voz deste bot não faz conversa ao vivo.')
+      const spoken = kind === 'escuta' ? await (heard.get(sessionId) ?? heardLanguage(bot)) : languageCode(bot.voice.language) || languageCode(language)
+      // Speech goes as MP3: the interface plays it through the same streaming player as "Listen", at the
+      // bot's speed without changing the pitch.
+      // Listening carries as keywords this bot's name and the ones from the configuration (the user's
+      // name, their terms). Other bots' names are left out: generic ones would pull in words nobody said.
+      const keyterms = kind === 'escuta' ? [bot.name, ...keyterms0] : []
+      const url = await liveUrl({ entry, key: await keyOf(entry), kind, language: spoken, output: kind === 'fala' ? 'mp3' : 'pcm', keyterms, fetchImpl })
+      arm(sessionId, current.botId)
+      return { url, voice: bot.voice.id }
+    },
+    /** At startup: a mode left on (the app closed midway) is turned off and undone. */
+    async recover() {
+      for (const bot of roster().list()) {
+        if (bot.voiceMode && !active.has(bot.sessionId)) await finish(bot).catch((error) => warn(`o modo voz de ${bot.name} não foi desfeito: ${error?.message ?? error}`))
+      }
+    },
+    async dispose() {
+      for (const sessionId of [...active.keys()]) await stop(sessionId).catch(() => {})
+    },
+  }
+}
+
+export function apply(ctx, config, shared) {
+  const entries = voiceEntries(config).filter((entry) => {
+    if (!entry.keyName) return true
+    try {
+      credentialRef(entry.keyName)
+      return true
+    } catch {
+      return false
+    }
+  })
+  const resolveKey = async (keyName) => (await ctx.credentials.resolve(credentialRef(keyName)))?.value || ''
+  const warn = (message) => shared.warn?.(message)
+  ctx.effect(() => {
+    const mode = createVoiceMode({ entries, resolveKey, shared, language: config.voice?.language ?? '', keyterms: config.voice?.keyterms ?? [], delivery: config.voice?.delivery ?? {}, warn })
+    shared.voiceMode = mode
+    // The instructions go only in bot conversations, and only with the mode on (empty, the section disappears).
+    const offScopes = shared.scopes.use((agent) =>
+      agent.ctx.systemPrompt.section({
+        name: VOICE_SECTION,
+        order: VOICE_SECTION_ORDER,
+        interpolate: false,
+        text: () => mode.contextFor(agent.id),
+      }),
+    )
+    // The roster may open after this module: recovery waits for it.
+    let tries = 0
+    const recover = () => {
+      if (shared.roster) return mode.recover().catch((error) => warn(`o modo voz não foi recuperado: ${error?.message ?? error}`))
+      if (++tries < 30) timer = setTimeout(recover, 1000)
+    }
+    let timer = setTimeout(recover, 0)
+    return async () => {
+      clearTimeout(timer)
+      offScopes()
+      if (shared.voiceMode === mode) shared.voiceMode = undefined
+      await mode.dispose()
+    }
+  }, 'dsh-open-bots: modo conversa por voz')
+}

@@ -1,0 +1,193 @@
+// Memory facts: one line per fact, with date, id and the fields judgment needs (origin, subject
+// and status), which the user reads and corrects by hand and which bot_memory_forget finds by
+// id. This holds the pure rules: format, secret filter, topic name valid on Windows and Mac,
+// and word search, with simple variation and only what is active.
+import { randomUUID } from 'node:crypto'
+
+export const FACT_LIMIT = 400
+export const TOPIC_FILE_LIMIT = 30000
+/** A fact line from before 0.0.20, without the new fields, is read this way. */
+export const ORIGEM_MIGRADA = 'migrado'
+
+const FACT_LINE = /^- \[(\d{4}-\d{2}-\d{2})\] (.*) \((f-[a-z0-9]+)(?:; ([^)]*))?\)\s*$/
+const CARRIED = /^\s*(origem|assunto)\s+(.+?)\s*$/
+
+/** "- [2026-10-31] Prefers short answers. (f-3k9q2a; origem c-1a2b3c4d; assunto estilo; ativo)" */
+export function formatFact(text, id, { date = new Date().toISOString().slice(0, 10), origem = ORIGEM_MIGRADA, assunto = '', situacao = 'ativo' } = {}) {
+  // The fields go inside the parentheses, separated by semicolons: both characters are removed from the value.
+  const clean = (value) => String(value ?? '').replace(/[;)]/g, ' ').replace(/\s+/g, ' ').trim()
+  const carried = [clean(origem) && `origem ${clean(origem)}`, clean(assunto) && `assunto ${clean(assunto)}`, situacao === 'superado' ? 'superado' : 'ativo']
+  return `- [${date}] ${text} (${id}; ${carried.filter(Boolean).join('; ')})`
+}
+
+export const newFactId = () => `f-${randomUUID().replace(/-/g, '').slice(0, 8)}`
+
+function carriedOf(raw = '') {
+  const carried = { origem: '', assunto: '', situacao: 'ativo' }
+  for (const part of raw.split(';')) {
+    const pair = CARRIED.exec(part)
+    if (pair) carried[pair[1]] = pair[2]
+    else if (/^\s*superado\s*$/.test(part)) carried.situacao = 'superado'
+  }
+  return carried
+}
+
+/** The facts in a file; a line from before 0.0.20 has no fields and is read as active and migrated. */
+export function parseFacts(text) {
+  const facts = []
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    const match = FACT_LINE.exec(line)
+    if (!match) continue
+    const [, date, factText, id, raw] = match
+    const carried = carriedOf(raw)
+    facts.push({
+      date,
+      text: factText,
+      id,
+      origem: carried.origem || ORIGEM_MIGRADA,
+      assunto: carried.assunto,
+      situacao: carried.situacao,
+    })
+  }
+  return facts
+}
+
+/** Removes the line of the fact with this id; returns the new text and whether it was found. */
+export function removeFact(text, id) {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  const kept = lines.filter((line) => FACT_LINE.exec(line)?.[3] !== id)
+  return { text: kept.join('\n'), found: kept.length !== lines.length }
+}
+
+const SECRET_PATTERNS = [
+  /\b(senha|password|passwd|pwd|token|api[ _-]?key|chave( de)? api|secret|segredo)\b\s*[:=]/i,
+  /\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}/,
+  /\bnvapi-[A-Za-z0-9_-]{16,}/,
+  /\bhf_[A-Za-z0-9]{20,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+]
+
+function luhn(digits) {
+  let sum = 0
+  for (let i = 0; i < digits.length; i++) {
+    let digit = Number(digits[digits.length - 1 - i])
+    if (i % 2) digit = digit * 2 > 9 ? digit * 2 - 9 : digit * 2
+    sum += digit
+  }
+  return sum % 10 === 0
+}
+
+/** The reason, if the text looks like a password, key, token or card; otherwise undefined. */
+export function secretReason(text) {
+  if (SECRET_PATTERNS.some((pattern) => pattern.test(text))) return 'tem cara de senha, chave ou token'
+  // Links are left out; a long key mixes upper case, lower case and digits, unlike commit hashes
+  // and UUIDs, which have only lower case and digits.
+  const withoutLinks = text.replace(/\bhttps?:\/\/\S+/gi, ' ')
+  for (const token of withoutLinks.match(/[A-Za-z0-9+/_=-]{32,}/g) ?? []) {
+    if (/[a-z]/.test(token) && /[A-Z]/.test(token) && /\d/.test(token)) return 'tem um trecho longo com cara de chave'
+  }
+  // Cards have 15 to 19 digits; a phone number with the Brazilian country code has 13 and is left out.
+  for (const candidate of withoutLinks.match(/\b\d(?:[ -]?\d){14,18}\b/g) ?? []) {
+    const digits = candidate.replace(/\D/g, '')
+    if (digits.length >= 15 && digits.length <= 19 && luhn(digits)) return 'tem cara de número de cartão'
+  }
+  return undefined
+}
+
+const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/i
+
+/** Topic name that is valid as a file on Windows and Mac; empty becomes "geral". */
+export function topicName(raw) {
+  const clean = String(raw ?? '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/[. -]+$/g, '')
+    .slice(0, 60)
+    .replace(/[. -]+$/g, '')
+  if (!clean || RESERVED.test(clean)) return clean ? `${clean}-tema` : 'geral'
+  return clean
+}
+
+const fold = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+const words = (text) => fold(text).split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1)
+
+/** Comparison stem: from 5 letters on, the prefix, so "viagem" finds "viagens". */
+const stem = (word) => (word.length >= 5 ? word.slice(0, 5) : word)
+
+/**
+ * Words that do not say the subject (already accent-free). The automatic search uses the whole user
+ * message: without removing these, "como você está?" matched "festa" and "estava" and brought up loose facts.
+ */
+const STOPWORDS = new Set(
+  'a o os as um uma uns umas de do da dos das em no na nos nas por para pra pro com sem que se e ou mas como quando onde qual quais quem eu voce vc ele ela eles elas me te lhe meu minha meus minhas seu sua seus suas teu tua isso isto esse essa este esta aquele aquela aquilo ja nao sim muito mais menos bem tem ter tenho tinha foi era ser sou estou estava ta to fazer faz fez vai vou aqui ai la entao tambem so ate sobre oi ola tudo todo toda coisa gente agora hoje alguma algum algo ne pode quer'.split(' '),
+)
+
+/** Similar: at least two subject words in common and most of the words of the smaller fact. */
+const SIMILAR_MIN_COMMON = 2
+const SIMILAR_OVERLAP = 0.6
+const meaning = (text) => new Set(words(text).filter((word) => word.length >= 4 && !STOPWORDS.has(word)).map(stem))
+
+/** How much meaning two texts share: 0 with nothing in common, 1 when the smaller one is entirely in the other. */
+function overlap(a, b) {
+  const left = meaning(a)
+  const right = meaning(b)
+  if (!left.size || !right.size) return 0
+  let common = 0
+  for (const word of left) if (right.has(word)) common++
+  return common >= SIMILAR_MIN_COMMON ? common / Math.min(left.size, right.size) : 0
+}
+
+/** The two texts say almost the same thing (note subject, fact): the criterion of similarFact. */
+export const sameMeaning = (a, b) => overlap(a, b) >= SIMILAR_OVERLAP
+
+/**
+ * The active fact that says almost the same as the new text: the same subject, or mostly the
+ * same meaningful words (by stem). In brain stage A2, a conversation saved "the user is
+ * vegetarian" four times in different words, and refusing identical text caught none of them.
+ * Returns the fact, or nothing.
+ */
+export function similarFact(entries, text, assunto = '') {
+  const axis = fold(String(assunto ?? '')).trim()
+  let best
+  let bestScore = 0
+  for (const entry of entries) {
+    if (entry.situacao === 'superado') continue
+    if (axis && fold(String(entry.assunto ?? '')).trim() === axis) return entry
+    const score = overlap(text, entry.text)
+    if (score >= SIMILAR_OVERLAP && score > bestScore) {
+      best = entry
+      bestScore = score
+    }
+  }
+  return best
+}
+
+/**
+ * Word search, without accents or case, with simple variation by stem and only what is
+ * active. Common words in the query are dropped; each fact gets two points per query word
+ * that appears whole and one when only the stem matches ("viagem" and "viagens"). Returns the
+ * best ones, newest first on a tie.
+ */
+export function searchFacts(entries, query, limit = 20) {
+  const wanted = [...new Set(words(query))].filter((word) => !STOPWORDS.has(word))
+  if (!wanted.length) return []
+  return entries
+    .filter((entry) => entry.situacao !== 'superado')
+    .map((entry) => {
+      const hayWords = new Set(words(`${entry.assunto ?? ''} ${entry.topic ?? ''} ${entry.text}`))
+      let score = 0
+      for (const word of wanted) {
+        if (hayWords.has(word)) score += 2
+        else if ([...hayWords].some((hay) => hay.startsWith(stem(word)))) score += 1
+      }
+      return { ...entry, score }
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score || b.date.localeCompare(a.date))
+    .slice(0, limit)
+}

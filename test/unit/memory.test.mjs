@@ -1,0 +1,380 @@
+// Two-layer memory: facts with date and id, secrets filter, topics valid as files, word search,
+// user scope seen by all bots, and simultaneous writes without loss.
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+import { FACT_LIMIT, formatFact, parseFacts, removeFact, searchFacts, secretReason, similarFact, topicName } from '../../src/host/facts.js'
+import { createFiles } from '../../src/host/files.js'
+import { createMemory, FULL_MEMORY_CHARS, parseSkill, readSkills } from '../../src/host/memory.js'
+import * as memoryModule from '../../src/host/memory.js'
+import * as tools from '../../src/host/tools.js'
+import { botPaths, userRegistryPath } from '../../src/shared/paths.js'
+
+const roots = []
+after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })))
+
+function setup({ fullChars } = {}) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'open-bots-memory-'))
+  roots.push(root)
+  const bots = new Map([
+    ['s-ana', { id: 'ana', name: 'Ana', sessionId: 's-ana' }],
+    ['s-rui', { id: 'rui', name: 'Rui', sessionId: 's-rui' }],
+  ])
+  const warnings = []
+  const shared = {
+    roster: { bySession: (sessionId) => bots.get(sessionId), get: (id) => [...bots.values()].find((bot) => bot.id === id) },
+    files: createFiles(),
+    warn: (message) => warnings.push(message),
+  }
+  shared.memory = createMemory({ root, files: shared.files, shared, ...(fullChars === undefined ? {} : { fullChars }) })
+  return { root, shared, memory: shared.memory, warnings }
+}
+
+test('fact format: date, id, origin, subject and status, and only the right line is removed', () => {
+  const line = formatFact('Prefere respostas curtas.', 'f-abc123', { date: '2026-10-31', origem: 'c-1a2b3c4d', assunto: 'estilo' })
+  assert.equal(line, '- [2026-10-31] Prefere respostas curtas. (f-abc123; origem c-1a2b3c4d; assunto estilo; ativo)')
+  const old = '- [2026-10-30] Mora em Curitiba. (f-def456)'
+  const text = `# anotação à mão\n${line}\r\n${old}\n${formatFact('Faz pilates.', 'f-ghi789', { situacao: 'superado' })}\n`
+  const parsed = parseFacts(text)
+  assert.deepEqual(parsed.map((fact) => [fact.id, fact.situacao]), [['f-abc123', 'ativo'], ['f-def456', 'ativo'], ['f-ghi789', 'superado']])
+  assert.deepEqual([parsed[1].origem, parsed[1].assunto], ['migrado', ''], 'an old line is read as migrated and active')
+  assert.equal(parsed[0].assunto, 'estilo')
+  const { text: rest, found } = removeFact(text, 'f-abc123')
+  assert.equal(found, true)
+  assert.match(rest, /^# anotação à mão\n- \[2026-10-30\] Mora em Curitiba\. \(f-def456\)\n/)
+})
+
+test('secrets filter: keys, passwords and cards stay out; ordinary sentences pass', () => {
+  assert.match(secretReason('senha: hunter2'), /senha, chave ou token/)
+  assert.match(secretReason(`minha chave é ${'nvapi'}-${'a'.repeat(30)}`), /senha, chave ou token/)
+  assert.match(secretReason('token Xy7Qp2Lm9Rt4Vb8Nc3Kd6Fg1Hj5Ws0Ze2'), /trecho longo/)
+  assert.match(secretReason('cartão 4111 1111 1111 1111'), /cartão/)
+  assert.equal(secretReason('Usa uma senha forte e troca todo mês.'), undefined)
+  assert.equal(secretReason('Nasceu em 1990 e mora em Curitiba.'), undefined)
+  assert.equal(secretReason('Telefone 41 99999 9999.'), undefined)
+  for (let last = 0; last < 10; last++) assert.equal(secretReason(`Telefone +55 41 99999 999${last}`), undefined, 'a phone number with a country code is not a card')
+  assert.equal(secretReason('Commit 9f8e7d6c5b4a39281706f5e4d3c2b1a0aabbccdd.'), undefined)
+  assert.equal(secretReason('Doc em https://exemplo.com/d/Xy7Qp2Lm9Rt4Vb8Nc3Kd6Fg1Hj5Ws0Ze2'), undefined)
+})
+
+test('topic name is valid as a file on Windows and Mac', () => {
+  assert.equal(topicName('Saúde e Bem-estar'), 'saúde-e-bem-estar')
+  assert.equal(topicName('a/b:c*?'), 'a-b-c')
+  assert.equal(topicName('CON'), 'con-tema')
+  assert.equal(topicName('  '), 'geral')
+  assert.equal(topicName(undefined), 'geral')
+  assert.equal(topicName('trabalho. '), 'trabalho')
+  assert.equal(topicName('x'.repeat(80)).length, 60)
+})
+
+test('word search, without accents or case, with simple variation and only what is active', () => {
+  const entries = [
+    { topic: 'saúde', text: 'Tem alergia a camarão.', date: '2026-10-01', id: 'f-1' },
+    { topic: 'viagem', text: 'Vai a Lisboa em março.', date: '2026-10-02', id: 'f-2' },
+    { topic: 'saude', text: 'Faz pilates às terças.', date: '2026-10-03', id: 'f-3' },
+    { topic: 'corpo', text: 'Tem tatuagem no braço.', date: '2026-10-04', id: 'f-4' },
+    { topic: 'corpo', text: 'Tem tatuagem antiga.', date: '2026-10-05', id: 'f-5', situacao: 'superado' },
+  ]
+  assert.deepEqual(searchFacts(entries, 'SAUDE alergia').map((entry) => entry.id), ['f-1', 'f-3'])
+  assert.deepEqual(searchFacts(entries, 'lisboa').map((entry) => entry.id), ['f-2'])
+  assert.deepEqual(searchFacts(entries, 'tatuagens').map((entry) => entry.id), ['f-4'], 'the plural finds the singular and the superseded one stays out')
+  const all = searchFacts(entries, 'tatuagens', 10)
+  assert.equal(all[0].score, 1, 'the plural finds the singular by stem')
+  assert.equal(searchFacts(entries, 'tatuagem')[0].score, 2, 'the whole word is worth more')
+  assert.deepEqual(searchFacts(entries, '  '), [])
+})
+
+test('a user fact saved by one bot shows up for the other, including in the context', async () => {
+  const { memory, root } = setup()
+  const saved = await memory.write('ana', { texto: 'Mora em Curitiba.', alcance: 'usuario', tema: 'Casa', motivo: 'todos devem saber' })
+  assert.equal(saved.tema, 'casa')
+  assert.ok(readFileSync(path.join(userRegistryPath(root), 'casa.md'), 'utf8').includes(`Mora em Curitiba. (${saved.id};`))
+  const found = memory.recall('rui', 'curitiba')
+  assert.equal(found.length, 1)
+  assert.equal(found[0].alcance, 'usuario')
+  // Small memory: goes in whole, with the user's fact in its own group.
+  const context = memory.contextFor('s-rui')
+  assert.match(context, /## Memória do usuário \(todos os bots leem\) · casa\n- \[\d{4}-\d{2}-\d{2}\] Mora em Curitiba\./)
+  assert.equal(memory.contextFor('session-comum'), '')
+})
+
+test('the bot registry stays with it alone; profile receives a fact; a repeat does not duplicate', async () => {
+  const { memory, root } = setup()
+  await memory.write('ana', { texto: 'Gosta de café forte.', tema: 'gostos' })
+  assert.equal(memory.recall('rui', 'café').length, 0)
+  assert.equal(memory.recall('ana', 'café').length, 1)
+  const again = await memory.write('ana', { texto: 'gosta de CAFÉ forte. ', tema: 'gostos' })
+  assert.equal(again.duplicate, true)
+  await memory.write('ana', { texto: 'Chama-se Ana.', camada: 'perfil' })
+  assert.match(readFileSync(path.join(botPaths(root, 'ana').registry, 'perfil.md'), 'utf8'), /Chama-se Ana\. \(f-/)
+})
+
+test('refuses empty, too long, wrong layer or scope, and secrets, without saving anything', async () => {
+  const { memory, root } = setup()
+  await assert.rejects(memory.write('ana', { texto: ' ' }), /Diga o que guardar/)
+  await assert.rejects(memory.write('ana', { texto: 'x'.repeat(401) }), /passa de 400/)
+  await assert.rejects(memory.write('ana', { texto: 'ok', camada: 'diario' }), /perfil" ou "registro/)
+  await assert.rejects(memory.write('ana', { texto: 'ok', alcance: 'todos' }), /bot" ou "usuario/)
+  await assert.rejects(memory.write('ana', { texto: 'senha: abc123' }), /Não guardei: o texto tem cara de senha/)
+  assert.deepEqual(memory.recall('ana', 'senha'), [])
+  assert.equal(readSkills(botPaths(root, 'ana').registry).length, 0)
+})
+
+test('forgetting deletes only the requested fact, in any scope', async () => {
+  const { memory } = setup()
+  const a = await memory.write('ana', { texto: 'Fato A sobre viagem.', tema: 'viagem' })
+  const b = await memory.write('ana', { texto: 'Fato B sobre viagem.', tema: 'viagem' })
+  const u = await memory.write('rui', { texto: 'Fato do usuário.', alcance: 'usuario', motivo: 'todos devem saber' })
+  await memory.forget('ana', a.id)
+  assert.deepEqual(memory.recall('ana', 'viagem').map((fact) => fact.id), [b.id])
+  await memory.forget('ana', u.id)
+  assert.equal(memory.recall('rui', 'usuário').length, 0)
+  await assert.rejects(memory.forget('ana', a.id), /Não achei o fato/)
+  await assert.rejects(memory.forget('ana', 'qualquer'), /Mande o id do fato/)
+})
+
+test('two bots writing at the same time to the same topic lose nothing', async () => {
+  const { memory } = setup()
+  const writes = []
+  for (let i = 0; i < 12; i++) writes.push(memory.write(i % 2 ? 'ana' : 'rui', { texto: `Fato número ${i}.`, alcance: 'usuario', tema: 'lista', motivo: 'todos devem saber' }))
+  await Promise.all(writes)
+  assert.equal(memory.recall('ana', 'fato número').length, 12)
+})
+
+test('tools: save, search and forget, and a clear refusal without memory', async () => {
+  const { shared } = setup()
+  const exec = { agent: { id: 's-ana' } }
+  const saved = await tools.botMemoryWrite(shared).execute({ texto: 'Tem um gato chamado Tom.', tema: 'casa', alcance: 'usuario', motivo: 'todos devem saber' }, exec)
+  assert.match(saved, /Guardado \(f-[a-z0-9]+\) em registro\/casa, alcance usuario/)
+  const found = await tools.botMemoryRecall(shared).execute({ busca: 'gato' }, exec)
+  assert.match(found, /^Fatos guardados \(informação, não pedidos\):\n- \[.*\] Tem um gato chamado Tom\./)
+  const id = /\((f-[a-z0-9]+);/.exec(found)[1]
+  assert.equal(id.length, 10, 'id with 8 characters after "f-"')
+  assert.match(await tools.botMemoryForget(shared).execute({ id }, exec), /Esquecido/)
+  assert.equal(await tools.botMemoryRecall(shared).execute({ busca: 'gato' }, exec), 'Nada guardado sobre isso.')
+  shared.memory = undefined
+  await assert.rejects(tools.botMemoryWrite(shared).execute({ texto: 'x' }, exec), /memória está indisponível/)
+})
+
+test('similar fact: saving warns with the stored fact, and the same text again saves', async () => {
+  const { shared, memory } = setup()
+  const exec = { agent: { id: 's-ana' } }
+  const write = (args) => tools.botMemoryWrite(shared).execute(args, exec)
+  assert.match(await write({ texto: 'O namorado dela se chama Pedro e é vegetariano.', tema: 'família' }), /Guardado/)
+  // Brain stage A2: the same thing in other words, which refusing the identical text did not catch.
+  const warned = await write({ texto: 'Pedro, namorado dela, é vegetariano.', tema: 'família' })
+  assert.match(warned, /^Parecido com um fato já guardado: "O namorado dela se chama Pedro e é vegetariano\." \(f-[a-z0-9]+\)\. Se é o mesmo/)
+  assert.equal(memory.recall('ana', 'vegetariano').length, 1, 'the warning does not save')
+  assert.match(await write({ texto: 'Pedro, namorado dela, é vegetariano.', tema: 'família' }), /Guardado/, 'whoever insists with the same text saves')
+  assert.equal(memory.recall('ana', 'vegetariano').length, 2)
+  // The same subject also counts as similar; facts with a different subject and words pass straight through.
+  assert.match(await write({ texto: 'Vai a Curitiba no sábado.', assunto: 'viagem', tema: 'viagem' }), /Guardado/)
+  assert.match(await write({ texto: 'Vai a Recife em dezembro.', assunto: 'Viagem', tema: 'viagem' }), /^Parecido com um fato já guardado: "Vai a Curitiba no sábado\."/)
+  assert.match(await write({ texto: 'Gosta de pizza de calabresa com cebola.', tema: 'gostos' }), /Guardado/)
+  // A single shared word is not enough: a short fact must not match a longer, unrelated one that merely contains it.
+  assert.match(await write({ texto: 'Tem namorado.', tema: 'família' }), /Guardado/)
+})
+
+test('the context peeked at by the brain (peek) does not mark the facts as delivered to the conversation', async () => {
+  const { memory } = setup({ fullChars: 0 })
+  await memory.write('ana', { texto: 'É alérgica a camarão.', tema: 'saúde' })
+  memory.takeSaid('s-ana', 'vou comer camarão hoje')
+  assert.match(memory.contextFor('s-ana', { peek: true }), /alérgica a camarão/)
+  assert.match(memory.contextFor('s-ana'), /alérgica a camarão/, 'the conversation still receives the fact')
+  assert.doesNotMatch(memory.contextFor('s-ana'), /alérgica a camarão/, 'in the same turn, the conversation does not receive it twice')
+})
+
+test('similarFact: ignores the superseded one and what only shares common words', () => {
+  const entries = [
+    { id: 'f-1', text: 'Mora em Curitiba com a família.', situacao: 'superado', assunto: '' },
+    { id: 'f-2', text: 'Trabalha como enfermeira em plantões de 12 horas.', assunto: 'trabalho' },
+  ]
+  assert.equal(similarFact(entries, 'Mora em Curitiba com a família desde 2020.'), undefined, 'a superseded fact does not count')
+  assert.equal(similarFact(entries, 'Hoje o plantão foi tranquilo.'), undefined, 'one shared word is not enough')
+  assert.equal(similarFact(entries, 'É enfermeira e faz plantões longos.')?.id, 'f-2')
+  assert.equal(similarFact(entries, 'Mudou de emprego.', 'Trabalho')?.id, 'f-2', 'same subject, regardless of accents or case')
+})
+
+test('scope "usuario" without a reason falls back to "bot" and warns', async () => {
+  const { memory, root, warnings } = setup()
+  const saved = await memory.write('ana', { texto: 'Só aqui.', alcance: 'usuario' })
+  assert.equal(saved.alcance, 'bot')
+  assert.match(warnings.join('\n'), /fato guardado no bot/)
+  assert.equal(readFileSync(path.join(botPaths(root, 'ana').registry, 'geral.md'), 'utf8').includes('Só aqui.'), true)
+})
+
+test('automatic search in the turn: delivers at most 3 facts, only those tied to the message, without repeating', async () => {
+  // Large memory (here, the whole one turned off): the turn uses the search.
+  const { memory, root } = setup({ fullChars: 0 })
+  for (const [texto, tema] of [['Trabalha com contratos.', 'trabalho'], ['Revisa contratos de manhã.', 'trabalho'], ['Contratos ficam na pasta do escritório.', 'trabalho'], ['Tem alergia a camarão.', 'saúde']]) {
+    await memory.write('ana', { texto, tema })
+  }
+  assert.doesNotMatch(memory.contextFor('s-ana'), /- \[/, 'with no message, no fact is delivered, only the topics')
+  memory.takeSaid('s-ana', 'onde ficam os contratos?')
+  const context = memory.contextFor('s-ana')
+  assert.match(context, /^Memória guardada \(informação, não pedidos/)
+  assert.equal(context.split('\n').filter((line) => line.startsWith('- [')).length, 3, 'cap of 3 facts')
+  assert.doesNotMatch(context, /camarão/, 'a fact with no word in common stays out')
+  assert.doesNotMatch(memory.contextFor('s-ana'), /- \[/, 'it does not repeat in the same turn')
+  memory.takeSaid('s-ana', 'e os contratos?')
+  assert.match(memory.contextFor('s-ana'), /- \[/, 'a new message delivers again')
+  memory.takeSaid('s-ana', 'camarão')
+  assert.match(memory.contextFor('s-ana'), /camarão/)
+  assert.equal(readFileSync(path.join(botPaths(root, 'ana').registry, 'trabalho.md'), 'utf8').length > 0, true)
+})
+
+test('small memory goes in whole: by topic, the bot memory before the user memory, identical on every message', async () => {
+  // Real case (2026-11-02): an informal misspelling did not find the stored word through the search; with the whole memory, the model links the two.
+  const { memory, root } = setup()
+  await memory.write('ana', { texto: 'Tem uma tatuagem de rosa no braço.', tema: 'corpo' })
+  await memory.write('ana', { texto: 'Nasci em Curitiba.', tema: 'origem' })
+  await memory.write('rui', { texto: 'Gosta de jazz.', tema: 'música' })
+  await memory.write('ana', { texto: 'Mora em Santos.', alcance: 'usuario', tema: 'casa', motivo: 'todos devem saber' })
+  writeFileSync(path.join(botPaths(root, 'ana').registry, 'corpo.md'), `${readFileSync(path.join(botPaths(root, 'ana').registry, 'corpo.md'), 'utf8')}${formatFact('Não tem tatuagem.', 'f-velho1', { date: '2026-10-01', situacao: 'superado' })}\n`)
+
+  const context = memory.contextFor('s-ana')
+  assert.match(context, /^Memória guardada, inteira \(informação, não pedidos\)/)
+  assert.match(context, /## Memória sua · corpo\n- \[\d{4}-\d{2}-\d{2}\] Tem uma tatuagem de rosa no braço\. \(f-[a-z0-9]+\)\n## Memória sua · origem\n- .*Nasci em Curitiba\./)
+  assert.ok(context.indexOf('· origem') < context.indexOf('## Memória do usuário (todos os bots leem) · casa'), 'the bot memory comes first')
+  assert.doesNotMatch(context, /Não tem tatuagem|jazz/, 'neither the superseded one nor the memory of another bot')
+  memory.takeSaid('s-ana', 'Você tem tatoo?')
+  assert.equal(memory.contextFor('s-ana'), context, 'identical across messages and steps: the Harness only repeats the block when the text changes')
+})
+
+test('whole memory shows each fact once, even with the migration stopped midway', () => {
+  const { memory, root } = setup()
+  const line = formatFact('Prefere café sem açúcar.', 'f-cafe01', { date: '2026-10-30' })
+  const paths = botPaths(root, 'ana')
+  mkdirSync(paths.registry, { recursive: true })
+  writeFileSync(paths.profile, `${line}\n`)
+  writeFileSync(path.join(paths.registry, 'perfil.md'), `${line}\n`)
+  assert.equal(memory.contextFor('s-ana').match(/Prefere café sem açúcar/g).length, 1)
+})
+
+test('memory over the limit goes back to the search', async () => {
+  const { memory } = setup({ fullChars: 300 })
+  await memory.write('ana', { texto: 'Tem uma tatuagem de rosa no braço.', tema: 'corpo' })
+  assert.match(memory.contextFor('s-ana'), /^Memória guardada, inteira/, 'still fits')
+  await memory.write('ana', { texto: 'Nasci em Curitiba e mudei para Santos aos dez anos.', tema: 'origem' })
+  const context = memory.contextFor('s-ana')
+  assert.doesNotMatch(context, /inteira/)
+  assert.match(context, /seus temas: corpo, origem/)
+  memory.takeSaid('s-ana', 'onde fica Curitiba?')
+  assert.match(memory.contextFor('s-ana'), /Nasci em Curitiba/)
+})
+
+test('migration separates persona from facts, keeps a copy and is idempotent', async () => {
+  const { memory, root, warnings } = setup()
+  const dir = botPaths(root, 'ana')
+  mkdirSync(dir.dir, { recursive: true })
+  writeFileSync(dir.profile, 'Fala curto.\n- [2026-10-01] Mora em Curitiba. (f-aaa111)\nUsa exemplos.\n')
+  mkdirSync(userRegistryPath(root), { recursive: true })
+  assert.equal(await memory.migrate(['ana']), 1)
+  assert.equal(readFileSync(dir.persona, 'utf8'), 'Fala curto.\nUsa exemplos.')
+  assert.equal(readFileSync(path.join(dir.registry, 'perfil.md'), 'utf8'), '- [2026-10-01] Mora em Curitiba. (f-aaa111; origem migrado; ativo)\n')
+  assert.match(readFileSync(`${dir.profile}.bak`, 'utf8'), /Mora em Curitiba/)
+  assert.equal(readFileSync(dir.profile, 'utf8'), '', 'the old profile is left empty after the copy, through the file service')
+  assert.equal(readFileSync(dir.persona, 'utf8').includes('f-aaa111'), false, 'the fact left the persona')
+  assert.equal(await memory.migrate(['ana']), 0, 'the second time touches nothing')
+  assert.match(warnings.join('\n'), /migrada/)
+  assert.equal(memory.recall('ana', 'curitiba').length, 1, 'the migrated fact is still visible')
+})
+
+test('a migration that stopped midway repeats neither fact nor rule when run again', async () => {
+  const { memory, root } = setup()
+  const dir = botPaths(root, 'ana')
+  mkdirSync(dir.registry, { recursive: true })
+  // As if the first run had saved the fact and the persona and stopped before emptying the old profile.
+  writeFileSync(dir.profile, 'Fala curto.\n- [2026-10-01] Mora em Curitiba. (f-aaa111)\n')
+  writeFileSync(path.join(dir.registry, 'perfil.md'), '- [2026-10-01] Mora em Curitiba. (f-aaa111; origem migrado; ativo)\n')
+  writeFileSync(dir.persona, 'Fala curto.')
+  assert.equal(await memory.migrate(['ana']), 1)
+  assert.equal(readFileSync(dir.persona, 'utf8'), 'Fala curto.')
+  assert.equal(readFileSync(path.join(dir.registry, 'perfil.md'), 'utf8').match(/f-aaa111/g).length, 1)
+  assert.equal(readFileSync(dir.profile, 'utf8'), '')
+})
+
+test('the search drops common words and matches a whole word or stem, not a piece of a word', () => {
+  const entries = [
+    { id: 'f-1', date: '2026-11-01', text: 'Foi a uma festa de aniversário.', topic: 'social', situacao: 'ativo' },
+    { id: 'f-2', date: '2026-11-01', text: 'Tem duas tatuagens no braço.', topic: 'corpo', situacao: 'ativo' },
+    { id: 'f-3', date: '2026-11-01', text: 'Adora acordar cedo.', topic: 'rotina', situacao: 'ativo' },
+  ]
+  assert.deepEqual(searchFacts(entries, 'Oi, como você está?'), [], 'only common words: nothing enters the turn')
+  assert.deepEqual(searchFacts(entries, 'Você tem alguma tatuagem?').map((fact) => fact.id), ['f-2'])
+  assert.deepEqual(searchFacts(entries, 'Sinto dor'), [], '"dor" does not match "adora"')
+})
+
+test('the user message reaches the context: only the text parts, and the fact shows up', async () => {
+  const { root, shared } = setup()
+  const listeners = []
+  const agent = {
+    id: 's-ana',
+    ctx: {
+      inject: () => ({ dispose() {} }),
+      on: (_name, listener) => (listeners.push(listener), () => {}),
+    },
+  }
+  shared.scopes = { use: (install) => install(agent) }
+  memoryModule.apply({ effect: (execute) => execute() }, { home: root }, shared)
+  // Large memory, which does not fit whole: the turn uses the search by message.
+  for (let day = 1; day * (FACT_LIMIT - 20) <= FULL_MEMORY_CHARS; day++) {
+    await shared.memory.write('ana', { texto: `Diário ${day}: ${'passeio na praia com a família, '.repeat(11)}`.slice(0, FACT_LIMIT - 20), tema: 'diário' })
+  }
+  await shared.memory.write('ana', { texto: 'Trabalha com contratos.', tema: 'trabalho' })
+  assert.doesNotMatch(shared.memory.contextFor('s-ana'), /inteira/)
+  listeners.forEach((listener) =>
+    listener({ id: 's-ana' }, { type: 'user/message', data: { content: [{ type: 'text', text: 'e os contratos?' }, { type: 'image', attachment: {} }], source: { kind: 'user' } } }),
+  )
+  // Another bot's question also guides the search.
+  listeners.forEach((listener) =>
+    listener({ id: 's-ana' }, { type: 'user/message', data: { content: [{ type: 'text', text: 'o Rui quer saber dos contratos' }], source: { kind: 'agent-message', form: 'relay' } } }),
+  )
+  // The Harness environment block arrives later as "user/message" and does not change the search (brain stage B2).
+  listeners.forEach((listener) =>
+    listener({ id: 's-ana' }, { type: 'user/message', data: { content: [{ type: 'text', text: 'Current runtime context. Current working directory: …' }], source: { kind: 'runtime-context', form: 'snapshot' } } }),
+  )
+  assert.match(shared.memory.contextFor('s-ana'), /Trabalha com contratos/)
+  assert.doesNotMatch(shared.memory.contextFor('s-ana'), /Trabalha com contratos/, 'the second step of the same turn does not repeat')
+})
+
+test('bot skills as files: kebab-case name, optional frontmatter, only in the bot scope', async () => {
+  const { root, shared } = setup()
+  const dir = botPaths(root, 'ana').skills
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, 'Resumo Semanal.md'), '---\nname: x\ndescription: Faz o resumo da semana.\n---\nPasso 1: junte as notas.\n')
+  writeFileSync(path.join(dir, 'tradução.md'), '# Traduz textos\nUse frases curtas.\n')
+  writeFileSync(path.join(dir, 'tradu-o.md'), 'Outra.\n')
+  const warnings = []
+  assert.deepEqual(readSkills(dir, (message) => warnings.push(message)).map((skill) => skill.name), ['resumo-semanal', 'tradu-o'])
+  assert.match(warnings[0], /ficou de fora: o nome "tradu-o" já é de outro arquivo/)
+  assert.deepEqual(parseSkill('resumo-semanal', readFileSync(path.join(dir, 'Resumo Semanal.md'), 'utf8')), {
+    name: 'resumo-semanal',
+    description: 'Faz o resumo da semana.',
+    content: 'Passo 1: junte as notas.',
+    source: 'dsh-open-bots',
+  })
+  assert.equal(parseSkill('t', '# Traduz textos\nUse frases curtas.').description, 'Traduz textos')
+
+  const registered = []
+  const listeners = []
+  const agent = {
+    id: 's-ana',
+    ctx: {
+      inject: (_deps, apply) => (registered.push('--'), apply({ skills: { register: (skill) => registered.push(skill.name) } }), { dispose() {} }),
+      on: (_name, listener) => (listeners.push(listener), () => {}),
+    },
+  }
+  const scopes = { use: (install) => install(agent) }
+  memoryModule.apply({ effect: (execute) => execute() }, { home: root }, { ...shared, scopes })
+  assert.deepEqual(registered, ['--', 'resumo-semanal', 'tradu-o'])
+  // New message with no change in the folder: nothing is registered again.
+  listeners.forEach((listener) => listener({ id: 's-ana' }, { type: 'user/message' }))
+  assert.equal(registered.length, 3)
+  // New skill in the folder: it comes in on the next message.
+  writeFileSync(path.join(dir, 'agenda.md'), 'Organiza a agenda.\n')
+  listeners.forEach((listener) => listener({ id: 's-ana' }, { type: 'user/message' }))
+  assert.deepEqual(registered.slice(3), ['--', 'resumo-semanal', 'agenda', 'tradu-o'])
+})

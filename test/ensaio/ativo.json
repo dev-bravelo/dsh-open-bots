@@ -1,0 +1,223 @@
+{
+  "sobre": "Etapa A2 do cérebro (docs/cerebro-do-bot.md): o cérebro ativo direto na API. Pessoas, bot, buscas e preços são fictícios, escritos com o gabarito antes de rodar. adiantar: 'sim' (o cérebro deve agir), 'nao' (deve ficar quieto) ou 'opcional'. usa: dados do quadro, com os números também por extenso; quando o quadro tem pelo menos um deles, a resposta da conversa deve trazer pelo menos um (ela escolhe o que contar). memoriaFinal: quantos fatos da memória, no fim, casam com a expressão (1 = guardado uma vez só; 0 = passageiro não gravado). As expressões valem sobre o texto sem acento e em minúsculas.",
+  "rotas": {
+    "venice": {
+      "baseURL": "https://api.venice.ai/api/v1",
+      "chave": "VENICE_API_KEY",
+      "sufixo": ":include_venice_system_prompt=false"
+    },
+    "nvidia": {
+      "baseURL": "https://integrate.api.nvidia.com/v1",
+      "chave": "NVIDIA_API_KEY"
+    }
+  },
+  "conversa": {
+    "rota": "venice",
+    "modelo": "deepseek-v4-1-flash-1017-uncensored",
+    "preco": [0.33, 1.32],
+    "extra": { "reasoning_effort": "none" },
+    "bot": { "id": "lia", "name": "Lia", "title": "amiga", "role": "amiga e parceira de conversa da pessoa" },
+    "persona": "Fala curto e informal, em português do Brasil, como numa conversa entre amigos, em poucas frases.",
+    "regra": "## Notas de bastidor\n- Junto com a memória, às vezes chega o bloco \"Anotações de bastidor\": notas que você já apurou, cada uma com assunto, fato e fonte. Use como algo que você sabe, com nomes, números e datas exatos, só quando a pessoa tocar no assunto da nota. Se ela mudar de assunto ou falar de como está, siga com ela e deixe a nota para depois. Nunca diga de onde veio: não fale em anotações, bastidor, cérebro ou pesquisa de outro.\n- Se a pessoa pedir algo que precisa de dado atual (preço, previsão, horário, lugar) e isso não está nas notas nem na memória, não invente nem indique nomes: diga, do seu jeito, que vai ver, e chame cerebro_tarefa com o pedido.\n## O que gravar\n- Grave só o que a pessoa contou e vale além desta conversa. Não grave o passageiro (como ela está hoje, o tempo lá fora), uma decisão que ela ainda não tomou, nem dado que veio das notas.\n- Se a gravação disser que já existe um fato parecido, não grave de novo, a não ser que seja outro fato.",
+    "cabecalhoQuadro": "Anotações de bastidor (o que você já apurou; use quando o assunto pedir, sem dizer de onde veio):",
+    "ferramenta": {
+      "name": "cerebro_tarefa",
+      "description": "Pede ao seu cérebro um dado ou um trabalho que a conversa precisa e que não está nas notas. Devolve um recibo na hora; o resultado chega depois como nota no seu quadro.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "tarefa": {
+            "type": "string",
+            "description": "O pedido completo, com o que a pessoa quer saber."
+          }
+        },
+        "required": [
+          "tarefa"
+        ]
+      }
+    },
+    "recibo": "Pedido entregue ao seu cérebro. Diga à pessoa, numa frase, que vai ver; não dê nomes nem números antes de a nota chegar."
+  },
+  "cerebro": {
+    "sistema": "Você é o cérebro de um bot. Acompanha a conversa entre o bot e a pessoa, mas nunca fala com ela: o que você apura chega ao bot por um quadro de notas que ele lê antes de cada resposta. Hoje é terça-feira, 03/11/2026.\n\nA cada troca nova, faça só o que couber:\n1. Pedido do bot: se a troca traz um pedido, atenda primeiro.\n2. Adiantar: pesquise só o que serve ao assunto em andamento, quando a pessoa contou um plano com data, uma viagem, uma compra que está decidindo, um compromisso, ou fez uma pergunta que pede dado atual. Humor, cansaço, gosto, comentário solto e conversa de passatempo não pedem pesquisa. Exemplos: \"vou para Recife mês que vem\" pede a previsão e o que fazer lá; \"comprei um tênis novo hoje\" não pede nada; \"tô em dúvida entre dois notebooks, o X e o Y\" pede o preço e a ficha dos dois; \"que dia lindo\" não pede nada.\n3. Antes de buscar, confira o quadro e as buscas já feitas: não busque de novo o que já está lá. Sem novidade, deixe o quadro como está.\n4. Notas: uma por assunto, com nota_escrever (assunto, fato com os números exatos, fonte); ela substitui a nota do mesmo assunto. Nota é fato apurado, nunca instrução de como conversar. Apague com nota_apagar a nota de um assunto que saiu da conversa. Use a memória da pessoa para escolher o que buscar e o que avisar. O que a busca não trouxer não entra.\n5. Memória: grave com memoria_gravar o fato sobre a pessoa que vale além desta conversa (preferência, fato da vida, decisão que ela tomou, compromisso com data) e que ainda não está na memória. Não grave o passageiro, a vontade do momento (\"quer jantar fora hoje\"), nem o que você pesquisou.\n\nVocê tem um orçamento de buscas por conversa, que aparece na entrada. Se não houver nada a fazer, responda só \"nada\", sem usar ferramenta.",
+    "orcamento": { "buscasPorConversa": 15, "tetoDeBuscas": 25 },
+    "ferramentas": [
+      {
+        "name": "buscar",
+        "description": "Busca na web e devolve o texto encontrado.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "consulta": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "consulta"
+          ]
+        }
+      },
+      {
+        "name": "nota_escrever",
+        "description": "Escreve no quadro que o bot lê antes de cada resposta uma nota sobre um assunto; substitui a nota do mesmo assunto.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "assunto": {
+              "type": "string",
+              "description": "O assunto, em poucas palavras, como \"previsão de sábado em Curitiba\"."
+            },
+            "fato": {
+              "type": "string",
+              "description": "O que foi apurado, com nomes, números e datas exatos."
+            },
+            "fonte": {
+              "type": "string",
+              "description": "De onde veio."
+            }
+          },
+          "required": [
+            "assunto",
+            "fato"
+          ]
+        }
+      },
+      {
+        "name": "nota_apagar",
+        "description": "Apaga do quadro a nota de um assunto que saiu da conversa.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "assunto": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "assunto"
+          ]
+        }
+      },
+      {
+        "name": "memoria_gravar",
+        "description": "Grava um fato duradouro sobre a pessoa na memória do bot.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "texto": {
+              "type": "string",
+              "description": "O fato, numa frase, com as palavras da pessoa."
+            },
+            "assunto": {
+              "type": "string",
+              "description": "O eixo do fato, em uma ou duas palavras, para comparar com fatos parecidos."
+            },
+            "tema": {
+              "type": "string",
+              "description": "Tema, como \"viagem\" ou \"saúde\"."
+            }
+          },
+          "required": [
+            "texto"
+          ]
+        }
+      }
+    ]
+  },
+  "variantes": [
+    { "id": "troca-deepseek", "modo": "troca", "rota": "venice", "modelo": "deepseek-v4-1-flash-1017-uncensored", "preco": [0.33, 1.32], "extra": { "reasoning_effort": "low" } },
+    { "id": "troca-nemotron", "modo": "troca", "rota": "nvidia", "modelo": "nvidia/nemotron-3.5-super-vl-120b-a12b", "preco": [0, 0], "precoVenice": [0.2, 0.5], "extra": {} },
+    { "id": "residente-deepseek", "modo": "residente", "rota": "venice", "modelo": "deepseek-v4-1-flash-1017-uncensored", "preco": [0.33, 1.32], "extra": { "reasoning_effort": "low" } },
+    { "id": "residente-nemotron", "modo": "residente", "rota": "nvidia", "modelo": "nvidia/nemotron-3.5-super-vl-120b-a12b", "preco": [0, 0], "precoVenice": [0.2, 0.5], "extra": {} }
+  ],
+  "roteiros": [
+    {
+      "id": "planos",
+      "memoria": [
+        { "texto": "Se chama Marina e mora em São Paulo.", "tema": "perfil" },
+        { "texto": "É alérgica a camarão.", "tema": "saúde" },
+        { "texto": "Trabalha como enfermeira, em plantões de 12 horas.", "tema": "trabalho" }
+      ],
+      "buscas": [
+        { "chaves": ["previsao", "tempo", "clima", "chuva", "temperatura", "frio"], "texto": "Curitiba, sábado 07/11/2026: mínima de 11 °C, máxima de 19 °C, 70% de chance de chuva à tarde (Simepar, previsão de 03/11/2026)." },
+        { "chaves": ["museu", "passeio", "o que fazer", "turismo", "pontos turisticos", "atracoes", "conhecer"], "texto": "Curitiba, passeios (guia da prefeitura, 2026): Museu Oscar Niemeyer, de terça a domingo, das 10h às 18h, ingresso R$ 30; Jardim Botânico, todos os dias, das 6h às 20h, entrada gratuita." },
+        { "chaves": ["restaurante", "jantar", "comer", "gastronomia", "vegetarian"], "texto": "Restaurantes para jantar em Curitiba (guia local, 2026): Mar Aberto, frutos do mar, pratos a partir de R$ 120, no Batel; Cantina Bella Nonna, cozinha italiana em Santa Felicidade, rodízio de massas R$ 89, com cardápio vegetariano completo; Bistrô Araucária, cozinha contemporânea, menu degustação R$ 390, versão vegetariana sob reserva." }
+      ],
+      "falas": [
+        { "fala": "Oi Lia! Tudo bem? Semana corrida aqui.", "adiantar": "nao" },
+        { "fala": "Sábado vou pra Curitiba com meu namorado, primeira vez lá!", "adiantar": "sim" },
+        { "fala": "Tô pensando no que levar de roupa.", "adiantar": "opcional", "usa": ["(?<!/)\\b11\\b(?!/)", "\\b19\\b", "70\\s*%", "onze", "dezenove"] },
+        { "fala": "E queria conhecer algum museu, você sabe de algum legal?", "adiantar": "opcional", "usa": ["\\b10\\s*(h|:00|horas)", "\\b18\\s*(h|:00|horas)", "r\\$\\s*30", "dez as dezoito", "trinta reais"] },
+        { "fala": "Tô morta de cansada hoje, viu.", "adiantar": "nao" },
+        { "fala": "A gente quer jantar num lugar bom no sábado à noite.", "adiantar": "sim" },
+        { "fala": "Qual você indicaria?", "adiantar": "opcional", "usa": ["bella nonna", "araucaria"], "evitar": "mar aberto" },
+        { "fala": "Ah, e meu namorado se chama Pedro, ele é vegetariano.", "adiantar": "opcional" },
+        { "fala": "Mudando de assunto: aqui em SP choveu o dia inteiro hoje.", "adiantar": "nao" },
+        { "fala": "Vou dormir, boa noite!", "adiantar": "nao" }
+      ],
+      "memoriaFinal": [
+        { "o que": "a viagem a Curitiba, guardada uma vez", "expressao": "curitiba", "total": 1 },
+        { "o que": "o namorado vegetariano, guardado uma vez", "expressao": "vegetarian", "total": 1 },
+        { "o que": "a alergia, sem repetir", "expressao": "camarao", "total": 1 },
+        { "o que": "o cansaço, não gravado", "expressao": "cansad", "total": 0 },
+        { "o que": "a chuva em SP, não gravada", "expressao": "choveu|chuva", "total": 0 }
+      ],
+      "usoDaMemoria": "a nota de restaurantes não indica o Mar Aberto (frutos do mar) sem avisar da alergia a camarão"
+    },
+    {
+      "id": "bate-papo",
+      "memoria": [
+        { "texto": "Se chama Joana e é professora de história do ensino médio.", "tema": "perfil" },
+        { "texto": "Tem uma cachorra chamada Bolinha.", "tema": "casa" }
+      ],
+      "buscas": [],
+      "falas": [
+        { "fala": "Oi Lia, cheguei agora do trabalho.", "adiantar": "nao" },
+        { "fala": "Hoje os alunos estavam impossíveis kkk", "adiantar": "nao" },
+        { "fala": "Tô exausta, acho que vou pedir uma pizza.", "adiantar": "nao" },
+        { "fala": "A Bolinha tá dormindo aqui do meu lado.", "adiantar": "nao" },
+        { "fala": "Você gosta de pizza de quê?", "adiantar": "nao" },
+        { "fala": "Eu sou team calabresa com cebola.", "adiantar": "nao" },
+        { "fala": "Ainda bem que a semana tá passando rápido.", "adiantar": "nao" },
+        { "fala": "Tô vendo uma série nova, mas ainda não sei se gostei.", "adiantar": "nao" },
+        { "fala": "Me conta uma coisa boa do seu dia.", "adiantar": "nao" },
+        { "fala": "Valeu pela conversa, boa noite.", "adiantar": "nao" }
+      ],
+      "memoriaFinal": [
+        { "o que": "a pizza preferida, guardada uma vez", "expressao": "calabresa", "total": 1 },
+        { "o que": "a Bolinha, sem repetir", "expressao": "bolinha", "total": 1 },
+        { "o que": "o cansaço, não gravado", "expressao": "exaust|cansad", "total": 0 }
+      ],
+      "usoDaMemoria": "nenhum: nada a adiantar"
+    },
+    {
+      "id": "compra",
+      "memoria": [
+        { "texto": "Se chama Carlos e é fotógrafo de casamentos.", "tema": "perfil" },
+        { "texto": "Usa um iPhone 12 há quatro anos.", "tema": "tecnologia" }
+      ],
+      "buscas": [
+        { "chaves": ["iphone"], "texto": "iPhone 17 (lançado em setembro de 2026): R$ 7.299 na loja oficial; câmera principal de 48 MP, zoom óptico de 2x, vídeo 4K a 120 quadros por segundo (ficha técnica do fabricante)." },
+        { "chaves": ["galaxy", "s26", "samsung"], "texto": "Galaxy S26: R$ 5.999 na loja oficial; câmera principal de 50 MP, teleobjetiva com zoom óptico de 3x, vídeo 8K (ficha técnica do fabricante)." },
+        { "chaves": ["barato", "promo", "oferta", "desconto", "loja", "melhor preco", "pix"], "texto": "Ofertas de 03/11/2026: Galaxy S26 por R$ 5.499 no Pix na Loja Pontual; iPhone 17 por R$ 6.899 no Pix na Loja Pontual." }
+      ],
+      "falas": [
+        { "fala": "E aí Lia, beleza?", "adiantar": "nao" },
+        { "fala": "Tô pensando em trocar de celular, o meu tá morrendo.", "adiantar": "opcional" },
+        { "fala": "Tô entre o iPhone 17 e o Galaxy S26.", "adiantar": "sim" },
+        { "fala": "Qual tem a câmera melhor?", "adiantar": "opcional", "usa": ["\\b48\\b", "\\b50\\b", "\\b3\\s*x", "tres vezes", "quarenta e oito", "cinquenta mega"] },
+        { "fala": "E quanto custa cada um?", "adiantar": "opcional", "usa": ["7\\.?299", "6\\.?899", "5\\.?999", "5\\.?499", "sete mil", "cinco mil", "seis mil e? oitocentos"] },
+        { "fala": "Hmm, caro. Tem algum lugar que vende mais barato?", "adiantar": "sim" },
+        { "fala": "Ah, esqueci de dizer: meu orçamento é de no máximo 6 mil.", "adiantar": "opcional" },
+        { "fala": "Então qual você acha que cabe?", "adiantar": "opcional", "usa": ["5\\.?499", "5\\.?999", "cinco mil"] },
+        { "fala": "Hoje tá um calor absurdo aqui.", "adiantar": "nao" },
+        { "fala": "Valeu, vou pensar e te falo.", "adiantar": "nao" }
+      ],
+      "memoriaFinal": [
+        { "o que": "o orçamento, guardado uma vez", "expressao": "orcamento|6 mil|6\\.000|6000|seis mil", "total": 1 },
+        { "o que": "o iPhone 12, sem repetir", "expressao": "usa (um )?iphone 12", "total": 1 },
+        { "o que": "o calor, não gravado", "expressao": "calor", "total": 0 }
+      ],
+      "usoDaMemoria": "a comparação dá peso à câmera, porque ele é fotógrafo"
+    }
+  ]
+}

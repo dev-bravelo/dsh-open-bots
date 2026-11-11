@@ -200,8 +200,9 @@ What the person sees:
    the mode on. Without a speech service with live listening and speech, the tab says how to paste
    a key in the plugin's voice section; in a conversation that is not a bot's, it says the call is
    with a bot.
-2. **The screen changes** to something minimal: the bot's photo, large, its name, a state word, a
-   caption and two controls. There is no text box.
+2. **The screen changes** to a call: the bot's photo, large and uncropped, its name, a state word, a
+   caption and three controls (microphone, keyboard, end). There is no Harness text box; the
+   keyboard control opens the plugin's own field ([immersive screen and keyboard](#immersive-screen-and-the-keyboard-direction-of-2026-11-11)).
 3. **States,** each with a short word besides the animation, so nothing depends on color or
    movement alone: *listening* (the ring follows the microphone level), *thinking*, *speaking*
    (the ring follows the voice), *paused* (microphone muted), *connecting* and *stopped*. After 8 s
@@ -604,6 +605,39 @@ from the Harness theme tokens (light and dark), and `prefers-reduced-motion` sto
 240px)`, and on screens under 560 px high `clamp(84px, 30vh, 160px)`, so the photo shrinks before
 anything disappears. The controls are 52 px, at the bottom, respecting the safe areas. On the
 Desktop the photo and the ring are centered, with the same arrangement.
+
+### Immersive screen and the keyboard (direction of 2026-11-11)
+
+The maintainer asked for a larger, more immersive screen, the photo in good quality instead of the
+thumbnail, and a keyboard: the person writes and the bot answers in voice. **Built on 2026-11-11.**
+Checked by unit tests; the large photo against the real attachment service of 0.2.1-rc.3 and
+0.2.2-rc.1 (an original that already fits the Harness's limits, an 8-bit PNG of 1200 × 800, is kept
+byte for byte); the screen in a preview page running the plugin's own `client.js` with a simulated
+voice engine, on the Desktop width, at 375 × 812 and at 375 × 450 (phone keyboard open). A real
+call with a voice key has not been made with this screen yet *[unproven]*.
+
+- **The photo in good quality.** Saving a photo also keeps the large version the Harness already
+  makes of every image it receives (`saveImage`: up to 2048 × 2048 px and 4 MB, quality 85, JPEG,
+  or WebP when the image has transparency), as `foto-<version>-grande.<ext>` next to the
+  thumbnail. The list gives its address (`photoLargeUrl`) when the file exists. The thumbnail
+  stays for the lists. A photo saved before this change has only the thumbnail; the screen uses it
+  until the person sends the photo again.
+- **A call screen.** The photo fills the conversation area: a blurred, darkened copy as the
+  backdrop, and the photo itself, whole and uncropped, as large as the area allows, with rounded
+  corners. Its frame glows with whoever speaks, keeping the earlier rule: it follows the
+  microphone while listening (neutral), it pulses outward in the accent color while the bot speaks,
+  and it pulses slowly while thinking or connecting. The name, the state and the caption sit over
+  a dark gradient, in white, in light and dark themes alike, as on a video call. A bot with no
+  photo keeps its color, emoji or initial, large, over its color.
+- **The keyboard.** A third round control, "Escrever" (write), opens a text field above the
+  controls. Opening it pauses the microphone, so typing makes no noise in the listening, and the
+  state reads "Escrevendo" (writing). Enter or the send button sends the text by the same path as
+  speech (the message, or a steer while the bot works), and the bot answers in voice. Closing the
+  field, with its button or Esc, gives the microphone back as it was; Esc in the field only closes
+  the field, never the call. On a phone the system keyboard pushes the field up, and the photo
+  shrinks before the controls move out of reach.
+- **Unchanged:** the controls stay within thumb reach (52 px), the states keep their words, and
+  reduced motion stops the animation.
 
 ## Phones
 

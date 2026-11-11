@@ -34,6 +34,28 @@ export function freshStart(bot) {
   return `O usuário abriu uma conversa nova com você, ${bot.name}, para começar do zero. O que foi dito na conversa anterior não está aqui; seu perfil, sua memória, seus arquivos e suas rotinas continuam. Cumprimente em uma frase curta e pergunte em que pode ajudar.`
 }
 
+/**
+ * agent/created for a conversation that is only being reopened, not created. In 0.2.2-rc.1 the
+ * agent loop announces a new conversation with "startup" and a reopened one with "resume" (seen in
+ * the code and on dsh web, 2026-11-11).
+ */
+export function isResume(source) {
+  const kind = typeof source === 'string' ? source : (source?.kind ?? source?.type)
+  return kind === 'resume'
+}
+
+/** A conversation with no message yet, from the person or the model. Unknown history counts as not a draft. */
+export function isDraft(agent) {
+  let events
+  try {
+    events = agent?.session?.snapshotEvents?.()
+  } catch {
+    return false
+  }
+  if (!Array.isArray(events)) return false
+  return !events.some((event) => event?.type === 'user/message' || event?.type === 'assistant/message')
+}
+
 function cleanText(value, max, label) {
   const text = typeof value === 'string' ? value.trim() : ''
   if (text.length > max) throw new Error(`${label} passa de ${max} caracteres.`)
@@ -93,8 +115,98 @@ export function apply(ctx, config, shared) {
     return valid
   }
 
+  /** The bot that owns a conversation: its current one or any earlier one (bots only, 2026-11-11). */
+  const ownerOf = (sessionId) =>
+    sessionId ? all().find((bot) => bot.sessionId === sessionId || (bot.previousSessions ?? []).includes(sessionId)) : undefined
+  /** Conversations the roster is creating itself: their creation is not an adoption. */
+  const creating = new Set()
+  /** The bot the person opened last, told by the interface; the leader when none (in memory only). */
+  let currentBotId = ''
+
   function attachIfBot(agent) {
-    if (domain && !closed && all().some((bot) => bot.sessionId === agent.id)) shared.scopes.attach(agent)
+    if (domain && !closed && ownerOf(agent.id)) shared.scopes.attach(agent)
+  }
+
+  /**
+   * Bots only (docs/bots-only.md): a root conversation the person starts outside the plugin
+   * ("New Session", the shortcut, the blank screen, a fork, the Automation) becomes the newest
+   * conversation of the bot opened last, or of the leader. A reopened conversation, a subagent or
+   * a conversation the roster is creating is not adopted.
+   */
+  function adoptable(agent, source) {
+    if (!domain || closed || !agent?.id || creating.has(agent.id) || ownerOf(agent.id)) return false
+    // A reopened conversation stays out, unless it is a blank draft: the Harness reopens the draft it
+    // left at start, and the person's first message reaches it as a "resume" (dsh web, 2026-11-11).
+    if (isResume(source) && !isDraft(agent)) return false
+    const header = agent.session?.header
+    return header?.origin !== 'subagent' && !header?.parentSessionId
+  }
+
+  const adopt = (agent) =>
+    serial(async () => {
+      if (closed || ownerOf(agent.id)) return
+      const bot = (currentBotId && table().get(currentBotId)) || api.leader()
+      if (!bot) return
+      // A blank draft (each "New Session", the one the Harness opens at start) is the bot's at once, so
+      // its first step already runs with the bot's persona, model and mode. It becomes the bot's
+      // current conversation only with the person's first message: until then the real one stays
+      // current, with its brain, and drafts left unused leave the list instead of piling up.
+      const draft = isDraft(agent)
+      let saved
+      if (draft) {
+        const unused = bot.previousSessions.filter((id) => isDraft(ctx.agents.get(id)))
+        for (const id of unused) shared.scopes.detach(id)
+        saved = await save({ ...bot, previousSessions: [...bot.previousSessions.filter((id) => !unused.includes(id)), agent.id] })
+      } else {
+        const previousSessions = bot.sessionId ? [...bot.previousSessions, bot.sessionId] : bot.previousSessions
+        saved = await save({ ...bot, sessionId: agent.id, previousSessions, lastMessage: null })
+      }
+      // Before the first step: the persona, the memory and the tools are in place when the turn runs.
+      shared.scopes.attach(agent)
+      // The bot's name pins the title, as in the conversations the roster creates: the Harness's
+      // automatic title ("PRONTO" in the trial of 2026-11-11) would otherwise read, on screen, as
+      // the person renaming the bot. Not awaited: the conversation is still being created.
+      Promise.resolve(ctx.sessionController.rename({ sessionId: agent.id, title: saved.name })).catch((error) =>
+        warn(`não foi possível dar o nome de ${saved.name} à conversa: ${error?.message ?? error}`),
+      )
+      // The model and the mode go on this conversation, current or not, before its first step.
+      const onThis = { ...saved, sessionId: agent.id }
+      if (saved.model) await applyModel(onThis)
+      if (saved.permission) await applyPermission(onThis)
+      if (draft) promoteOnFirstMessage(agent, saved.id)
+      changed()
+    })
+
+  /** The person's first message makes an adopted draft the bot's current conversation. */
+  function promoteOnFirstMessage(agent, botId) {
+    const off = agent.ctx?.on?.('session/event', (session, event) => {
+      if (event?.type !== 'user/message' || session?.id !== agent.id) return
+      if (typeof off === 'function') off()
+      serial(async () => {
+        const bot = table().get(botId)
+        if (closed || !bot || bot.sessionId === agent.id) return
+        // An unused draft leaves the list when a newer one comes; written in after all, it is the
+        // bot's again instead of an ownerless conversation (its agent/created has already gone by).
+        const orphan = !bot.previousSessions.includes(agent.id)
+        if (orphan && ownerOf(agent.id)) return
+        const previousSessions = [...bot.previousSessions.filter((id) => id !== agent.id), ...(bot.sessionId ? [bot.sessionId] : [])]
+        await save({ ...bot, sessionId: agent.id, previousSessions, lastMessage: null })
+        if (orphan) shared.scopes.attach(agent)
+        changed()
+      }).catch((error) => warn(`a conversa nova não virou a atual do bot: ${error?.message ?? error}`))
+    })
+  }
+
+  async function onCreated({ agent, source }) {
+    if (adoptable(agent, source)) {
+      try {
+        await adopt(agent)
+      } catch (error) {
+        warn(`a conversa nova não passou a um bot: ${error?.message ?? error}`)
+      }
+      return
+    }
+    attachIfBot(agent)
   }
 
   /**
@@ -112,10 +224,17 @@ export function apply(ctx, config, shared) {
   async function openConversation(bot, { introduce: greet, createdBy, opening }) {
     const cwd = path.join(root, 'bots', bot.id, 'trabalho')
     mkdirSync(cwd, { recursive: true })
-    const created = await ctx.sessionController.create({ sessionId: randomUUID(), cwd })
+    const sessionId = randomUUID()
+    creating.add(sessionId)
+    let created
+    try {
+      created = await ctx.sessionController.create({ sessionId, cwd })
+    } finally {
+      creating.delete(sessionId)
+    }
     const previousSessions = bot.sessionId ? [...bot.previousSessions, bot.sessionId] : bot.previousSessions
+    // The earlier conversation stays the bot's (bots only): its scope is kept.
     const saved = await save({ ...bot, sessionId: created.sessionId, previousSessions, lastMessage: null, modelPinned: Boolean(bot.model) })
-    if (bot.sessionId) shared.scopes.detach(bot.sessionId)
     try {
       // The given name pins the title: new messages do not change it.
       await ctx.sessionController.rename({ sessionId: saved.sessionId, title: saved.name })
@@ -132,11 +251,18 @@ export function apply(ctx, config, shared) {
     return saved
   }
 
-  /** Refuses a model that cannot be used now, instead of saving a choice that does not apply. */
+  /**
+   * Refuses a model that cannot be used now, instead of saving a choice that does not apply, and
+   * returns it as it is saved: without a reasoning level the model does not offer (such a level never
+   * blocks; it is dropped and the model's own default applies).
+   */
   async function checkModel(model) {
-    if (!model) return
+    if (!model) return model
     if (!shared.model) throw new Error(MODEL_OFF)
-    if (!(await shared.model.available(model))) throw new Error(`O modelo ${model.provider}/${model.model} não está no catálogo do Harness.`)
+    // One catalog lookup answers both: is it there, and which level goes along.
+    const usable = shared.model.usable ? await shared.model.usable(model) : (await shared.model.available(model)) ? model : undefined
+    if (!usable) throw new Error(`O modelo ${model.provider}/${model.model} não está no catálogo do Harness.`)
+    return usable
   }
 
   async function applyModel(bot) {
@@ -168,7 +294,12 @@ export function apply(ctx, config, shared) {
     /** The leader first, then by creation order. */
     list: () => all().sort((a, b) => Number(b.leader) - Number(a.leader) || a.createdAt.localeCompare(b.createdAt)),
     get: (id) => table().get(id),
-    bySession: (sessionId) => all().find((bot) => bot.sessionId === sessionId),
+    /** The bot of a conversation, current or earlier: every conversation of a bot stays the bot's. */
+    bySession: (sessionId) => ownerOf(sessionId),
+    /** The interface says which bot the person opened; new conversations go to it. */
+    focus: (id) => {
+      if (table().get(id)) currentBotId = id
+    },
     leader: () => all().find((bot) => bot.leader),
     /** Creates a bot with its own conversation. With no leader, the new bot becomes the leader. */
     create: (fields, { introduce: greet = true, createdBy } = {}) =>
@@ -176,8 +307,7 @@ export function apply(ctx, config, shared) {
         const name = cleanText(fields.name, LIMITS.name, 'O nome')
         if (!name) throw new Error('O nome do bot é obrigatório.')
         if (all().some((bot) => bot.name.toLowerCase() === name.toLowerCase())) throw new Error(`Já existe um bot chamado ${name}.`)
-        const model = parseModel(fields.model ?? null)
-        await checkModel(model)
+        const model = await checkModel(parseModel(fields.model ?? null))
         const bot = await save(
           newBot({
             name,
@@ -209,9 +339,8 @@ export function apply(ctx, config, shared) {
     setModel: (id, selection) =>
       serial(async () => {
         const bot = find(id)
-        const model = parseModel(selection ?? null)
         if (!shared.model) throw new Error(MODEL_OFF)
-        await checkModel(model)
+        const model = await checkModel(parseModel(selection ?? null))
         // The conversation first: if the switch fails, the roster stays as it was. After a
         // switch, the conversation stays pinned to the choice (modelPinned), even going back to the default.
         if (bot.sessionId) await shared.model.apply(bot.sessionId, model)
@@ -226,8 +355,7 @@ export function apply(ctx, config, shared) {
     setBrainModel: (id, selection) =>
       serial(async () => {
         const bot = find(id)
-        const brain = parseModel(selection ?? null)
-        await checkModel(brain)
+        const brain = await checkModel(parseModel(selection ?? null))
         const saved = await save({ ...bot, brain })
         changed()
         return saved
@@ -325,7 +453,7 @@ export function apply(ctx, config, shared) {
         changed()
         return saved
       }),
-    /** New conversation for the bot, which opens by greeting; the old one stays as an ordinary conversation, with its history. */
+    /** New conversation for the bot, which opens by greeting; the old one stays the bot's, with its history. */
     newConversation: (id) =>
       serial(() => {
         const bot = find(id)
@@ -344,9 +472,10 @@ export function apply(ctx, config, shared) {
         if (bot.leader && table().size > 1) throw new Error('Troque o líder antes de apagá-lo.')
         if (bot.sessionId) await Promise.resolve(shared.voiceMode?.stop?.(bot.sessionId)).catch(() => {})
         await table().delete(bot.id)
-        if (bot.sessionId) shared.scopes.detach(bot.sessionId)
-        changed()
+        if (currentBotId === bot.id) currentBotId = ''
         const sessions = [bot.sessionId, ...(bot.previousSessions ?? [])].filter(Boolean)
+        for (const sessionId of sessions) shared.scopes.detach(sessionId)
+        changed()
         const missed = shared.archive ? await shared.archive.sessions(sessions) : sessions
         if (!shared.archive && sessions.length) warn(`as conversas de ${bot.name} não foram arquivadas: o registro de workspaces do Harness está indisponível`)
         // Only the folder of an id from the plugin itself, inside the data root. The bot has already left the
@@ -394,13 +523,39 @@ export function apply(ctx, config, shared) {
         }
       }
     })
-    for (const agent of ctx.agents.list()) attachIfBot(agent)
+    for (const agent of ctx.agents.list()) {
+      if (ownerOf(agent.id)) {
+        shared.scopes.attach(agent)
+        continue
+      }
+      // A draft the Harness opened before the roster's storage was ready missed its agent/created:
+      // the person would write in it as an ordinary conversation.
+      if (!isDraft(agent) || !adoptable(agent, undefined)) continue
+      try {
+        await adopt(agent)
+      } catch (error) {
+        warn(`a conversa nova não passou a um bot: ${error?.message ?? error}`)
+      }
+    }
     // If the model module opened before the roster, the models check happens here.
     await shared.model?.checkBots(api.list())
   }
 
-  ctx.on('agent/created', ({ agent }) => attachIfBot(agent))
-  ctx.on('agent/disposed', ({ agent }) => shared.scopes.detach(agent.id))
+  ctx.on('agent/created', onCreated)
+  ctx.on('agent/disposed', ({ agent }) => {
+    shared.scopes.detach(agent.id)
+    // A draft closed without a message leaves its bot's earlier conversations: drafts the Harness
+    // drops would otherwise pile up there, since a closed one can no longer be told apart.
+    if (!domain || closed || !isDraft(agent)) return
+    const bot = all().find((one) => one.sessionId !== agent.id && (one.previousSessions ?? []).includes(agent.id))
+    if (!bot) return
+    serial(async () => {
+      const fresh = table().get(bot.id)
+      if (closed || !fresh?.previousSessions.includes(agent.id)) return
+      await save({ ...fresh, previousSessions: fresh.previousSessions.filter((id) => id !== agent.id) })
+      changed()
+    }).catch((error) => warn(`o rascunho fechado não saiu da lista de ${bot.name}: ${error?.message ?? error}`))
+  })
   ctx.effect(
     () => () => {
       closed = true

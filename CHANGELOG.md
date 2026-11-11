@@ -4,6 +4,120 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Tested on DeepSeek Harness 0.2.2-rc.1, `dsh web`, on Windows ([media](docs/media.md)).
+
+### Model errors
+
+- **A provider that cuts a reply with its own error no longer ends the turn**
+  ([model errors](docs/architecture.md#model-choice-and-model-errors)). A provider sent an error
+  event inside the stream ("The model server stopped this reply early. Try again."); the pi-ai
+  adapter classified it as `PI_AI_ERROR`, which the Harness's default retry policy does not
+  repeat, so the turn ended with retries left. The new `streamErrors` module, on the official
+  `llm/stream` waterfall, turns such an error into `SERVER` when it arrives after the model
+  started answering and before the provider reported token usage (and `STREAM_CLOSED` into
+  `TRANSPORT`), so it is retried up to 5 times per step. Errors with an HTTP status (a 402
+  balance error), refusals, content filters and local setup failures still end the turn at once.
+  Every conversation, bot or not; tested on 0.2.2-rc.1 `dsh --profile headless` with a fake
+  provider.
+
+### Bots only
+
+Slices 1 and 2 of the [bots-only plan](docs/bots-only.md), tried on 0.2.2-rc.1 `dsh web`.
+
+- **Every new conversation is a bot's.** One started outside the plugin ("New Session", the
+  shortcut, the blank screen, a fork, the Automation) joins the bot opened last, or the leader,
+  with its persona, tools, model and mode before the first step, and the bot's name as its title.
+  A blank draft becomes the bot's current conversation with the person's first message; one
+  closed without a message leaves the bot's list. Subagents, children and reopened conversations
+  are not adopted.
+- **Older conversations stay the bot's**, with persona and tools; deleting a bot detaches them all.
+- **The bots column** replaces the Harness's conversation list (`sidebar.workspaces`, priority
+  `-10`): the leader in front, one row per bot with photo, "name · title" and its last message or
+  live state, search and "+", the open bot marked; photos only with the sidebar collapsed; light,
+  dark and the phone drawer.
+- **Removed:** renaming a bot's conversation in the Harness list no longer renames the bot, and the
+  photo in front of the list rows is gone: the list they lived in is no longer on screen. A bot is
+  renamed in the Bots page or by the bot itself.
+- **Fixed:** the leader sorted first only when every bot carried the leader flag; a draft replaced
+  by a newer one and written in after all became an ownerless conversation.
+
+### Voice
+
+The [immersive screen and the keyboard](docs/voice-mode.md#immersive-screen-and-the-keyboard-direction-of-2026-11-11).
+
+- **The photo in good quality.** A new photo also keeps the large copy the Harness makes of every
+  image (up to 2048 × 2048 px and 4 MB; an original within those limits stays byte for byte) next
+  to the thumbnail, and the list gives its address (`photoLargeUrl`). Photos saved before keep only
+  the thumbnail until they are sent again.
+- **A call screen.** The "Voz" tab shows the photo whole and as large as the area allows, over a
+  blurred copy of itself, dark as a video call; its frame glows with whoever speaks.
+- **Writing in voice mode.** A keyboard control opens a field: the text goes the way speech goes, and
+  the bot answers in voice. The microphone pauses while the field is open and comes back as it was;
+  Esc in the field closes only the field.
+
+### Brain
+
+The [direction of 2026-11-11](docs/brain.md#direction-2026-11-11), checked by unit tests against
+DeepSeek Harness 0.2.2-rc.1 and by the trial run on dynamic conversations; not yet tried in a real
+Harness.
+
+- **Two rhythms, measured first.** The same scripted conversations with the bot alone and with the
+  brain showed the gain is the memory's hygiene (lessons, superseded facts, behaviour: final memory
+  76% alone, 97% with the brain) and almost nothing in the moment, at twice the cost. The triage and
+  the resident brain gave way to one review call per pause, with no child, applied by the plugin
+  with the tools' checks; a correction needs proof in what the review received. A short check with a
+  search, for claims the review could not prove, was measured (24 checks in 93 exchanges, one
+  correction) and left. Tasks on request stay as they are.
+- **A second look, not a second answer.** The review keeps the memory up to date (saves what the bot
+  left out, supersedes facts that changed), keeps rules and lessons in the `regras` topic, notes the
+  person's behaviour and corrects what it can prove. Most exchanges need nothing.
+- **Corrections reach the bot** in a block of their own, first in the context, for its next line
+  only; a correction the bot did not take up comes back once, marked "ainda não corrigido". It says
+  where the right answer came from, and it must be about something the bot did say.
+- **Rules and lessons reach the bot in every context**, even when the memory is too large to go in
+  whole (up to 1,500 characters).
+- **Nothing the brain does to the memory is lost for good:** a superseded fact is marked, not
+  deleted. When the rules block is full, the newest rules go in, and the ones left out are still
+  found by the search.
+- **The brain's children keep their tools** ([brain tools](docs/brain.md#tools)). Hiding tools by
+  name lifted and restored the restriction on alternate steps, so the brain's tool list flipped
+  between 7 and 71 tools on every exchange and each flip cost the whole provider cache (603 flips in
+  nine days of logs). Nothing is refused at execution, and there is no search or page budget.
+- **Reasoning effort that never blocks:** `bot_model` takes `esforco` (conversation and brain) and
+  `bot_models` lists each model's levels; a level the model does not offer is dropped, so the
+  model still applies, with its own default.
+- **Model and reasoning of the brain on the screen:** the bot's settings show the reasoning level
+  next to the conversation's model and a "Cérebro" row with the brain's own model and level, with
+  the levels each model offers; the roster saves only an offered level.
+- **One brain per conversation:** each conversation the roster still gives the bot has its own
+  review and board, so opening a new conversation no longer takes the brain from an earlier one;
+  the rest after two failures stays per bot, and a task result goes back to the conversation that
+  asked.
+- **A small brain icon while the brain works:** in the header of the bot's conversation and on the
+  bot's status line in the "Bots" panel, only while a review or a task runs.
+  `/api/open-bots/bots` carries `brainWorking` on each bot; a change bumps the interface pulse, so it
+  shows and leaves without a reload. It breathes slowly, and stays still for whoever asks for
+  reduced motion.
+- **Trial on dynamic conversations:** `scripts/ensaio-cerebro.mjs` with `test/ensaio/cerebro.json`,
+  on the plugin's own prompts, review functions and tool specs, with the bot alone as the baseline.
+- **The brain never limits the bot:** the persona no longer sends all research to the brain, and a
+  failed task tells the bot to try with its own tools.
+
+### Media
+
+- **Media strip at the end of each answer**, in every conversation, not only bot ones: the
+  images and videos an answer saved on disk, found in its text and its tool results, whatever
+  the model.
+- **Gallery** (one large image, a grid for two to four, a "+N" tile beyond) and a **viewer** with
+  zoom, arrows, Esc and swipe, a named close button and a click on the backdrop to close, kept
+  clear of the window's own buttons on Windows and macOS.
+- **Videos that play with one click** on the card, the first frame as the cover, served with
+  byte ranges so they seek and play on a phone.
+- **The Harness's own right-click menu** on each item: copy the path, copy the image, show in
+  folder, open in the preview.
+
 ## [0.1.0] - 2026-11-04
 
 The first public release. It gathers the private development versions 0.0.1 to 0.0.27

@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { PHOTO_MAX_BYTES, createPhotos, photosDir, sniffImage } from '../../src/host/appearance.js'
+import { LARGE_MAX_BYTES, PHOTO_MAX_BYTES, createPhotos, largePhoto, photosDir, sniffImage } from '../../src/host/appearance.js'
 import { createFiles } from '../../src/host/files.js'
 import { harnessPlugin } from './harness.mjs'
 
@@ -61,5 +61,13 @@ test('a large photo becomes a thumbnail through the Harness attachments service'
   const bytes = readFileSync(path.join(photosDir(root, 'b1'), name))
   assert.ok(bytes.length <= PHOTO_MAX_BYTES, `${bytes.length} bytes`)
   assert.ok(['image/jpeg', 'image/webp'].includes(sniffImage(bytes)))
+  // The large one is the Harness's normalized copy, given back as it is: an original that already fits
+  // its limits (here an 8-bit PNG of 1200 x 800) is kept byte for byte, with no new compression.
+  const large = largePhoto(root, 'b1', name)
+  assert.ok(large, 'the large photo was saved next to the thumbnail')
+  const largeBytes = readFileSync(path.join(photosDir(root, 'b1'), large))
+  assert.equal(sniffImage(largeBytes), 'image/png')
+  assert.ok(largeBytes.equals(readFileSync(source)), 'the original, unchanged')
+  assert.ok(largeBytes.length > bytes.length && largeBytes.length <= LARGE_MAX_BYTES, `${largeBytes.length} bytes`)
   await ctx.fiber.dispose()
 })

@@ -52,6 +52,23 @@ export function parseFacts(text) {
   return facts
 }
 
+/**
+ * Marks the fact with this id as superseded, keeping the line: it leaves every context and search,
+ * and whoever reads the file by hand can bring it back by writing "ativo". Returns the new text and
+ * whether it was found.
+ */
+export function supersedeFact(text, id) {
+  let found = false
+  const lines = text.replace(/\r\n/g, '\n').split('\n').map((line) => {
+    const match = FACT_LINE.exec(line)
+    if (match?.[3] !== id) return line
+    found = true
+    const carried = carriedOf(match[4])
+    return formatFact(match[2], id, { date: match[1], origem: carried.origem, assunto: carried.assunto, situacao: 'superado' })
+  })
+  return { text: lines.join('\n'), found }
+}
+
 /** Removes the line of the fact with this id; returns the new text and whether it was found. */
 export function removeFact(text, id) {
   const lines = text.replace(/\r\n/g, '\n').split('\n')

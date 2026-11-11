@@ -95,8 +95,8 @@ test('catalog for the UI: models per provider, whether they accept images, and t
   const catalog = await service.catalog()
   assert.deepEqual(catalog.default, h.defaults.currentSelection())
   assert.deepEqual(catalog.providers.find((entry) => entry.id === 'nvidia').models, [
-    { id: 'vl', name: 'VL', images: true },
-    { id: 'lite', name: 'Lite', images: null },
+    { id: 'vl', name: 'VL', images: true, efforts: ['low', 'high'], defaultEffort: 'high' },
+    { id: 'lite', name: 'Lite', images: null, efforts: [] },
   ])
   assert.equal(catalog.providers.find((entry) => entry.id === 'deepseek').models[0].images, false)
   h.ctx.llm.listModels = async (provider) => {
@@ -105,7 +105,19 @@ test('catalog for the UI: models per provider, whether they accept images, and t
   }
   const partial = await service.catalog()
   assert.deepEqual(partial.providers.find((entry) => entry.id === 'nvidia'), { id: 'nvidia', models: [], error: 'sem chave' })
-  assert.deepEqual(partial.providers.find((entry) => entry.id === 'deepseek').models, [{ id: 'chat', name: 'chat', images: null }])
+  assert.deepEqual(partial.providers.find((entry) => entry.id === 'deepseek').models, [{ id: 'chat', name: 'chat', images: null, efforts: [] }])
+  h.dispose()
+})
+
+test('a reasoning level the model does not offer is dropped, never refused: the model applies with its own default', async () => {
+  const h = harness()
+  const service = createModelService(h.ctx)
+  assert.deepEqual(await service.effortsOf({ provider: 'nvidia', model: 'vl' }), ['low', 'high'])
+  assert.deepEqual(await service.effortsOf({ provider: 'nvidia', model: 'lite' }), [])
+  assert.deepEqual(await service.withSupportedEffort({ provider: 'nvidia', model: 'vl', reasoningEffort: 'high' }), { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })
+  assert.deepEqual(await service.withSupportedEffort({ provider: 'nvidia', model: 'vl', reasoningEffort: 'max' }), { provider: 'nvidia', model: 'vl' }, 'not offered: dropped')
+  assert.deepEqual(await service.withSupportedEffort({ provider: 'nvidia', model: 'lite', reasoningEffort: 'low' }), { provider: 'nvidia', model: 'lite' }, 'a model with no levels: dropped')
+  assert.deepEqual(await service.withSupportedEffort({ provider: 'outro', model: 'x', reasoningEffort: 'low' }), { provider: 'outro', model: 'x', reasoningEffort: 'low' }, 'not in the catalog: the catalog could not say, kept')
   h.dispose()
 })
 

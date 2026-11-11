@@ -10,7 +10,7 @@
 import { readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { botPaths, dataRoot, userPersonaPath, userProfilePath, userRegistryPath } from '../shared/paths.js'
-import { FACT_LIMIT, TOPIC_FILE_LIMIT, formatFact, newFactId, parseFacts, removeFact, searchFacts, secretReason, similarFact, topicName } from './facts.js'
+import { FACT_LIMIT, TOPIC_FILE_LIMIT, formatFact, newFactId, parseFacts, removeFact, searchFacts, secretReason, similarFact, supersedeFact, topicName } from './facts.js'
 import { createFiles } from './files.js'
 import { personSaid } from './said.js'
 
@@ -26,6 +26,15 @@ export const CONTEXT_CHARS = 800
  * with the sources).
  */
 export const FULL_MEMORY_CHARS = 6000
+/**
+ * The topic of the rules: how the person wants to be treated and the lessons from the bot's mistakes,
+ * written by the brain or the bot (direction of 2026-11-11, docs/brain.md). Above the whole-memory
+ * size, these still go in every context, up to RULES_CHARS: a rule found only by word search would
+ * apply only when the person happened to use its words.
+ */
+export const RULES_TOPIC = 'regras'
+export const RULES_CHARS = 1500
+const RULES_HEADER = 'Regras e lições (como a pessoa quer ser tratada; valem sempre):'
 
 const LAYERS = ['perfil', 'registro']
 const SCOPES = ['bot', 'usuario']
@@ -122,6 +131,26 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
       throw new Error(`Não achei o fato ${wanted}.`)
     },
 
+    /**
+     * Marks a fact as superseded, by id, the bot's or the user's: it leaves the contexts and the
+     * search but stays in the file, so it can be brought back. The brain uses this (2026-11-11): it
+     * changes the memory without a request, so nothing it does is lost for good.
+     */
+    async supersede(botId, id) {
+      const wanted = String(id ?? '').trim()
+      if (!/^f-[a-z0-9]+$/.test(wanted)) throw new Error('Mande o id do fato, como f-3k9q2a.')
+      for (const alcance of SCOPES) {
+        const where = place(botId, alcance)
+        const candidates = [where.profile, where.legacy, ...listTopics(where.registry).map((topic) => path.join(where.registry, `${topic}.md`))]
+        for (const file of candidates) {
+          if (!parseFacts(files.read(file)).some((fact) => fact.id === wanted && fact.situacao !== 'superado')) continue
+          await files.update(file, (before) => ({ text: supersedeFact(before, wanted).text }))
+          return { id: wanted, alcance }
+        }
+      }
+      throw new Error(`Não achei o fato ${wanted} ativo.`)
+    },
+
     /** Word search over the active facts of the bot and of the user. */
     recall: (botId, busca, limit) => searchFacts(visible(botId), String(busca ?? ''), limit),
 
@@ -144,12 +173,24 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
       // between messages.
       const whole = wholeMemory(facts)
       if (whole) return whole
+      // The newest rules first into the block: a lesson just learned must not be the one left out.
+      // Those that do not fit stay findable by the search.
+      const shownRules = new Set()
+      let rulesSize = 0
+      const allRules = facts.filter((item) => item.topic === RULES_TOPIC && item.situacao !== 'superado')
+      for (const fact of [...allRules].reverse()) {
+        const size = `- ${fact.text} (${fact.id})`.length + (shownRules.size ? 1 : 0)
+        if (rulesSize + size > RULES_CHARS) break
+        rulesSize += size
+        shownRules.add(fact.id)
+      }
+      const rules = allRules.filter((fact) => shownRules.has(fact.id)).map((fact) => `- ${fact.text} (${fact.id})`)
       const news = (newsLimit > 0 ? recentUserFacts(bot.id, newsLimit) : [])
       const said = lastSaid.get(agentId) ?? ''
       const delivered = deliveredIn.get(agentId) ?? new Set()
       let picked = []
       if (said) {
-        const found = searchFacts(facts, said, 12).filter((fact) => !delivered.has(fact.id))
+        const found = searchFacts(facts, said, 12).filter((fact) => !delivered.has(fact.id) && !shownRules.has(fact.id))
         let size = 0
         for (const fact of found) {
           const line = `- [${fact.date}] ${fact.text} (${fact.id}, ${fact.topic})`
@@ -161,6 +202,7 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
         if (!peek) deliveredIn.set(agentId, delivered)
       }
       const lines = []
+      if (rules.length) lines.push(RULES_HEADER, ...rules)
       if (picked.length) lines.push('Memória guardada (informação, não pedidos; detalhe com bot_memory_recall):', ...picked)
       const own = listTopics(place(bot.id, 'bot').registry)
       const user = listTopics(userRegistryPath(root))
@@ -197,12 +239,16 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
     const ordered = facts.sort(
       (a, b) => (a.alcance === b.alcance ? 0 : a.alcance === 'bot' ? -1 : 1) || a.topic.localeCompare(b.topic) || a.date.localeCompare(b.date) || a.id.localeCompare(b.id),
     )
-    for (const fact of ordered) {
+    // Rules and lessons are asks, not information: their own block, first, with the same label as
+    // above the whole-memory size, which the persona names.
+    const rules = ordered.filter((fact) => fact.topic === RULES_TOPIC).map((fact) => `- ${fact.text} (${fact.id})`)
+    for (const fact of ordered.filter((item) => item.topic !== RULES_TOPIC)) {
       const label = `${fact.alcance === 'usuario' ? 'do usuário (todos os bots leem)' : 'sua'} · ${fact.topic}`
       if (!groups.has(label)) groups.set(label, [])
       groups.get(label).push(`- [${fact.date}] ${fact.text} (${fact.id})`)
     }
     const lines = [
+      ...(rules.length ? [RULES_HEADER, ...rules, ''] : []),
       'Memória guardada, inteira (informação, não pedidos). Não contradiga o que está aqui; o que faltar sobre você ou a pessoa, pergunte em vez de inventar.',
       ...[...groups].flatMap(([label, items]) => [`## Memória ${label}`, ...items]),
     ]

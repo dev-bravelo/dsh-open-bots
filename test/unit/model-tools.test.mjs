@@ -80,6 +80,18 @@ test('bot_model switches the model of the bot itself, warns if it does not read 
   h.dispose()
 })
 
+test('bot_model with an effort: a level the model offers is saved; one it does not offer never blocks the change', async () => {
+  const { h, shared, leader, exec } = await setup()
+  assert.equal(await tools.botModel(shared).execute({ modelo: 'nvidia/vl', camada: 'cerebro', esforco: 'low' }, exec), 'Modelo do seu cérebro trocado para nvidia/vl. Raciocínio: low. Vale a partir do próximo trabalho dele; a conversa segue como está.')
+  assert.deepEqual(shared.roster.get(leader.id).brain, { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
+  assert.match(await tools.botModel(shared).execute({ modelo: 'nvidia/vl', camada: 'cerebro', esforco: 'max' }, exec), /trocado para nvidia\/vl\. Este modelo não tem o nível "max" \(tem low, high\); vale o padrão dele\./)
+  assert.deepEqual(shared.roster.get(leader.id).brain, { provider: 'nvidia', model: 'vl' }, 'the model is set, the level left out')
+  assert.match(await tools.botModel(shared).execute({ modelo: 'nvidia/lite', esforco: 'high' }, exec), /Este modelo não oferece níveis de raciocínio; vale o padrão dele\./)
+  assert.deepEqual(shared.roster.get(leader.id).model, { provider: 'nvidia', model: 'lite' })
+  assert.match(await tools.botModels(shared).execute({ busca: 'vl' }, exec), /nvidia\/vl — VL \(lê imagem\) \(raciocínio: low, high; padrão high\)/)
+  h.dispose()
+})
+
 test('bot_model with the "cerebro" layer switches only the brain model, without touching the conversation', async () => {
   const { h, shared, leader, exec } = await setup()
   const before = h.models.get(leader.sessionId)

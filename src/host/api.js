@@ -4,8 +4,9 @@
 // sends the last revision it saw (since) and the deadline (wait), and the response goes out
 // when something changes.
 import path from 'node:path'
+import { json } from '../shared/http.js'
 import { dataRoot } from '../shared/paths.js'
-import { appearancePatch, photosDir } from './appearance.js'
+import { appearancePatch, largePhoto, photosDir } from './appearance.js'
 
 export const name = 'api'
 export const inject = ['connection']
@@ -18,12 +19,16 @@ export const VOICE_PATH = '/api/open-bots/voice'
 export const SPEAK_PATH = '/api/open-bots/speak'
 export const VOICES_PATH = '/api/open-bots/voices'
 export const LIVE_PATH = '/api/open-bots/live'
+export const MEDIA_PATH = '/api/open-bots/media'
+export const MEDIA_FILE_PATH = '/api/open-bots/media/file'
 /** Maximum deadline of the waiting response; the UI asks again right after. */
 export const MAX_WAIT_MS = 25_000
 
 /** The UI reads the photo through the Harness's official route, which already serves local files. */
-const photoUrl = (root, bot) =>
-  bot.appearance?.photo ? `/api/file?path=${encodeURIComponent(path.join(photosDir(root, bot.id), bot.appearance.photo))}` : ''
+const fileUrl = (root, bot, file) => (file ? `/api/file?path=${encodeURIComponent(path.join(photosDir(root, bot.id), file))}` : '')
+const photoUrl = (root, bot) => fileUrl(root, bot, bot.appearance?.photo)
+/** The large photo, for the voice screen; empty when the photo predates it (the screen uses the thumbnail). */
+const photoLargeUrl = (root, bot) => fileUrl(root, bot, largePhoto(root, bot.id, bot.appearance?.photo))
 
 /** The speech service, or the reason there is none. */
 function speechOf(shared) {
@@ -36,7 +41,9 @@ const ACTIONS = {
   create: (roster, p) => roster.create({ name: p.name, title: p.title, description: p.description, model: p.model }),
   setLeader: (roster, p) => roster.setLeader(p.id),
   setModel: (roster, p) => roster.setModel(p.id, p.model ?? null),
+  setBrainModel: (roster, p) => roster.setBrainModel(p.id, p.model ?? null),
   newConversation: (roster, p) => roster.newConversation(p.id),
+  focus: (roster, p) => roster.focus(p.id),
   remove: (roster, p) => roster.remove(p.id),
   updateIdentity: (_roster, p, shared) =>
     shared.identity.updateIdentity(p.id, Object.fromEntries(['name', 'title', 'description', 'role', 'metodo'].filter((f) => p[f] !== undefined).map((f) => [f, p[f]])), p.motivo),
@@ -79,12 +86,6 @@ const ACTIONS = {
  * before sending that type from another site, so an outside site cannot write or delete anything.
  */
 const isJson = (request) => (request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')
-
-const json = (value, status = 200) =>
-  new Response(JSON.stringify(value), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-  })
 
 export function apply(ctx, config, shared) {
   const root = dataRoot(config)
@@ -147,8 +148,11 @@ export function apply(ctx, config, shared) {
       permissionModes: shared.permission?.choices() ?? [],
       // A voice service that speaks exists (with a key): the UI shows "Ouvir" on every conversation.
       speaks: shared.speech ? (await shared.speech.available().catch(() => [])).length > 0 : false,
-      // Each bot's failure that has not been explained yet, for a discreet signal in the UI.
-      bots: roster ? roster.list().map((bot) => ({ ...bot, photoUrl: photoUrl(root, bot), failure: shared.failures?.get(bot.id) ?? null })) : null,
+      // Each bot's failure that has not been explained yet, for a discreet signal in the UI, and
+      // whether its brain is working right now (triaging, looking at an exchange or on a task).
+      bots: roster
+        ? roster.list().map((bot) => ({ ...bot, photoUrl: photoUrl(root, bot), photoLargeUrl: photoLargeUrl(root, bot), failure: shared.failures?.get(bot.id) ?? null, brainWorking: shared.brain?.working?.(bot.id) ?? false }))
+        : null,
     })
   })
   route(MODELS_PATH, 'dsh-open-bots: rota de modelos', async () => {
@@ -223,6 +227,26 @@ export function apply(ctx, config, shared) {
     },
     ['POST'],
   )
+  // Media of the turns of any conversation (docs/media.md): GET ?session=<id>&turn=<n> gives one turn's
+  // images and videos, each with its address on the file route; with turns=<n,m,...> (up to 200) it
+  // gives several, reading the log once. The Host part reads them from the log; the interface never
+  // sends a path.
+  route(MEDIA_PATH, 'dsh-open-bots: rota de mídia', async (request) => {
+    if (!shared.media) return json({ error: 'a mídia está indisponível: o módulo de mídia do plugin não está ativo' }, 503)
+    const params = new URL(request.url, 'http://local').searchParams
+    const session = params.get('session') ?? ''
+    try {
+      if (params.has('turns')) return json({ turns: await shared.media.listTurns(session, params.get('turns').split(',').map(Number)) })
+      return json(await shared.media.list(session, Number(params.get('turn'))))
+    } catch (error) {
+      return json({ error: error?.message ?? String(error) }, 400)
+    }
+  })
+  // The bytes of one listed file, by id, with byte ranges (206) for the video player.
+  route(MEDIA_FILE_PATH, 'dsh-open-bots: rota de arquivo de mídia', async (request) => {
+    if (!shared.media) return json({ error: 'a mídia está indisponível: o módulo de mídia do plugin não está ativo' }, 503)
+    return shared.media.serve(request)
+  })
   // Voices a bot can use: GET ?bot=<id> gives the provider, the current voice and the list, with the cast first.
   route(VOICES_PATH, 'dsh-open-bots: rota de vozes', async (request) => {
     if (!shared.speech) return json({ error: 'a fala está indisponível: o módulo de fala do plugin não está ativo' }, 503)

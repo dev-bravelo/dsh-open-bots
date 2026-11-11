@@ -49,9 +49,32 @@ export function createModelService(ctx, warn = () => {}, { onPinned = () => {} }
     }
   }
 
+  /** The reasoning levels the catalog says the model offers (ids), empty when it offers none or is not listed. */
+  async function effortsOf(selection) {
+    const entry = await catalogEntry(selection).catch(() => undefined)
+    return (entry?.reasoning?.efforts ?? []).map((effort) => effort.id)
+  }
+
+  /**
+   * The selection with its reasoning level only when the model offers it. A level the model does not
+   * offer never blocks anything (maintainer, 2026-11-11): the Harness refuses such a request
+   * (UNSUPPORTED_REASONING_EFFORT), so the level is dropped and the model's own default applies. A
+   * model that is not in the catalog keeps the level, since the catalog could not say.
+   */
+  async function withSupportedEffort(selection) {
+    if (!selection?.reasoningEffort) return selection
+    const entry = await catalogEntry(selection).catch(() => undefined)
+    return entry ? keepOffered(selection, entry) : selection
+  }
+  function keepOffered(selection, entry) {
+    if (!selection.reasoningEffort || (entry.reasoning?.efforts ?? []).some((effort) => effort.id === selection.reasoningEffort)) return selection
+    const { reasoningEffort: _dropped, ...rest } = selection
+    return rest
+  }
+
   async function applyNow(sessionId, selection) {
     const userDefault = ctx.agentDefaultModel.currentSelection()
-    const wanted = selection ?? userDefault
+    const wanted = (await withSupportedEffort(selection)) ?? userDefault
     const result = await ctx.sessionController.selectModel({
       sessionId,
       provider: wanted.provider,
@@ -66,6 +89,11 @@ export function createModelService(ctx, warn = () => {}, { onPinned = () => {} }
   const service = {
     defaultSelection: () => ctx.agentDefaultModel.currentSelection(),
     available: async (selection) => (await catalogEntry(selection)) !== undefined,
+    /** With one catalog lookup: undefined when the model is not in the catalog, else the selection keeping only a level the model offers. */
+    usable: async (selection) => {
+      const entry = await catalogEntry(selection)
+      return entry ? keepOffered(selection, entry) : undefined
+    },
     /**
      * The catalog for the UI to choose from: each provider with its models and whether they accept
      * images (null when the catalog does not say). A provider that fails to list keeps the error,
@@ -79,6 +107,9 @@ export function createModelService(ctx, warn = () => {}, { onPinned = () => {} }
               id: entry.id,
               name: entry.name ?? entry.id,
               images: entry.inputModalities ? entry.inputModalities.includes('image') : null,
+              // The reasoning levels it offers and its default, for choosing an effort (empty: it offers none).
+              efforts: (entry.reasoning?.efforts ?? []).map((effort) => effort.id),
+              ...(entry.reasoning?.defaultEffort ? { defaultEffort: entry.reasoning.defaultEffort } : {}),
             }))
             return { id, models }
           } catch (error) {
@@ -94,6 +125,8 @@ export function createModelService(ctx, warn = () => {}, { onPinned = () => {} }
       if (!modalities) return 'desconhecido'
       return modalities.includes('image') ? 'sim' : 'não'
     },
+    effortsOf,
+    withSupportedEffort,
     /** Puts the model on the conversation (no model, the default) and gives the user's default back to the profile. */
     apply: (sessionId, selection) => serial(() => applyNow(sessionId, selection)),
     /**

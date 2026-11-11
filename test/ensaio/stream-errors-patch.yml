@@ -1,0 +1,27 @@
+# --patch layer for the end-to-end trial of the streamErrors module: the default model points to the
+# fake provider (test/ensaio/fake-stream-provider.mjs on port 18555), with no `retryPolicy`, so the
+# Harness's default retry policy applies. Run it in a test DSH_HOME, never ~/.dsh.
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: fakeprov
+    model: fake-kimi
+    reasoningEffort: low
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      fakeprov:
+        displayName: Fake
+        api: openai-completions
+        baseURL: http://127.0.0.1:18555/v1
+        apiKeyEnv: FAKE_API_KEY
+        defaultContextWindow: 131072
+        reasoning: low
+        compat:
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+        models:
+          - id: fake-kimi
+            name: Fake Kimi
+            reasoningEfforts: { off: none, low: low, high: high, max: max }

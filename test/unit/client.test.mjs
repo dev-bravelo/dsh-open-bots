@@ -50,11 +50,10 @@ test('the factory returns a module with name, inject and apply, and only asks fo
   assert.equal(typeof exports.apply, 'function')
 })
 
-test('apply registers the icon, the panel, the photo in the conversation list, the header badge and the voice section, and stops the list on exit', async () => {
+test('apply registers the icon, the panel, the bots column, the header badge and the voice section', async () => {
   const exports = moduleOf()
   const registrations = []
   const effects = []
-  let listener
   const ctx = {
     slots: {
       inject: (owner, make) => make(),
@@ -62,7 +61,7 @@ test('apply registers the icon, the panel, the photo in the conversation list, t
     },
     effect: (make) => effects.push(make()),
     uiWorkspace: { openSession: () => {} },
-    sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: (fn) => ((listener = fn), () => (listener = undefined)) } },
+    sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } },
   }
   const calls = []
   const realFetch = globalThis.fetch
@@ -81,10 +80,11 @@ test('apply registers the icon, the panel, the photo in the conversation list, t
     [
       ['sidebar.panellist', 'dsh-open-bots', 'BotsIcon'],
       ['main', 'dsh-open-bots', 'BotsPage'],
-      ['sidebar.session.row.leading', 'dsh-open-bots-avatar', 'RowAvatar'],
+      ['sidebar.workspaces', undefined, 'BotsColumn'],
       ['conversation.session.header.actions', 'dsh-open-bots-bot', 'HeaderBadge'],
       ['conversation.session.header.actions', 'dsh-open-bots-nova-conversa', 'HeaderNewChat'],
       ['conversation.chat.assistant-actions', 'dsh-open-bots-ouvir', 'ListenAction'],
+      ['conversation.chat.turnTail', 'dsh-open-bots-midia', 'MediaStrip'],
       ['conversation.view', 'dsh-open-bots-voz', 'VoiceView'],
       ['conversation.composer', 'dsh-open-bots-voz', 'VoiceComposer'],
       ['plugins.detail.section', 'dsh-open-bots-voz', 'VoiceDetailSection'],
@@ -92,11 +92,18 @@ test('apply registers the icon, the panel, the photo in the conversation list, t
     ],
   )
   assert.equal(registrations[0].label, 'Bots')
+  // The bots column sits below the Harness's list (priority 0), so it is the one that renders.
+  const column = registrations.find((entry) => entry.name === 'sidebar.workspaces')
+  assert.ok(column.priority < 0, 'without a lower priority the Harness refuses the registration')
+  assert.equal(typeof column.inject().openSession, 'function')
   // "Ouvir" receives the conversation through the slot's inject, which the official screen calls with its id.
   assert.equal(registrations.find((entry) => entry.id === 'dsh-open-bots-ouvir').inject('s1').sessionId, 's1')
-  assert.equal(typeof listener, 'function', 'follows the conversation list')
+  // The media strip too, in every conversation, with the shared store and the file menu holder.
+  const strip = registrations.find((entry) => entry.id === 'dsh-open-bots-midia').inject('s2')
+  assert.equal(strip.sessionId, 's2')
+  assert.equal(typeof strip.media.request, 'function')
+  assert.deepEqual(Object.keys(strip.menus), ['current'])
   for (const dispose of effects) dispose()
-  assert.equal(listener, undefined)
 })
 
 test('the list: first request without waiting, then with the revision; kept in the browser; with no connection, tries again', async () => {
@@ -179,41 +186,6 @@ async function storeWith(bots, answer = () => reply({ ok: true, value: null })) 
   return { store, actions }
 }
 
-test('renaming the conversation in the Harness list renames the bot; a difference without a title change does not', async () => {
-  const { createRenameSync } = moduleOf().internals
-  const { store, actions } = await storeWith([{ id: 'b1', name: 'Bia', sessionId: 's1' }])
-  let list = { byId: { s1: { title: 'Ana' } } }
-  const check = createRenameSync(store, () => list)
-  // The bot list has another name (the bot has just been renamed and the conversation has not changed yet).
-  check()
-  assert.equal(actions.length, 0, 'a difference without a title change does not rename')
-  // The conversation changes to the bot's new name: nothing to do.
-  list = { byId: { s1: { title: 'Bia' } } }
-  check()
-  assert.equal(actions.length, 0)
-  // The user renames the conversation in the list.
-  list = { byId: { s1: { title: ' Carla ' } } }
-  check()
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.deepEqual(actions, [{ action: 'updateIdentity', id: 'b1', name: 'Carla', motivo: 'conversa renomeada na lista do Harness' }])
-  // A cleared title does not become an empty name.
-  list = { byId: { s1: { title: '' } } }
-  check()
-  assert.equal(actions.length, 1)
-})
-
-test('a name rejected by the plugin becomes a notice on the screen', async () => {
-  const { createRenameSync } = moduleOf().internals
-  const { store } = await storeWith([{ id: 'b1', name: 'Bia', sessionId: 's1' }], () => reply({ ok: false, error: 'Já existe um bot chamado Ana.' }, 400))
-  let list = { byId: { s1: { title: 'Bia' } } }
-  const check = createRenameSync(store, () => list)
-  check()
-  list = { byId: { s1: { title: 'Ana' } } }
-  check()
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.match(store.getSnapshot().localNotices[0].message, /A conversa virou "Ana", mas o bot continua Bia: Já existe um bot chamado Ana/)
-})
-
 test('a response with no change does not redraw; the model catalog is valid for one minute', async () => {
   const { createStore } = moduleOf().internals
   const abort = new AbortController()
@@ -260,6 +232,105 @@ test('bot second line: the start of the last message; without it, the model and 
   assert.equal(metaOf({ sessionId: '', model: null }, false), 'Sem conversa ainda · Modelo padrão')
 })
 
+test('while the brain works, a small brain comes before the status, with its meaning for whoever does not see it', () => {
+  const react = { ...fakeReact, Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) }
+  const exports = load().registered[0].factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { metaOf } = exports.internals
+  const bot = { sessionId: 's1', lastMessage: { text: 'Já vi os voos.' } }
+  assert.equal(metaOf(bot, false), 'Já vi os voos.', 'without the brain working, only the status')
+  const shown = metaOf({ ...bot, brainWorking: true }, false)
+  assert.equal(shown.type, 'fragment')
+  const [mark, status] = shown.children
+  const drawn = mark.type(mark.props)
+  assert.equal(drawn.props.className, 'dob-brain')
+  assert.equal(drawn.props.title, 'O cérebro está trabalhando')
+  assert.equal(drawn.props.role, 'img')
+  assert.equal(drawn.props['aria-label'], 'Cérebro trabalhando', 'screen readers hear it')
+  assert.equal(status, 'Já vi os voos.', 'the status stays, after the brain')
+})
+
+test('bot settings: the reasoning level sits next to a chosen model, the brain has its own model and level, and a change keeps only a level the new model offers', async () => {
+  const { react, render } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  vm.runInNewContext(source, { window, document: { baseURI: 'dsh-app://app/' }, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise }, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { BotSettings } = exports.internals
+  const catalog = {
+    default: { provider: 'ds', model: 'chat' },
+    providers: [{ id: 'ds', models: [{ id: 'chat', name: 'chat', images: true, efforts: [] }, { id: 'think', name: 'think', images: true, efforts: ['low', 'high'], defaultEffort: 'high' }, { id: 'pro', name: 'pro', images: true, efforts: ['high', 'max'] }] }],
+  }
+  const acts = []
+  const store = { models: async () => catalog, act: async (action, fields) => (acts.push([action, fields]), {}), subscribe: () => () => {}, getSnapshot: () => ({}) }
+  const nodes = (tree, found = []) => {
+    if (Array.isArray(tree)) tree.forEach((child) => nodes(child, found))
+    else if (tree && typeof tree === 'object') (found.push(tree), nodes(tree.children, found))
+    return found
+  }
+  const draw = async (bot) => {
+    let tree
+    await render((props) => (tree = BotSettings(props)), { bot, state: { permissionModes: [] }, store, onClose() {} })
+    return nodes(tree).filter((node) => node.type === 'select')
+  }
+  const levels = (select) => nodes(select.children).filter((node) => node.type === 'option').map((option) => option.props.value)
+  const event = (value) => ({ currentTarget: { value } })
+  // On the user's default, no level: a level belongs to a chosen model.
+  let selects = await draw({ id: 'lia', name: 'Lia', model: null, brain: null })
+  assert.equal(selects.filter((select) => /Raciocínio/.test(select.props['aria-label'] ?? '')).length, 0)
+  // A chosen model that offers levels: they show next to it, with its default named; the brain too.
+  selects = await draw({ id: 'lia', name: 'Lia', model: { provider: 'ds', model: 'think', reasoningEffort: 'low' }, brain: { provider: 'ds', model: 'pro' } })
+  const conversation = selects.find((select) => select.props['aria-label'] === 'Raciocínio do modelo de Lia')
+  const brain = selects.find((select) => select.props['aria-label'] === 'Raciocínio do cérebro de Lia')
+  assert.deepEqual(levels(conversation), ['', 'low', 'high'])
+  assert.equal(conversation.props.value, 'low')
+  assert.deepEqual(levels(brain), ['', 'high', 'max'])
+  assert.equal(brain.props.value, '')
+  brain.props.onChange(event('max'))
+  conversation.props.onChange(event(''))
+  // A new brain model keeps the level only if it offers it: think has no "max".
+  const brainModel = selects.find((select) => select.props.id?.endsWith('-cerebro'))
+  assert.equal(brainModel.props.value, 'ds/pro')
+  brainModel.props.onChange(event('ds/think'))
+  brainModel.props.onChange(event(''))
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.deepEqual(JSON.parse(JSON.stringify(acts)), [
+    ['setBrainModel', { id: 'lia', model: { provider: 'ds', model: 'pro', reasoningEffort: 'max' } }],
+    ['setModel', { id: 'lia', model: { provider: 'ds', model: 'think' } }],
+    ['setBrainModel', { id: 'lia', model: { provider: 'ds', model: 'think' } }],
+    ['setBrainModel', { id: 'lia', model: null }],
+  ])
+  // A saved level the model does not offer is shown as it is, never as the default.
+  selects = await draw({ id: 'lia', name: 'Lia', model: null, brain: { provider: 'ds', model: 'pro', reasoningEffort: 'low' } })
+  const stale = selects.find((select) => select.props['aria-label'] === 'Raciocínio do cérebro de Lia')
+  assert.equal(stale.props.value, 'low')
+  assert.deepEqual(levels(stale), ['', 'high', 'max', 'low'])
+})
+
+test('the header of a bot conversation shows the same small brain while it works, and nothing otherwise', () => {
+  const { react } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const exports = load().registered[0].factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { HeaderBadge } = exports.internals
+  let bot = { id: 'b1', name: 'Lia', title: 'Viagens', sessionId: 's1' }
+  const store = { subscribe: () => () => {}, getSnapshot: () => ({}), botBySession: () => bot, botForSession: () => bot, act: async () => {} }
+  const marks = (tree) => tree.children.filter((child) => child?.type?.name === 'BrainMark' && child.type().props.className === 'dob-brain')
+  assert.equal(marks(HeaderBadge({ store, sessionId: 's1' })).length, 0)
+  bot = { ...bot, brainWorking: true }
+  assert.equal(marks(HeaderBadge({ store, sessionId: 's1' })).length, 1)
+})
+
 test('voice section: where the key comes from and the sentence for each result, in simple words', () => {
   const { keySourceLabel, keyResultMessage: fromClient } = moduleOf().internals
   // The object is born in the screen's context: compares by content.
@@ -296,7 +367,7 @@ function hookedReact() {
     createElement: () => null,
     useState(initial) {
       const i = index++
-      if (!(i in hooks)) hooks[i] = initial
+      if (!(i in hooks)) hooks[i] = typeof initial === 'function' ? initial() : initial
       return [hooks[i], (value) => {
         const next = typeof value === 'function' ? value(hooks[i]) : value
         if (!Object.is(next, hooks[i])) (hooks[i] = next), (dirty = true)
@@ -312,6 +383,12 @@ function hookedReact() {
       if (hooks[i] && same(hooks[i].deps, deps)) return hooks[i].fn
       hooks[i] = { fn, deps }
       return fn
+    },
+    useMemo(make, deps) {
+      const i = index++
+      if (hooks[i] && same(hooks[i].deps, deps)) return hooks[i].value
+      hooks[i] = { value: make(), deps }
+      return hooks[i].value
     },
     useEffect(fn, deps) {
       const i = index++
@@ -373,7 +450,7 @@ test('new conversation: one click creates and opens the conversation of the bot;
   const store = {
     subscribe: () => () => {},
     getSnapshot: () => ({}),
-    botBySession: (id) => (id === bot.sessionId ? bot : undefined),
+    botForSession: (id) => (id === bot.sessionId ? bot : undefined),
     act: async (action, fields) => {
       acts.push([action, fields])
       if (failing) throw new Error('o Harness recusou')
@@ -402,6 +479,118 @@ test('new conversation: one click creates and opens the conversation of the bot;
   await button.props.onClick()
   assert.deepEqual(opened, ['s-nova'], 'failed: nothing opens')
   assert.match(notices[0], /^A conversa nova de Nina não abriu: o Harness recusou/)
+})
+
+test('bots column: leader in front, one row per bot, the open bot marked, a click opens its conversation (or starts one), search and rail', async () => {
+  const { react, render } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  const saved = new Map()
+  vm.runInNewContext(source, { window, document: { baseURI: 'dsh-app://app/' }, localStorage: { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise }, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { BotsColumn, botMatches } = exports.internals
+  const ana ={ id: 'a', name: 'Ana', leader: true, sessionId: 's1', lastMessage: { text: 'Feito' } }
+  const bia = { id: 'b', name: 'Bia', title: 'Pesquisadora', sessionId: 's2', previousSessions: ['s2-antiga'] }
+  const caio = { id: 'c', name: 'Caio' }
+  let state = { loaded: true, bots: [bia, caio, ana] }
+  const acts = []
+  const notices = []
+  let failing = false
+  const store = {
+    subscribe: () => () => {},
+    getSnapshot: () => state,
+    botForSession: (id) => state.bots?.find((bot) => bot.sessionId === id || (bot.previousSessions ?? []).includes(id)),
+    act: async (action, fields) => {
+      acts.push([action, fields])
+      if (failing) throw new Error('o Harness recusou')
+      return { ...caio, sessionId: 's3' }
+    },
+    notify: (message) => notices.push(message),
+  }
+  const opened = []
+  // A job in Bia's older conversation still counts as Bia working.
+  const useSessionStatus = () => ({ get: (id) => (id === 's2-antiga' ? { running: true } : undefined) })
+  let tree = null
+  // The open conversation is the one the Harness's main view holds: Bia's.
+  let sessions = { s2: { id: 's2', retainedBy: { mainView: 1 } } }
+  const useSessions = (pick) => pick({ byId: sessions })
+  const draw = (props = {}) => render((p) => (tree = BotsColumn(p)), { store, openSession: (id) => opened.push(id), useSessionStatus, useSessions, ...props }).then(() => tree)
+  const all = (node, out = []) => {
+    if (Array.isArray(node)) node.forEach((child) => all(child, out))
+    else if (node && typeof node === 'object') out.push(node), all(node.children, out)
+    return out
+  }
+  const textOf = (node) => (Array.isArray(node) ? node.map(textOf).join('') : node == null || typeof node === 'boolean' ? '' : typeof node !== 'object' ? String(node) : typeof node.type === 'function' ? '' : textOf(node.children))
+  const byClass = (root, name) => all(root).filter((node) => String(node.props?.className ?? '').split(' ').includes(name))
+
+  await draw()
+  const hero = byClass(tree, 'dob-col-hero')[0]
+  assert.match(textOf(hero), /^Ana, líderFeito$/, 'the leader comes first, whatever the order of the list')
+  const rows = byClass(tree, 'dob-col-row')
+  assert.deepEqual(rows.map((row) => textOf(row)), ['Bia · PesquisadoraTrabalhando…', 'CaioSem conversa ainda · Modelo padrão'])
+  assert.equal(rows[0].props['aria-current'], 'true', 'the bot of the open conversation is marked')
+  assert.equal(hero.props['aria-current'], undefined)
+  assert.equal(rows[1].props.disabled, undefined, 'a bot without a conversation is not a dead end')
+  // A click opens the bot's conversation and remembers it.
+  await rows[0].props.onClick()
+  assert.deepEqual(opened, ['s2'])
+  assert.equal(saved.get('dsh-open-bots:ultimo'), 'b')
+  // A bot with no conversation gets one, opened right away.
+  await rows[1].props.onClick()
+  assert.deepEqual(plainOf(acts), [['newConversation', { id: 'c' }]])
+  assert.deepEqual(opened, ['s2', 's3'])
+  failing = true
+  await draw()
+  await byClass(tree, 'dob-col-row')[1].props.onClick()
+  assert.deepEqual(opened, ['s2', 's3'], 'failed: nothing opens')
+  assert.match(notices[0], /^A conversa de Caio não abriu: o Harness recusou/)
+
+  // Search: name or title, ignoring case and accents.
+  assert.equal(botMatches(bia, 'PESQ'), true)
+  assert.equal(botMatches({ name: 'João' }, 'joao'), true)
+  assert.equal(botMatches(caio, 'x'), false)
+  assert.equal(botMatches(caio, '  '), true)
+  const toggle = all(tree).find((node) => node.props?.['aria-label'] === 'Buscar bot')
+  toggle.props.onClick()
+  await draw()
+  const input = all(tree).find((node) => node.type === 'input')
+  input.props.onChange({ target: { value: 'zé' } })
+  await draw()
+  assert.equal(byClass(tree, 'dob-col-row').length, 0)
+  assert.match(textOf(tree), /Nenhum bot com esse nome\./)
+  all(tree).find((node) => node.type === 'input').props.onKeyDown({ key: 'Escape' })
+  await draw()
+  assert.equal(all(tree).some((node) => node.type === 'input'), false, 'Esc closes the search')
+  assert.equal(byClass(tree, 'dob-col-row').length, 2, 'and shows every bot again')
+
+  // Rail: photos only, named for screen readers, the open bot marked.
+  await draw({ wide: false })
+  const faces = byClass(tree, 'dob-rail-face')
+  assert.deepEqual(faces.map((face) => face.props['aria-label']), ['Abrir a conversa com Ana, líder', 'Abrir a conversa com Bia, trabalhando', 'Abrir a conversa com Caio'])
+  assert.equal(faces[1].props['aria-current'], 'true')
+
+  // The mark follows the main view: Ana's conversation opened marks Ana; a conversation of no bot marks none.
+  sessions = { s1: { id: 's1', retainedBy: { mainView: 1 } }, s2: { id: 's2', retainedBy: {} } }
+  await draw()
+  assert.equal(byClass(tree, 'dob-col-hero')[0].props['aria-current'], 'true')
+  sessions = { s2: { id: 's2', retainedBy: {} }, outra: { id: 'outra', retainedBy: { mainView: 1 } } }
+  await draw()
+  assert.equal(all(tree).some((node) => node.props?.['aria-current']), false)
+
+  // States: loading, unavailable and empty, in plain words.
+  state = { loaded: false, bots: null }
+  await draw()
+  assert.equal(all(tree).some((node) => node.props?.['aria-busy'] === true), true)
+  state = { loaded: true, bots: null }
+  await draw()
+  assert.match(textOf(tree), /Os bots estão indisponíveis agora/)
+  state = { loaded: true, bots: [] }
+  await draw()
+  assert.match(textOf(tree), /Nenhum bot ainda/)
 })
 
 /** Minimal fake page: elements with attributes, children, focus, click and events, and the selectors used. */
@@ -933,6 +1122,108 @@ test('voice mode: turns on in the Host, opens speech and listening with a token;
   assert.equal(rig.audios.length, 1)
 })
 
+test('voice mode: what the person writes goes the way speech goes, and only while the mode is on', async () => {
+  const rig = liveRig()
+  assert.equal(rig.engine.write('oi'), false, 'off: nothing is sent')
+  await rig.engine.start()
+  assert.equal(rig.engine.write('   '), false)
+  assert.equal(rig.engine.write('  me conta uma história  '), true)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(rig.sent, [['send', 'me conta uma história']])
+  assert.equal(rig.engine.getSnapshot().phase, 'pensando', 'the bot is now preparing its spoken answer')
+  // With the bot working, the next written line enters the turn, as speech does.
+  rig.engine.write('e depois?')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(rig.sent.at(-1), ['steer', 'e depois?'])
+  await rig.engine.stop()
+  assert.equal(rig.engine.write('ainda aí?'), false)
+})
+
+test('voice screen: the large photo first, the keyboard pauses the microphone and gives it back, Esc in the field only closes the field', async () => {
+  const { react, render } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  vm.runInNewContext(source, { window, document: { baseURI: 'dsh-app://app/' }, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise, Set }, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { VoiceView } = exports.internals
+  const bot = { id: 'b1', name: 'Nina', sessionId: 's1', photoUrl: '/api/file?path=mini.webp', photoLargeUrl: '/api/file?path=grande.jpg' }
+  const store = { subscribe: () => () => {}, getSnapshot: () => ({ speaks: true }), botBySession: () => bot }
+  const calls = []
+  let state = { phase: 'ouvindo', muted: false, caption: '' }
+  const engine = {
+    subscribe: () => () => {},
+    getSnapshot: () => state,
+    onLevel: () => () => {},
+    start: () => void calls.push('start'),
+    stop: () => void calls.push('stop'),
+    mute: (on) => {
+      calls.push(`mute:${on}`)
+      state = { ...state, muted: on, phase: on ? 'pausado' : 'ouvindo' }
+    },
+    write: (text) => (calls.push(`write:${text}`), Boolean(text.trim())),
+  }
+  const liveViews = { add() {}, delete() {} }
+  let tree = null
+  const draw = () => render((p) => (tree = VoiceView(p)), { sessionId: 's1', store, liveViews, makeEngine: () => engine, openView: () => calls.push('chat') }).then(() => tree)
+  const all = (node, out = []) => {
+    if (Array.isArray(node)) node.forEach((child) => all(child, out))
+    else if (node && typeof node === 'object') out.push(node), all(node.children, out)
+    return out
+  }
+  const find = (test) => all(tree).find(test)
+  const textOf = (node) => (Array.isArray(node) ? node.map(textOf).join('') : node == null || typeof node === 'boolean' ? '' : typeof node !== 'object' ? String(node) : typeof node.type === 'function' ? '' : textOf(node.children))
+
+  await draw()
+  // The large photo, uncropped, with a blurred copy behind; a failure falls back to the thumbnail, then to the initial.
+  const photo = () => find((node) => node.props?.className === 'dob-call-photo')
+  assert.equal(photo().props.src, 'dsh-app://app/api/file?path=grande.jpg')
+  photo().props.onError()
+  await draw()
+  assert.equal(photo().props.src, 'dsh-app://app/api/file?path=mini.webp')
+  photo().props.onError()
+  await draw()
+  assert.equal(photo(), undefined)
+  assert.ok(find((node) => String(node.props?.className).includes('dob-call-initials')))
+
+  // The keyboard: the microphone pauses, the field opens, and the state says the person is writing.
+  const keys = () => find((node) => node.props?.['aria-label'] === 'Escrever em vez de falar')
+  keys().props.onClick()
+  await draw()
+  assert.deepEqual(calls.slice(-1), ['mute:true'])
+  assert.equal(keys().props['aria-pressed'], true)
+  assert.match(textOf(find((node) => node.props?.role === 'status')), /^Escrevendo$/)
+  const field = () => find((node) => node.type === 'input')
+  assert.equal(field().props.placeholder, 'Mensagem para Nina')
+  field().props.onChange({ target: { value: 'oi, tudo bem?' } })
+  await draw()
+  find((node) => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await draw()
+  assert.deepEqual(calls.slice(-1), ['write:oi, tudo bem?'])
+  assert.equal(field().props.value, '', 'sent: the field empties and stays open for the next line')
+  // Esc in the field closes only the field (the call goes on) and gives the microphone back.
+  let prevented = false
+  field().props.onKeyDown({ key: 'Escape', preventDefault: () => (prevented = true) })
+  await draw()
+  assert.equal(prevented, true, 'marked as handled, so the call does not end')
+  assert.equal(field(), undefined)
+  assert.deepEqual(calls.slice(-1), ['mute:false'])
+  assert.equal(calls.includes('chat'), false)
+
+  // Muted by the person before: the keyboard leaves the microphone as it was.
+  find((node) => node.props?.['aria-label'] === 'Silenciar o microfone').props.onClick()
+  await draw()
+  keys().props.onClick()
+  await draw()
+  keys().props.onClick()
+  await draw()
+  assert.deepEqual(calls.filter((call) => call.startsWith('mute')).slice(-1), ['mute:true'], 'no unmute the person did not ask for')
+  assert.equal(state.muted, true)
+})
+
 test('voice mode: the other step of the turn waits its turn; speaking over it silences everything, cancels the turn and ignores the rest', async () => {
   const rig = liveRig()
   await rig.engine.start()
@@ -1308,4 +1599,136 @@ test('voice mode: a denied microphone becomes an error in simple words, closes t
   await engine.start()
   assert.equal(engine.getSnapshot().phase, 'ouvindo')
   assert.equal(sockets.length, 4, 'trying again opens speech and listening once more')
+})
+
+test('media strip: gallery layout, video length, and the turns asked in batches per conversation', async () => {
+  const { galleryLayout, formatDuration, turnOf, createMediaStore } = moduleOf().internals
+  // Objects made inside the script context have another prototype: compare their JSON form.
+  const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
+  assert.deepEqual(plain(galleryLayout(1)), { tiles: 1, single: true, more: 0 })
+  assert.deepEqual(plain(galleryLayout(3)), { tiles: 3, single: false, more: 0 })
+  assert.deepEqual(plain(galleryLayout(4)), { tiles: 4, single: false, more: 0 })
+  assert.deepEqual(plain(galleryLayout(9)), { tiles: 4, single: false, more: 6 }, 'three tiles and a +6 that opens the rest')
+  assert.equal(formatDuration(5.2), '0:05')
+  assert.equal(formatDuration(62), '1:02')
+  assert.equal(formatDuration(3723), '1:02:03')
+  assert.equal(formatDuration(NaN), '')
+  assert.equal(formatDuration(Infinity), '')
+  // The end-of-turn slot hands the whole turn (seen in dsh web 0.2.2-rc.1); a bare number also works.
+  assert.deepEqual(plain(turnOf({ turn: 3, status: 'closed', start: { seq: 4 }, end: { seq: 25 } }, 23)), { number: 3, closed: true, version: 25 })
+  assert.deepEqual(plain(turnOf({ start: { data: { turn: 4 } }, status: 'open' }, 30)), { number: 4, closed: false, version: 30 })
+  assert.deepEqual(plain(turnOf(5, 9)), { number: 5, version: 9 })
+  assert.equal(turnOf({ turn: 6, status: 'interrupted', end: { seq: 40 } }, 1).closed, true, 'a stopped turn is asked too')
+  assert.equal(turnOf({ turn: 7, status: 'running' }, 1).closed, false)
+
+  const calls = []
+  const answers = { s1: { turns: [{ turn: 2, items: [{ id: 'a' }], more: 0 }, { turn: 3, items: [], more: 0 }] } }
+  let flushNow
+  const store = createMediaStore(
+    async (url) => {
+      calls.push(url)
+      const session = new URL(url).searchParams.get('session')
+      return answers[session] ? reply(answers[session]) : reply({ error: 'essa conversa não existe' }, 400)
+    },
+    (fn) => (flushNow = fn),
+  )
+  let changes = 0
+  store.subscribe(() => changes++)
+  store.request('s1', 2, 10)
+  store.request('s1', 3, 20)
+  store.request('s1', 2, 10)
+  store.request('s9', 1, 5)
+  store.request('s1', 0, 1)
+  store.request('', 1, 1)
+  assert.equal(store.get('s1', 2, 10).status, 'loading')
+  await flushNow()
+  assert.equal(calls.length, 2, 'one request per conversation')
+  assert.ok(calls[0].endsWith('/api/open-bots/media?session=s1&turns=2,3'), calls[0])
+  assert.deepEqual(plain(store.get('s1', 2, 10)), { status: 'ready', value: { turn: 2, items: [{ id: 'a' }], more: 0 } })
+  assert.equal(store.get('s1', 3, 20).value.items.length, 0)
+  assert.deepEqual(plain(store.get('s9', 1, 5)), { status: 'error', error: 'essa conversa não existe' })
+  assert.equal(store.get('s1', 0, 1), undefined, 'an invalid turn is not asked')
+  assert.ok(changes > 0)
+
+  // A turn that grows: the older sequence still waiting is dropped and only the newest is asked.
+  store.request('s1', 4, 1)
+  store.request('s1', 4, 2)
+  assert.equal(store.get('s1', 4, 1), undefined)
+  answers.s1 = { turns: [{ turn: 4, items: [{ id: 'b' }], more: 0 }] }
+  await flushNow()
+  assert.match(calls.at(-1), /turns=4$/)
+  assert.equal(store.get('s1', 4, 2).value.items[0].id, 'b')
+
+  // A file that vanished: the turn is asked again.
+  answers.s1 = { turns: [{ turn: 4, items: [], more: 0 }] }
+  store.refresh('s1', 4, 2)
+  assert.equal(store.get('s1', 4, 2).status, 'loading')
+  await flushNow()
+  assert.deepEqual(plain(store.get('s1', 4, 2)).value.items, [])
+})
+
+test('media viewer: a named close button, a click on the backdrop or Esc closes it; a click on the image zooms', async () => {
+  const { react, render } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  const keyListeners = new Set()
+  const document = {
+    baseURI: 'dsh-app://app/',
+    activeElement: null,
+    body: { style: {} },
+    addEventListener: (type, fn) => type === 'keydown' && keyListeners.add(fn),
+    removeEventListener: (type, fn) => keyListeners.delete(fn),
+  }
+  vm.runInNewContext(source, { window, document, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise }, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { MediaViewer } = exports.internals
+  const find = (node, test) => {
+    if (!node || typeof node !== 'object') return undefined
+    if (Array.isArray(node)) return node.map((child) => find(child, test)).find(Boolean)
+    return test(node) ? node : find(node.children, test)
+  }
+  const text = (node) => (typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join('') : node?.children ? text(node.children) : '')
+  let closes = 0
+  let tree
+  const props = { items: [{ id: 'a', name: 'a.png', path: '/tmp/a.png', url: '/api/open-bots/media/file?id=a' }], index: 0, onIndex() {}, onClose: () => closes++, menus: { current: undefined }, sessionId: 's1' }
+  const draw = () => render((given) => (tree = MediaViewer(given)), props)
+  await draw()
+  const close = find(tree, (node) => node.props?.className === 'dob-viewer-close')
+  assert.equal(close.type, 'button')
+  assert.equal(text(close), 'Fechar', 'the close button says what it does')
+  close.props.onClick()
+  assert.equal(closes, 1)
+
+  const stage = () => find(tree, (node) => node.props?.className === 'dob-viewer-stage')
+  const press = (target, at = { x: 10, y: 10 }) => {
+    const currentTarget = { setPointerCapture() {} }
+    stage().props.onPointerDown({ button: 0, clientX: 10, clientY: 10, pointerId: 1, target: target ?? currentTarget, currentTarget })
+    stage().props.onPointerUp({ clientX: at.x, clientY: at.y })
+  }
+  // On the image: zooms, does not close.
+  press({ tagName: 'IMG' })
+  await draw()
+  assert.equal(closes, 1)
+  assert.equal(stage().props['data-zoom'], true)
+  // Zoomed, a click on the backdrop only fits the image back.
+  press()
+  await draw()
+  assert.equal(closes, 1)
+  assert.equal(stage().props['data-zoom'], undefined)
+  // A drag that starts on the backdrop is not a click.
+  press(undefined, { x: 30, y: 12 })
+  assert.equal(closes, 1)
+  // A click on the backdrop closes.
+  press()
+  assert.equal(closes, 2)
+  find(tree, (node) => node.props?.role === 'dialog').props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+  assert.equal(closes, 3)
+  // Focus left the view (a click on the window's title strip): Esc on the page still closes it.
+  assert.equal(keyListeners.size, 1)
+  for (const listener of keyListeners) listener({ key: 'Escape', target: {} })
+  assert.equal(closes, 4)
 })

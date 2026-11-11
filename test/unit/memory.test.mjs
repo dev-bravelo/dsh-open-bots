@@ -225,6 +225,59 @@ test('automatic search in the turn: delivers at most 3 facts, only those tied to
   assert.equal(readFileSync(path.join(botPaths(root, 'ana').registry, 'trabalho.md'), 'utf8').length > 0, true)
 })
 
+test('supersede: the fact leaves the context and the search but stays in the file, and can be brought back', async () => {
+  const { memory, root } = setup()
+  const saved = await memory.write('ana', { texto: 'Mora em Curitiba.', tema: 'vida' })
+  await memory.supersede('ana', saved.id)
+  assert.doesNotMatch(memory.contextFor('s-ana') ?? '', /Curitiba/)
+  assert.deepEqual(memory.recall('ana', 'Curitiba'), [])
+  const file = path.join(botPaths(root, 'ana').registry, 'vida.md')
+  assert.match(readFileSync(file, 'utf8'), new RegExp(`Mora em Curitiba\\. \\(${saved.id}; [^)]*superado\\)`), 'kept, marked')
+  writeFileSync(file, readFileSync(file, 'utf8').replace('superado', 'ativo'))
+  assert.equal(memory.recall('ana', 'Curitiba').length, 1, 'writing "ativo" by hand brings it back')
+  await assert.rejects(memory.supersede('ana', 'f-nao0existe'), /Não achei/)
+})
+
+test('rules: with the block full, the newest go in, and the ones left out are still found by the search', async () => {
+  const { memory } = setup({ fullChars: 0 })
+  for (let i = 0; i < 30; i++) await memory.write('ana', { texto: `Regra antiga número ${i} sobre um jeito de responder à pessoa.`, tema: memoryModule.RULES_TOPIC })
+  await memory.write('ana', { texto: 'Nunca chamar a pessoa de senhor.', tema: memoryModule.RULES_TOPIC })
+  const context = memory.contextFor('s-ana')
+  assert.match(context, /Nunca chamar a pessoa de senhor/, 'the lesson just learned is in')
+  assert.doesNotMatch(context, /Regra antiga número 0 /, 'the oldest is the one left out')
+  memory.takeSaid('s-ana', 'regra antiga número 0 sobre um jeito de responder')
+  assert.match(memory.contextFor('s-ana'), /Regra antiga número 0 /, 'and the search still finds it')
+})
+
+test('small memory: rules and lessons come first, in their own block, as asks and not as information', async () => {
+  const { memory } = setup()
+  await memory.write('ana', { texto: 'Mora em Curitiba.', tema: 'vida' })
+  await memory.write('ana', { texto: 'Responder em poucas frases.', tema: memoryModule.RULES_TOPIC })
+  const context = memory.contextFor('s-ana')
+  assert.match(context, /^Regras e lições \(como a pessoa quer ser tratada; valem sempre\):\n- Responder em poucas frases\. \(f-[a-z0-9]+\)\n\nMemória guardada, inteira/)
+  assert.doesNotMatch(context, /## Memória sua · regras/, 'not repeated as an information topic')
+  assert.match(context, /## Memória sua · vida\n- \[[^\]]+\] Mora em Curitiba\./)
+  assert.equal(memory.contextFor('s-ana'), context, 'the same text on every message, so the cache holds')
+})
+
+test('rules and lessons go in every context, even over the whole-memory size, and are not repeated by the search', async () => {
+  const { memory } = setup({ fullChars: 0 })
+  await memory.write('ana', { texto: 'Responder em poucas frases.', tema: memoryModule.RULES_TOPIC, origem: 'cerebro' })
+  await memory.write('ana', { texto: 'Confirmar a data antes de falar em preço de passagem.', tema: memoryModule.RULES_TOPIC, origem: 'cerebro' })
+  await memory.write('ana', { texto: 'Trabalha com contratos.', tema: 'trabalho' })
+  const context = memory.contextFor('s-ana')
+  assert.match(context, /^Regras e lições \(como a pessoa quer ser tratada; valem sempre\):\n- Responder em poucas frases\. \(f-[a-z0-9]+\)\n- Confirmar a data antes de falar em preço de passagem\. \(f-[a-z0-9]+\)/, 'with no message, the rules still come')
+  memory.takeSaid('s-ana', 'quantas frases tem os contratos?')
+  const turn = memory.contextFor('s-ana')
+  assert.equal(turn.split('\n').filter((line) => /poucas frases/.test(line)).length, 1, 'a rule found by the search is not shown twice')
+  assert.match(turn, /Trabalha com contratos/)
+  // The block has a ceiling, so the rules do not eat into the turn.
+  for (let i = 0; i < 40; i++) await memory.write('ana', { texto: `Regra de teste número ${i} sobre um jeito de responder à pessoa.`, tema: memoryModule.RULES_TOPIC })
+  const rules = memory.contextFor('s-ana').split('\n').filter((line) => /^- (Regra de teste|Responder|Confirmar)/.test(line))
+  assert.ok(rules.join('\n').length <= memoryModule.RULES_CHARS)
+  assert.ok(rules.length < 42)
+})
+
 test('small memory goes in whole: by topic, the bot memory before the user memory, identical on every message', async () => {
   // Real case (2026-11-02): an informal misspelling did not find the stored word through the search; with the whole memory, the model links the two.
   const { memory, root } = setup()

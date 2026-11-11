@@ -40,7 +40,7 @@ test('the persona carries identity, profiles and rules, with no empty parts, and
   // Leak fix (0.0.24): the brain only comes up if the person asks, and guidance is to be applied.
   assert.match(text, /não fale em anotações, bastidor ou cérebro, a não ser que a pessoa pergunte dele diretamente/)
   assert.match(text, /bloco "Como conduzir".*aplique com as suas palavras.*sem repetir a frase de uma nota.*Não conte a técnica nem a anuncie/)
-  assert.match(text, /passe com para "usar" e siga a conversa, sem anunciar/)
+  assert.match(text, /pode passar com para "usar" e seguir a conversa, sem anunciar/)
   assert.equal(buildPersona({ bot, botProfile: 'Fala curto.' }), text)
   const long = buildPersona({ bot, botProfile: 'x'.repeat(PERSONA_LIMITS.botProfile + 10) })
   assert.match(long, /cortado: passou de 4000 caracteres/)

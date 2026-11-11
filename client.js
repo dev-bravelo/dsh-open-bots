@@ -1,16 +1,18 @@
 // Client part of dsh-open-bots (the screen). The Harness finds it through the dsh.client field and the
 // ./client export in package.json, and loads it as a plain script, not as an ES module: the file
 // registers itself with the screen loader (window.__ModuleLoader__), in the same format as the
-// official packages. Only react arrives through the factory's require; no internal Harness component
-// packages, which change without notice. Colors come from the theme's --dsw-alias-* tokens.
+// official packages. Only react arrives through the factory's require (and react-dom, optional, for the
+// media viewer's portal); no internal Harness component packages, which change without notice. Colors come from the theme's --dsw-alias-* tokens.
 //
 // What the screen has:
 // - the "Bots" panel: an icon in the sidebar list (sidebar.panellist) and the page in the main slot,
 //   with the leader highlighted, the list of the others with the start of their last message, the
 //   live state of each one and each bot's settings;
-// - the bot's photo next to the title of its conversation (conversation.session.header.actions) and
-//   in front of its conversation in the Harness conversation list (sidebar.session.row.leading);
-// - renaming a bot's conversation in the Harness list renames the bot.
+// - the bots column in place of the Harness conversation list (sidebar.workspaces; docs/bots-only.md);
+// - the bot's photo next to the title of its conversation (conversation.session.header.actions);
+// - in every conversation, the media strip at the end of each turn: the local images (a gallery and a
+//   large view) and videos (one-click player) the turn mentioned or produced, with the official file
+//   menu on right click (docs/media.md).
 //
 // The data comes from the /api/open-bots/bots route, which waits for the next change (up to 25 s) and
 // is requested again right after. The last list is kept in the browser, so the panel opens instantly.
@@ -213,31 +215,10 @@ window.__ModuleLoader__.load({
       return store
     }
 
-    /**
-     * Renaming a bot's conversation in the Harness list renames the bot. Only a title change counts, never
-     * a mere difference: the bot list and the conversation list arrive through different paths, and
-     * comparing the two at an arbitrary moment would undo a new name.
-     */
-    function createRenameSync(store, getList) {
-      const titles = new Map()
-      return function check() {
-        const byId = getList()?.byId ?? {}
-        for (const bot of store.getSnapshot().bots ?? []) {
-          const summary = byId[bot.sessionId]
-          if (!summary) continue
-          const title = (summary.title ?? '').trim()
-          const before = titles.get(bot.sessionId)
-          titles.set(bot.sessionId, title)
-          if (before === undefined || before === title || !title || title === bot.name) continue
-          store.act('updateIdentity', { id: bot.id, name: title, motivo: 'conversa renomeada na lista do Harness' }).catch((error) => {
-            store.notify(`A conversa virou "${title}", mas o bot continua ${bot.name}: ${error.message}`)
-          })
-        }
-      }
-    }
-
     let React
     let h
+    /** react-dom, when the screen gives it: the large media view opens over everything. */
+    let ReactDOM
 
     const CSS = `
 .dob-page{container-type:inline-size;box-sizing:border-box;height:100%;overflow:auto;color:var(--dsw-alias-label-primary);font-size:14px}
@@ -278,6 +259,7 @@ window.__ModuleLoader__.load({
 @keyframes dob-pulse{50%{opacity:.3}}
 .dob-fail{color:var(--dsw-alias-label-secondary)}
 .dob-dot-fail{background:var(--dsw-alias-state-warn-primary);animation:none}
+.dob-meta .dob-brain{margin-right:5px;vertical-align:-2px}
 .dob-row.dob-current{background:var(--dsw-alias-interactive-bg-active)}
 .dob-gear{opacity:0;flex:none;display:grid;place-items:center;width:32px;height:32px;margin-right:6px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
 .dob-gear:hover,.dob-gear[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary)}
@@ -378,6 +360,18 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           h('path', { key: 'l', d: 'M11.7 2.3a1.27 1.27 0 0 1 1.8 1.8L8.4 9.2l-2.4.6.6-2.4z' }),
         ],
       })
+    /** The brain at work: two halves of round lobes and a fold on each, in the stroke of the other icons. */
+    const BrainIcon = () =>
+      Icon({
+        size: 14,
+        path: [
+          h('path', { key: 'l', d: 'M8 3.6A2.2 2.2 0 0 0 4.1 4.7A2.4 2.4 0 0 0 3 8.4A2.4 2.4 0 0 0 4.4 12A2.1 2.1 0 0 0 8 12.6' }),
+          h('path', { key: 'r', d: 'M8 3.6A2.2 2.2 0 0 1 11.9 4.7A2.4 2.4 0 0 1 13 8.4A2.4 2.4 0 0 1 11.6 12A2.1 2.1 0 0 1 8 12.6' }),
+          h('path', { key: 'c', d: 'M8 3.6v9M5 6.9a1.7 1.7 0 0 0 1.7 1.5M11 6.9a1.7 1.7 0 0 1-1.7 1.5' }),
+        ],
+      })
+    /** The brain-at-work sign, with its meaning for whoever does not see it; its style is global (HEAD_CSS), as it also shows in the conversation header. */
+    const BrainMark = () => h('span', { className: 'dob-brain', role: 'img', 'aria-label': 'Cérebro trabalhando', title: 'O cérebro está trabalhando' }, h(BrainIcon))
 
     /** What the new conversation keeps and what it leaves behind: said on the button, so nobody fears losing anything. */
     const freshHint = (bot) =>
@@ -429,6 +423,10 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 .dob-head-new[data-failed]{color:var(--dsw-alias-state-warn-primary)}
 .dob-head-new:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
 @media (max-width:640px){.dob-head-new{width:32px;padding:0;justify-content:center}.dob-head-new .dob-new-label{display:none}}
+.dob-brain{display:inline-block;color:var(--dsw-alias-label-secondary);line-height:0;animation:dob-think 2.4s ease-in-out infinite}
+.dob-brain svg{display:block}
+@keyframes dob-think{50%{opacity:.4}}
+@media (prefers-reduced-motion:reduce){.dob-brain{animation:none}}
 `
 
     /** Avatar: the photo, or the shape with color and emoji, or the initial of the name. */
@@ -572,9 +570,11 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 
       const value = catalog.value
       const current = modelKey(bot.model)
-      const options = []
-      if (value) {
-        options.push(h('option', { key: '', value: '' }, `Padrão do usuário (${modelKey(value.default)})`))
+      const brainCurrent = modelKey(bot.brain)
+      /** The catalog's options, after a first one that says what the empty choice means. */
+      function modelOptions(first, chosen) {
+        if (!value) return []
+        const options = [h('option', { key: '', value: '' }, first)]
         const listed = new Set()
         for (const provider of value.providers) {
           const children = provider.models.map((model) => {
@@ -583,16 +583,54 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           })
           if (children.length) options.push(h('optgroup', { key: provider.id, label: provider.id }, children))
         }
-        if (current && !listed.has(current)) options.push(h('option', { key: 'fora', value: current }, `${current} (fora do catálogo)`))
+        if (chosen && !listed.has(chosen)) options.push(h('option', { key: 'fora', value: chosen }, `${chosen} (fora do catálogo)`))
+        return options
       }
+      const entryOf = (selection) => (value && selection ? value.providers.find((p) => p.id === selection.provider)?.models.find((m) => m.id === selection.model) : undefined)
       const effective = bot.model ?? value?.default
-      const images = value && effective ? value.providers.find((p) => p.id === effective.provider)?.models.find((m) => m.id === effective.model)?.images : undefined
+      const images = entryOf(effective)?.images
+      const parseKey = (key) => (key ? { provider: key.slice(0, key.indexOf('/')), model: key.slice(key.indexOf('/') + 1) } : null)
+      // Changing the model keeps the reasoning level only when the new model offers it: a level it does not offer never goes along.
+      const keepEffort = (selection, previous) =>
+        selection && previous?.reasoningEffort && entryOf(selection)?.efforts?.includes(previous.reasoningEffort) ? { ...selection, reasoningEffort: previous.reasoningEffort } : selection
 
       function chooseModel(event) {
-        const key = event.currentTarget.value
-        const slash = key.indexOf('/')
-        const model = key ? { provider: key.slice(0, slash), model: key.slice(slash + 1) } : null
+        const model = keepEffort(parseKey(event.currentTarget.value), bot.model)
         run('Trocando o modelo', () => store.act('setModel', { id: bot.id, model }))
+      }
+      function chooseBrain(event) {
+        const model = keepEffort(parseKey(event.currentTarget.value), bot.brain)
+        run('Trocando o modelo do cérebro', () => store.act('setBrainModel', { id: bot.id, model }))
+      }
+      /**
+       * The reasoning level of a chosen model, next to it, with the levels the catalog says it offers.
+       * Not shown for a model that offers none, nor while the choice is the default: a level belongs
+       * to a model, and choosing one there would pin the model without saying so.
+       */
+      function effortField(selection, action, label) {
+        const efforts = entryOf(selection)?.efforts ?? []
+        if (!selection || !efforts.length) return null
+        const { reasoningEffort, ...plain } = selection
+        // A saved level the model no longer offers is shown as it is, so the screen never says "padrão" over another choice.
+        const stale = reasoningEffort && !efforts.includes(reasoningEffort) ? reasoningEffort : ''
+        const chosen = reasoningEffort ?? ''
+        const fallback = entryOf(selection)?.defaultEffort
+        return h(
+          'select',
+          {
+            className: 'dob-select dob-speed',
+            'aria-label': label,
+            value: chosen,
+            disabled: busy,
+            onChange: (event) => {
+              const effort = event.currentTarget.value
+              run('Trocando o raciocínio', () => store.act(action, { id: bot.id, model: effort ? { ...plain, reasoningEffort: effort } : plain }))
+            },
+          },
+          h('option', { value: '' }, fallback ? `Raciocínio padrão (${fallback})` : 'Raciocínio padrão'),
+          efforts.map((effort) => h('option', { key: effort, value: effort }, `Raciocínio ${effort}`)),
+          stale ? h('option', { key: 'fora', value: stale }, `Raciocínio ${stale} (este modelo não tem; vale o padrão)`) : null,
+        )
       }
 
       const regionId = `dob-ajustes-${bot.id}`
@@ -632,10 +670,38 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           { className: 'dob-field' },
           catalog.error
             ? h('p', { className: 'dob-help dob-error' }, `Não consegui ler o catálogo: ${catalog.error}`)
-            : h('select', { id: `${regionId}-modelo`, className: 'dob-select', value: current, disabled: busy || !value, onChange: chooseModel }, value ? options : h('option', { value: current }, 'Carregando modelos…')),
+            : h(
+                'div',
+                { className: 'dob-inline' },
+                h(
+                  'select',
+                  { id: `${regionId}-modelo`, className: 'dob-select', value: current, disabled: busy || !value, onChange: chooseModel },
+                  value ? modelOptions(`Padrão do usuário (${modelKey(value.default)})`, current) : h('option', { value: current }, 'Carregando modelos…'),
+                ),
+                effortField(bot.model, 'setModel', `Raciocínio do modelo de ${bot.name}`),
+              ),
           images === false
             ? h('p', { className: 'dob-help dob-warn' }, 'Este modelo não lê imagens: uma foto mandada na conversa não chega ao bot. Use "Escolher imagem" aqui.')
             : null,
+        ),
+        // The brain's own model and level (maintainer, 2026-11-11): empty follows the conversation's.
+        h('label', { className: 'dob-label', htmlFor: `${regionId}-cerebro` }, 'Cérebro'),
+        h(
+          'div',
+          { className: 'dob-field' },
+          catalog.error
+            ? null
+            : h(
+                'div',
+                { className: 'dob-inline' },
+                h(
+                  'select',
+                  { id: `${regionId}-cerebro`, className: 'dob-select', value: brainCurrent, disabled: busy || !value, onChange: chooseBrain },
+                  value ? modelOptions('O mesmo da conversa', brainCurrent) : h('option', { value: brainCurrent }, 'Carregando modelos…'),
+                ),
+                effortField(bot.brain, 'setBrainModel', `Raciocínio do cérebro de ${bot.name}`),
+              ),
+          h('p', { className: 'dob-help' }, 'O segundo olhar do bot: memória, regras e correções. Vale a partir do próximo trabalho dele.'),
         ),
         h('label', { className: 'dob-label', htmlFor: `${regionId}-permissao` }, 'Permissão'),
         h(
@@ -700,8 +766,17 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       )
     }
 
-    /** Second line of a bot: working, the start of the last message, or the model and the permission. */
+    /**
+     * Second line of a bot: working, the start of the last message, or the model and the permission.
+     * While the bot's brain works (triage, a look at the exchange, a task), a small brain comes first:
+     * it belongs to the status, sits ahead of the text so a cut never hides it, and leaves when the
+     * brain stops (maintainer, 2026-11-11).
+     */
     function metaOf(bot, running) {
+      const status = statusOf(bot, running)
+      return bot.brainWorking ? h(React.Fragment, null, h(BrainMark), status) : status
+    }
+    function statusOf(bot, running) {
       if (running) return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), 'Trabalhando…')
       // The failure is explained by the bot or the leader; here there is only a signal, with the reason in the title.
       if (bot.failure) return h('span', { className: 'dob-fail', title: bot.failure.reason }, h('span', { className: 'dob-dot dob-dot-fail', 'aria-hidden': true }), 'Não respondeu agora')
@@ -801,7 +876,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       }
       const running = (sessionId) => Boolean(sessionId && (statuses?.get?.(sessionId)?.running ?? byId?.[sessionId]?.running))
       // Leader first; the others in creation order, as the roster keeps them.
-      const bots = state.bots ? [...state.bots].sort((a, b) => Number(b.leader) - Number(a.leader)) : null
+      const bots = state.bots ? [...state.bots].sort((a, b) => Number(!!b.leader) - Number(!!a.leader)) : null
 
       let body
       if (!bots && !state.loaded) {
@@ -852,16 +927,277 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       )
     }
 
+    /**
+     * Bots only (docs/bots-only.md): the left column lists bots, not conversations. It takes the
+     * Harness's `sidebar.workspaces` seat (the conversation list), so "Workspaces", "Ungrouped" and the
+     * loose conversations leave the screen while the Harness's panels above it stay. The leader in
+     * front with a large photo, one row per bot with its photo, "name · title" and the start of its
+     * last message or its live state; search and "+" at the top; photos only when the sidebar is a rail.
+     */
+    const COL_CSS = `
+.dob-col{display:flex;flex-direction:column;min-height:0;height:100%;color:var(--dsw-alias-label-primary);font-size:14px}
+.dob-col :focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:-2px}
+.dob-col-top{display:flex;align-items:center;gap:2px;padding:6px 6px 2px 12px}
+.dob-col-label{flex:1;margin:0;font-size:12px;font-weight:500;line-height:28px;color:var(--dsw-alias-label-tertiary)}
+.dob-col-icon{display:grid;place-items:center;flex:none;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.dob-col-icon:hover,.dob-col-icon[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dob-col-icon:disabled{opacity:.45;cursor:default}
+.dob-col-search{box-sizing:border-box;width:calc(100% - 16px);height:32px;margin:4px 8px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:inherit;font:inherit;font-size:13px}
+.dob-col-body{flex:1;min-height:0;overflow-y:auto;padding:2px 6px 12px}
+.dob-col-hero{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;margin:6px 0 8px;padding:12px 8px 10px;border:0;border-radius:12px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.dob-col-hero:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-col-hero.dob-current,.dob-col-row.dob-current{background:var(--dsw-alias-interactive-bg-active)}
+.dob-col-face{position:relative;display:inline-grid}
+.dob-col .dob-star{position:absolute;right:-3px;bottom:-3px;display:grid;place-items:center;width:20px;height:20px;box-sizing:border-box;border:2px solid var(--dsw-alias-bg-base);border-radius:50%;background:var(--dsw-alias-state-warn-primary);color:#fff}
+.dob-col-hero-name{max-width:100%;font-size:13px;font-weight:500;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dob-col-hero .dob-meta{max-width:100%;text-align:center}
+.dob-col-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.dob-col-row{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:6px 8px;border:0;border-radius:10px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.dob-col-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-col-row:disabled{opacity:.5;cursor:default}
+.dob-col-text{display:flex;flex-direction:column;min-width:0;flex:1}
+.dob-col .dob-name{font-size:13px;font-weight:500;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dob-col .dob-title{font-weight:400;color:var(--dsw-alias-label-secondary)}
+.dob-col .dob-meta{font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dob-col .dob-live,.dob-col .dob-fail{color:var(--dsw-alias-label-secondary)}
+.dob-col .dob-dot{display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary);vertical-align:1px;animation:dob-pulse 1.6s ease-in-out infinite}
+.dob-col .dob-dot-fail{background:var(--dsw-alias-state-warn-primary);animation:none}
+@keyframes dob-pulse{50%{opacity:.3}}
+.dob-col-note{margin:16px 8px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+.dob-col-skel{display:flex;align-items:center;gap:10px;padding:8px}
+.dob-col-skel i{display:block;border-radius:6px;background:var(--dsw-alias-bg-skeleton)}
+.dob-col.dob-rail{align-items:center}
+.dob-rail .dob-col-body{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 0}
+.dob-rail-face{position:relative;display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:12px;background:transparent;cursor:pointer}
+.dob-rail-face:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-rail-face.dob-current{background:var(--dsw-alias-interactive-bg-active)}
+.dob-rail-live{position:absolute;right:3px;bottom:3px;width:8px;height:8px;box-sizing:border-box;border:2px solid var(--dsw-alias-bg-base);border-radius:50%;background:var(--dsw-alias-state-success-primary)}
+.dob-col .dob-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media (hover:none){.dob-col-icon{width:44px;height:44px}.dob-col-row{min-height:56px}.dob-rail-face{width:44px;height:44px}}
+@media (prefers-reduced-motion:reduce){.dob-col .dob-dot{animation:none}}
+`
+    const SearchIcon = () => Icon({ size: 15, path: [h('circle', { key: 'c', cx: 7, cy: 7, r: 4.5 }), h('path', { key: 'p', d: 'M10.5 10.5 14 14' })] })
+
+    /** Does the bot match what the person typed: name or title, ignoring case and accents. */
+    function botMatches(bot, query) {
+      const fold = (text) => String(text ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+      const wanted = fold(query.trim())
+      return !wanted || fold(bot.name).includes(wanted) || fold(bot.title).includes(wanted)
+    }
+
+    function BotsColumn({ store, openSession, wide = true, useSessions, useSessionStatus }) {
+      const state = useStore(store)
+      const statuses = useSessionStatus ? useSessionStatus((s) => s) : undefined
+      const byId = useSessions ? useSessions((s) => s.byId) : undefined
+      const [searching, setSearching] = React.useState(false)
+      const [query, setQuery] = React.useState('')
+      const searchRef = React.useRef(null)
+      const toggleRef = React.useRef(null)
+      const closedByKey = React.useRef(false)
+      React.useEffect(() => {
+        if (searching) searchRef.current?.focus()
+        // Esc removes the field: the keyboard goes back to the button that opened it, not to the page.
+        else if (closedByKey.current) {
+          closedByKey.current = false
+          toggleRef.current?.focus()
+        }
+      }, [searching])
+      // Live state of a bot: any of its conversations running (a job in an older one counts too).
+      const running = (bot) => [bot.sessionId, ...(bot.previousSessions ?? [])].some((id) => id && (statuses?.get?.(id)?.running ?? byId?.[id]?.running))
+      // The open conversation, read as the Harness's own list reads it: the one the main view holds. The
+      // blank screen is a draft too, already the bot's (docs/bots-only.md), so it marks that bot.
+      const openId = byId ? Object.values(byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id : undefined
+      const currentBot = openId ? store.botForSession(openId) : undefined
+      const [starting, setStarting] = React.useState('')
+      // One click opens the bot's conversation; a bot with none gets one, so no row is a dead end.
+      const open = async (bot) => {
+        writeLast(bot.id)
+        if (bot.sessionId) return openSession(bot.sessionId)
+        if (starting) return
+        setStarting(bot.id)
+        try {
+          const fresh = await store.act('newConversation', { id: bot.id })
+          if (fresh?.sessionId) openSession(fresh.sessionId)
+        } catch (error) {
+          store.notify(`A conversa de ${bot.name} não abriu: ${error.message}`)
+        } finally {
+          setStarting('')
+        }
+      }
+      const busy = (bot) => (starting === bot.id ? { disabled: true, 'aria-busy': true } : {})
+      // Leader first; the others in creation order, as the roster keeps them.
+      const bots = state.bots ? [...state.bots].sort((a, b) => Number(!!b.leader) - Number(!!a.leader)) : null
+      const style = h('style', null, COL_CSS)
+
+      if (!wide) {
+        return h(
+          'nav',
+          { className: 'dob-col dob-rail', 'aria-label': 'Bots' },
+          style,
+          h(
+            'div',
+            { className: 'dob-col-body' },
+            (bots ?? []).map((bot) =>
+              h(
+                'button',
+                {
+                  key: bot.id,
+                  type: 'button',
+                  className: `dob-rail-face${currentBot?.id === bot.id ? ' dob-current' : ''}`,
+                  ...busy(bot),
+                  onClick: () => open(bot),
+                  'aria-current': currentBot?.id === bot.id ? 'true' : undefined,
+                  title: bot.title ? `${bot.name} · ${bot.title}` : bot.name,
+                  'aria-label': `Abrir a conversa com ${bot.name}${bot.leader ? ', líder' : ''}${running(bot) ? ', trabalhando' : ''}`,
+                },
+                h(Avatar, { bot, size: 30 }),
+                running(bot) ? h('span', { className: 'dob-rail-live', 'aria-hidden': true }) : null,
+              ),
+            ),
+          ),
+        )
+      }
+
+      // "+" starts a new conversation with the bot open now, or with the leader.
+      const plusBot = currentBot ?? bots?.find((bot) => bot.leader)
+      const top = h(
+        'div',
+        { className: 'dob-col-top' },
+        h('h2', { className: 'dob-col-label' }, 'Bots'),
+        h(
+          'button',
+          {
+            ref: toggleRef,
+            type: 'button',
+            className: 'dob-col-icon',
+            'aria-label': 'Buscar bot',
+            title: 'Buscar bot',
+            'aria-expanded': searching,
+            onClick: () => {
+              setSearching((on) => !on)
+              setQuery('')
+            },
+          },
+          h(SearchIcon),
+        ),
+        plusBot
+          ? h(NewChatButton, {
+              bot: plusBot,
+              store,
+              label: false,
+              className: 'dob-col-icon',
+              onCreated: (fresh) => {
+                writeLast(fresh.id)
+                openSession(fresh.sessionId)
+              },
+            })
+          : null,
+      )
+      const search = searching
+        ? h('input', {
+            ref: searchRef,
+            className: 'dob-col-search',
+            type: 'search',
+            placeholder: 'Buscar bot',
+            'aria-label': 'Buscar bot pelo nome',
+            value: query,
+            onChange: (event) => setQuery(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key !== 'Escape') return
+              closedByKey.current = true
+              setSearching(false)
+              setQuery('')
+            },
+          })
+        : null
+
+      let body
+      if (!bots && !state.loaded) {
+        body = h('div', { 'aria-busy': true, 'aria-label': 'Carregando os bots' }, [0, 1, 2].map((i) => h('div', { key: i, className: 'dob-col-skel' }, h('i', { style: { width: 36, height: 36, borderRadius: '50%' } }), h('i', { style: { width: 90 + i * 24, height: 10 } }))))
+      } else if (!bots) {
+        body = h('p', { className: 'dob-col-note' }, 'Os bots estão indisponíveis agora. Abra a página Bots para ver o motivo.')
+      } else if (!bots.length) {
+        body = h('p', { className: 'dob-col-note' }, 'Nenhum bot ainda. Crie o primeiro na página Bots.')
+      } else {
+        const shown = bots.filter((bot) => botMatches(bot, query))
+        const leader = shown.find((bot) => bot.leader)
+        const others = shown.filter((bot) => bot !== leader)
+        body = [
+          leader
+            ? h(
+                'button',
+                {
+                  key: 'lider',
+                  type: 'button',
+                  className: `dob-col-hero${currentBot?.id === leader.id ? ' dob-current' : ''}`,
+                  ...busy(leader),
+                  onClick: () => open(leader),
+                  'aria-current': currentBot?.id === leader.id ? 'true' : undefined,
+                  title: leader.description || undefined,
+                },
+                h('span', { className: 'dob-col-face' }, h(Avatar, { bot: leader, size: 52 }), h('span', { className: 'dob-star', title: 'Líder' }, h(StarIcon))),
+                h('span', { className: 'dob-col-hero-name' }, leader.name, leader.title ? h('span', { className: 'dob-title' }, ` · ${leader.title}`) : null, h('span', { className: 'dob-hidden' }, ', líder')),
+                h('span', { className: 'dob-meta' }, metaOf(leader, running(leader))),
+              )
+            : null,
+          others.length
+            ? h(
+                'ul',
+                { key: 'lista', className: 'dob-col-list', 'aria-label': 'Outros bots' },
+                others.map((bot) =>
+                  h(
+                    'li',
+                    { key: bot.id },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `dob-col-row${currentBot?.id === bot.id ? ' dob-current' : ''}`,
+                        ...busy(bot),
+                        onClick: () => open(bot),
+                        'aria-current': currentBot?.id === bot.id ? 'true' : undefined,
+                        title: bot.description || undefined,
+                      },
+                      h(Avatar, { bot, size: 36 }),
+                      h(
+                        'span',
+                        { className: 'dob-col-text' },
+                        h('span', { className: 'dob-name' }, bot.name, bot.title ? h('span', { className: 'dob-title' }, ` · ${bot.title}`) : null),
+                        h('span', { className: 'dob-meta' }, metaOf(bot, running(bot))),
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : null,
+          shown.length ? null : h('p', { key: 'nada', className: 'dob-col-note', role: 'status' }, 'Nenhum bot com esse nome.'),
+        ]
+      }
+
+      return h('nav', { className: 'dob-col', 'aria-label': 'Bots' }, style, top, search, h('div', { className: 'dob-col-body' }, body))
+    }
+
+    /** Below the Harness's own list (priority 0): the lowest priority renders in a single slot. */
+    const COLUMN_PRIORITY = -10
+
     /** Photo and title of the bot next to the title of its conversation; nothing in ordinary conversations. */
     function HeaderBadge({ store, sessionId }) {
       useStore(store)
-      const bot = store.botBySession(sessionId)
+      // Bots only: every conversation of a bot stays the bot's, its older ones included.
+      const bot = store.botForSession(sessionId)
+      const botId = bot?.id
+      // Bots only: the bot the person is looking at receives the conversations started from "New Session".
+      React.useEffect(() => {
+        if (botId) Promise.resolve(store.act('focus', { id: botId })).catch(() => {})
+      }, [botId, sessionId])
       if (!bot) return null
       return h(
         'span',
         { style: { display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 4, fontSize: 13, color: 'var(--dsw-alias-label-secondary)' }, title: bot.description || bot.name },
         h(Avatar, { bot, size: 20 }),
         bot.title ? h('span', null, bot.title) : null,
+        // While the bot's brain works, the same small brain as in the list (maintainer, 2026-11-11).
+        bot.brainWorking ? h(BrainMark) : null,
       )
     }
 
@@ -869,10 +1205,10 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
     function HeaderNewChat({ store, openSession, sessionId }) {
       // Only redraws when the bot of this conversation changes; ordinary conversations never.
       const who = React.useSyncExternalStore(store.subscribe, () => {
-        const bot = store.botBySession(sessionId)
+        const bot = store.botForSession(sessionId)
         return bot ? `${bot.id}\n${bot.name}` : ''
       })
-      const bot = who ? store.botBySession(sessionId) : undefined
+      const bot = who ? store.botForSession(sessionId) : undefined
       if (!bot) return null
       return h(NewChatButton, {
         bot,
@@ -883,17 +1219,6 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           openSession(fresh.sessionId)
         },
       })
-    }
-
-    /** Bot photo in place of the status dot of the conversation row, in the Harness list. */
-    function RowAvatar({ store, sessionId }) {
-      // Only redraws when what the row shows changes; rows that are not bots never.
-      const look = React.useSyncExternalStore(store.subscribe, () => {
-        const bot = store.botBySession(sessionId)
-        return bot ? JSON.stringify([bot.name, bot.photoUrl, bot.appearance]) : ''
-      })
-      const bot = look ? store.botBySession(sessionId) : undefined
-      return bot ? h(Avatar, { bot, size: 16 }) : null
     }
 
     /** The bytes of a text in base64. */
@@ -2466,6 +2791,20 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         mute(on) {
           set({ muted: on, phase: state.phase === 'ouvindo' || state.phase === 'pausado' ? (on ? 'pausado' : 'ouvindo') : state.phase })
         },
+        /**
+         * Written instead of spoken (the keyboard of the voice mode): the same path as speech, and the
+         * bot answers in voice. Whatever was heard and not yet sent goes with it. False when the mode is off.
+         */
+        write(text) {
+          const typed = String(text ?? '').trim()
+          if (!running || !typed) return false
+          cancel(heardTimer)
+          const said = [heard, typed].filter(Boolean).join(' ')
+          heard = ''
+          set({ caption: '' })
+          userSaid(said)
+          return true
+        },
         /** Stops the bot's speech (same as speaking over it). */
         interrupt: () => bargeIn(),
         /** The sound the browser refused plays now: called on the person's tap on the screen button. */
@@ -2522,62 +2861,89 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         ],
       })
 
-    // Design direction (2026-11-01): a calm, face-to-face conversation. The bot's face fills the screen, a
-    // ring around it breathes with whoever is speaking, and only two controls stay within thumb reach. The
-    // direction of the motion says who speaks: when listening, waves enter the photo and follow the
-    // microphone (neutral color); when speaking, they leave it (accent color); when connecting and
-    // thinking, an arc spins, because there is no volume to show. The photo does not move. The volume goes
-    // in a CSS variable (--lvl), written outside React, with no invented number: stopped, the ring stays still.
+    const KeyboardIcon = () =>
+      Icon({
+        size: 18,
+        path: [
+          h('rect', { key: 'a', x: 1.5, y: 4, width: 13, height: 8.5, rx: 1.8 }),
+          h('path', { key: 'b', d: 'M4 6.8h.01M6.7 6.8h.01M9.4 6.8h.01M12 6.8h.01M4.5 9.8h7' }),
+        ],
+      })
+    const SendIcon = () => Icon({ size: 18, path: h('path', { d: 'M8 13V3.5M3.8 7.5 8 3.3l4.2 4.2' }) })
+
+    // Design direction (2026-11-01, made immersive on 2026-11-11): a face-to-face call. The bot's photo, in
+    // good quality and uncropped, is as large as the area allows, over a blurred, darkened copy of itself;
+    // the screen is dark in both themes, as a video call. Its frame glows with whoever speaks: when
+    // listening, waves enter it and follow the microphone (neutral); when speaking, they leave it (accent);
+    // when connecting and thinking, it breathes, because there is no volume to show. The photo does not
+    // move. The volume goes in a CSS variable (--lvl), written outside React, with no invented number:
+    // stopped, the frame stays still. The size comes from the call area itself (container units), so the
+    // photo shrinks before the name, the state or the controls leave the screen, also with the phone
+    // keyboard open.
     const LIVE_CSS = `
 .dob-live{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;height:100%;min-height:0;padding:24px 16px max(20px,env(safe-area-inset-bottom));color:var(--dsw-alias-label-primary);overflow:auto}
-.dob-live :focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:4px}
 .dob-live-stage{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:100%;max-width:560px;text-align:center}
-.dob-live-orb{--lvl:0;--ring:var(--dsw-alias-label-tertiary);position:relative;display:grid;place-items:center;width:clamp(120px,min(44vw,36vh),240px);aspect-ratio:1;margin-bottom:18px;padding:0;border:0;border-radius:50%;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent}
-/* The Harness gives everything a squircle shape (corner-shape); the ring and the photo are true circles, like the official spinner. */
-.dob-live-orb,.dob-live-orb::before,.dob-live-orb::after,.dob-live-arc,.dob-live-face,.dob-live-mic{corner-shape:round}
-.dob-live-orb::before,.dob-live-orb::after,.dob-live-arc{content:'';position:absolute;inset:-12px;border-radius:50%;pointer-events:none}
-.dob-live-orb::before{border:3px solid var(--ring);opacity:calc(.35 + var(--lvl) * .6);transform:scale(calc(1 + var(--lvl) * .1));transition:transform .1s linear,opacity .2s,border-color .3s}
-.dob-live-orb::after{border:2px solid var(--ring);opacity:0}
-.dob-live-arc{inset:-13px;opacity:0;background:conic-gradient(from 0deg,transparent 0 62%,var(--dsw-alias-link) 100%);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px));mask:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px))}
-.dob-live-orb[data-phase="ouvindo"]::after{opacity:calc(var(--lvl) * .7);animation:dob-in 1.4s ease-out infinite}
-.dob-live-orb[data-phase="falando"]{--ring:var(--dsw-alias-link)}
-.dob-live-orb[data-phase="falando"]::before{opacity:.85}
-.dob-live-orb[data-phase="falando"]::after{animation:dob-out 1.6s ease-out infinite}
-.dob-live-orb[data-phase="iniciando"] .dob-live-arc,.dob-live-orb[data-phase="pensando"] .dob-live-arc{opacity:1;animation:dob-spin 1.4s linear infinite}
-.dob-live-orb[data-phase="pausado"]::before,.dob-live-orb[data-phase="parado"]::before{opacity:.18}
-.dob-live-orb[data-phase="pausado"] .dob-live-face,.dob-live-orb[data-phase="parado"] .dob-live-face{opacity:.55}
-.dob-live-orb[data-phase="erro"]{--ring:var(--dsw-alias-state-error-primary)}
-.dob-live-orb[data-phase="erro"]::before{opacity:.8}
-@keyframes dob-in{from{transform:scale(1.22)}to{transform:scale(1);opacity:0}}
-@keyframes dob-out{from{transform:scale(1);opacity:.6}to{transform:scale(1.3);opacity:0}}
-.dob-live-face{position:relative;width:100%;height:100%;border-radius:50%;overflow:hidden;transition:opacity .3s}
-.dob-live-face>span{width:100% !important;height:100% !important}
-.dob-live-name{margin:0;font-size:22px;line-height:30px;font-weight:600;letter-spacing:-.01em}
-.dob-live-phase{margin:0;font-size:15px;line-height:22px;color:var(--dsw-alias-label-secondary)}
-.dob-live-phase.dob-error{color:var(--dsw-alias-state-error-primary)}
-.dob-live-caption{min-height:44px;margin:6px 0 0;max-width:440px;font-size:15px;line-height:22px;color:var(--dsw-alias-label-tertiary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.dob-live-controls{display:flex;align-items:center;justify-content:center;gap:16px;padding-top:12px}
-.dob-live-mic{display:grid;place-items:center;width:52px;height:52px;border:1px solid var(--dsw-alias-border-l2);border-radius:50%;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);cursor:pointer;transition:background .15s}
-.dob-live-mic:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.dob-live-mic[aria-pressed="true"]{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-state-warn-label);border-color:transparent}
-.dob-live-end,.dob-live-retry{height:52px;padding:0 26px;border:0;border-radius:26px;font:inherit;font-size:15px;font-weight:500;cursor:pointer;transition:filter .15s}
-.dob-live-end{background:var(--dsw-alias-state-error-primary);color:#fff}
-.dob-live-retry{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted)}
-.dob-live-end:hover,.dob-live-retry:hover{filter:brightness(1.08)}
-.dob-live-mic:disabled{opacity:.4;cursor:default}
 .dob-live-note{max-width:420px;margin:0 0 8px;color:var(--dsw-alias-label-secondary);font-size:15px;line-height:22px;text-align:center}
-@media (max-height:560px){.dob-live{padding-top:12px}.dob-live-stage{gap:6px}.dob-live-orb{width:clamp(84px,30vh,160px);margin-bottom:10px}.dob-live-caption{min-height:22px;-webkit-line-clamp:1}.dob-live-name{font-size:18px;line-height:24px}}
-@media (prefers-reduced-motion:reduce){.dob-live-orb::before,.dob-live-orb::after,.dob-live-arc{animation:none !important;transition:none;transform:none}.dob-live-orb[data-phase="falando"]::after{opacity:0}}
+.dob-call{--fg:#fff;--fg2:rgba(255,255,255,.76);--fg3:rgba(255,255,255,.58);--glass:rgba(255,255,255,.14);--glass-line:rgba(255,255,255,.24);--room:260px;position:relative;isolation:isolate;container-type:size;width:100%;overflow-x:hidden;overflow-y:auto;padding:20px 16px max(18px,env(safe-area-inset-bottom));background:#101114;color:var(--fg)}
+.dob-call[data-typing="true"]{--room:330px}
+.dob-call :focus-visible{outline:2px solid #fff;outline-offset:3px}
+.dob-call-backdrop{position:absolute;inset:0;z-index:-1;overflow:hidden;background:radial-gradient(120% 90% at 50% 30%,var(--tint,#2a2d34),#0c0d10)}
+.dob-call-backdrop img{width:100%;height:100%;object-fit:cover;filter:blur(44px) saturate(1.3);transform:scale(1.3);opacity:.8}
+.dob-call-backdrop::after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.28),rgba(0,0,0,.42) 50%,rgba(0,0,0,.78))}
+.dob-call .dob-live-stage{max-width:none;gap:6px}
+.dob-call-portrait{--lvl:0;--ring:rgba(255,255,255,.6);position:relative;display:block;flex:none;margin:6px 0 14px;padding:0;border:0;border-radius:28px;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent;box-shadow:0 0 0 calc(1.5px + var(--lvl) * 6px) var(--ring),0 28px 70px rgba(0,0,0,.5);transition:box-shadow .1s linear,opacity .3s}
+.dob-call-portrait,.dob-call-portrait::after,.dob-call-photo{corner-shape:round}
+.dob-call-portrait::after{content:'';position:absolute;inset:-10px;border:2px solid var(--ring);border-radius:36px;opacity:0;pointer-events:none}
+.dob-call-portrait[data-shape="circulo"],.dob-call-portrait[data-shape="circulo"]::after{border-radius:50%}
+.dob-call-photo{display:block;width:auto;height:auto;max-width:min(92vw,760px);max-height:50vh;border-radius:28px;object-fit:contain;background:rgba(0,0,0,.25)}
+@supports (height:1cqh){.dob-call-photo{max-width:min(100cqw - 32px,760px);max-height:max(96px,100cqh - var(--room))}}
+.dob-call-initials>span{width:clamp(120px,min(60vw,40vh),300px) !important;height:clamp(120px,min(60vw,40vh),300px) !important}
+@supports (height:1cqh){.dob-call-initials>span{width:clamp(96px,min(60cqw,100cqh - var(--room)),300px) !important;height:clamp(96px,min(60cqw,100cqh - var(--room)),300px) !important}}
+.dob-call-portrait[data-phase="ouvindo"]::after{opacity:calc(var(--lvl) * .8);animation:dob-call-in 1.4s ease-out infinite}
+.dob-call-portrait[data-phase="falando"]{--ring:var(--dsw-alias-link,#6aa8ff)}
+.dob-call-portrait[data-phase="falando"]::after{animation:dob-call-out 1.6s ease-out infinite}
+.dob-call-portrait[data-phase="iniciando"],.dob-call-portrait[data-phase="pensando"]{--ring:var(--dsw-alias-link,#6aa8ff)}
+.dob-call-portrait[data-phase="iniciando"]::after,.dob-call-portrait[data-phase="pensando"]::after{animation:dob-call-breathe 1.8s ease-in-out infinite}
+.dob-call-portrait[data-phase="pausado"],.dob-call-portrait[data-phase="parado"]{--ring:rgba(255,255,255,.22);opacity:.62}
+.dob-call-portrait[data-phase="erro"]{--ring:var(--dsw-alias-state-error-primary,#f05252)}
+@keyframes dob-call-in{from{transform:scale(1.05)}to{transform:scale(1);opacity:0}}
+@keyframes dob-call-out{from{transform:scale(1);opacity:.7}to{transform:scale(1.07);opacity:0}}
+@keyframes dob-call-breathe{0%,100%{opacity:.15}50%{opacity:.75}}
+.dob-call .dob-live-name{margin:0;font-size:24px;line-height:30px;font-weight:600;letter-spacing:-.01em;color:var(--fg);text-shadow:0 1px 12px rgba(0,0,0,.4)}
+.dob-call .dob-live-phase{margin:0;font-size:15px;line-height:22px;color:var(--fg2)}
+.dob-call .dob-live-phase.dob-error{color:#ffb4ab}
+.dob-call .dob-live-caption{min-height:44px;margin:4px 0 0;max-width:520px;font-size:15px;line-height:22px;color:var(--fg3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dob-call-type{position:relative;display:flex;width:min(100%,560px);margin-top:10px}
+.dob-call-type input{box-sizing:border-box;flex:1;min-width:0;height:48px;padding:0 54px 0 18px;border:1px solid var(--glass-line);border-radius:24px;background:var(--glass);color:var(--fg);font:inherit;font-size:16px;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.dob-call-type input::placeholder{color:var(--fg3)}
+.dob-call-type input:focus{outline:none;border-color:rgba(255,255,255,.6)}
+.dob-call-send{position:absolute;top:4px;right:4px;display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:50%;background:#fff;color:#111;cursor:pointer}
+.dob-call-send:disabled{opacity:.35;cursor:default}
+.dob-call .dob-live-controls{display:flex;align-items:center;justify-content:center;gap:14px;padding-top:14px}
+.dob-call-round{display:grid;place-items:center;width:52px;height:52px;border:1px solid var(--glass-line);border-radius:50%;background:var(--glass);color:var(--fg);cursor:pointer;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);transition:background .15s}
+.dob-call-round:hover{background:rgba(255,255,255,.22)}
+.dob-call-round[aria-pressed="true"]{background:#fff;color:#111;border-color:transparent}
+.dob-call-round:disabled{opacity:.4;cursor:default}
+.dob-call .dob-live-end,.dob-call .dob-live-retry{height:52px;padding:0 26px;border:0;border-radius:26px;font:inherit;font-size:15px;font-weight:500;cursor:pointer;transition:filter .15s}
+.dob-call .dob-live-end{background:var(--dsw-alias-state-error-primary,#e5484d);color:#fff}
+.dob-call .dob-live-retry{background:#fff;color:#111}
+.dob-call .dob-live-end:hover,.dob-call .dob-live-retry:hover{filter:brightness(1.08)}
+@media (max-height:560px){.dob-call{padding-top:10px;--room:220px}.dob-call[data-typing="true"]{--room:270px}.dob-call .dob-live-caption{min-height:22px;-webkit-line-clamp:1}.dob-call .dob-live-name{font-size:19px;line-height:24px}.dob-call-portrait{margin:2px 0 8px}}
+@media (prefers-reduced-motion:reduce){.dob-call-portrait,.dob-call-portrait::after{animation:none !important;transition:none}.dob-call-portrait::after{opacity:0 !important}}
 `
 
     const PHASE_HINTS = { ouvindo: 'Pode falar.', pausado: 'Toque no microfone para voltar a falar.' }
     const SLOW_HINT = 'O modelo está demorando para responder.'
     const BLOCKED_HINT = 'O navegador pede um toque para tocar a voz do bot.'
+    const TYPING_HINT = 'Escreva; o bot responde falando.'
 
     /**
-     * The "Voz" tab of a bot's conversation: the big photo, the state, a short caption and two controls,
-     * with no text box. Opening the tab turns the mode on; ending it (the button, tapping the photo or
-     * Esc) turns it off and goes straight back to Chat. Leaving the tab also turns it off.
+     * The "Voz" tab of a bot's conversation: a call screen with the bot's photo in good quality, the state,
+     * a short caption and the controls (microphone, keyboard, end), with no text box of the Harness.
+     * Opening the tab turns the mode on; ending it (the button, tapping the photo or Esc) turns it off and
+     * goes straight back to Chat. Leaving the tab also turns it off. The keyboard opens a field: what the
+     * person writes goes the way speech goes, and the bot answers in voice; the microphone pauses while
+     * the field is open and comes back as it was.
      */
     function VoiceView({ sessionId, store, liveViews, makeEngine, openView }) {
       const bot = React.useSyncExternalStore(store.subscribe, () => store.botBySession(sessionId))
@@ -2585,6 +2951,14 @@ registerProcessor('open-bots-mic', OpenBotsMic)
       const engine = React.useMemo(() => (bot && speaks ? makeEngine(sessionId) : null), [bot?.id, speaks, sessionId])
       const state = React.useSyncExternalStore(engine?.subscribe ?? noSubscribe, () => engine?.getSnapshot())
       const orbRef = React.useRef(null)
+      const fieldRef = React.useRef(null)
+      const keysRef = React.useRef(null)
+      const [typing, setTyping] = React.useState(false)
+      const [draft, setDraft] = React.useState('')
+      // Photo addresses that failed to load: the screen falls back to the thumbnail, then to the initial.
+      const [broken, setBroken] = React.useState(() => new Set())
+      /** The microphone paused by opening the keyboard (not by the person): closing it gives it back. */
+      const pausedByKeys = React.useRef(false)
       React.useEffect(() => {
         liveViews.add(sessionId)
         return () => liveViews.delete(sessionId)
@@ -2596,7 +2970,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
           engine.stop()
         }
       }, [engine])
-      // The microphone volume goes straight to the ring's --lvl variable: rises fast and falls slowly.
+      // The microphone volume goes straight to the frame's --lvl variable: rises fast and falls slowly.
       React.useEffect(() => {
         if (!engine || typeof requestAnimationFrame !== 'function') return undefined
         let target = 0
@@ -2616,15 +2990,38 @@ registerProcessor('open-bots-mic', OpenBotsMic)
           cancelAnimationFrame(frame)
         }
       }, [engine])
+      React.useEffect(() => {
+        if (typing) fieldRef.current?.focus?.()
+      }, [typing])
       const end = React.useCallback(() => {
         Promise.resolve(engine?.stop()).finally(() => openView?.('chat'))
       }, [engine, openView])
       React.useEffect(() => {
-        // Esc ends it, except when it comes from a dialog or menu opened on top.
+        // Esc ends it, except when it comes from a dialog or menu opened on top. In the text field, Esc
+        // only closes the field (the field marks the event as handled).
         const onKey = (event) => event.key === 'Escape' && !event.defaultPrevented && !event.target?.closest?.('[role="dialog"],[role="menu"],[role="listbox"]') && end()
         window.addEventListener?.('keydown', onKey)
         return () => window.removeEventListener?.('keydown', onKey)
       }, [end])
+      const openKeys = () => {
+        if (engine && !engine.getSnapshot()?.muted) {
+          engine.mute(true)
+          pausedByKeys.current = true
+        }
+        setTyping(true)
+      }
+      const closeKeys = ({ refocus = true } = {}) => {
+        setTyping(false)
+        if (pausedByKeys.current) {
+          pausedByKeys.current = false
+          engine?.mute(false)
+        }
+        if (refocus) keysRef.current?.focus?.()
+      }
+      const send = (event) => {
+        event?.preventDefault?.()
+        if (engine?.write(draft)) setDraft('')
+      }
       const back = h('button', { type: 'button', className: 'dob-secondary', onClick: () => openView?.('chat') }, 'Voltar ao chat')
       const note = (text) => h('div', { className: 'dob-live' }, h('div', { className: 'dob-live-stage' }, h('p', { className: 'dob-live-note' }, text), back))
       if (!bot) return note('A conversa por voz é com um bot. Abra um bot no painel Bots e escolha a aba "Voz" na conversa dele.')
@@ -2632,13 +3029,20 @@ registerProcessor('open-bots-mic', OpenBotsMic)
       const phase = state?.phase ?? 'iniciando'
       const failed = phase === 'erro'
       const restart = failed || phase === 'parado'
+      const writing = typing && !restart
       // The caption is what the person says; when stopped, it gives the hint for the state, or warns that the
       // model is slow (the state becomes "Ainda pensando…", which the screen reader announces).
       const slow = Boolean(state?.slow && !state?.caption)
-      const caption = state?.caption ? `“${state.caption}”` : state?.blocked ? BLOCKED_HINT : slow ? SLOW_HINT : PHASE_HINTS[phase] ?? ''
+      const pausedForKeys = writing && phase === 'pausado'
+      const caption = state?.caption ? `“${state.caption}”` : state?.blocked ? BLOCKED_HINT : slow ? SLOW_HINT : pausedForKeys ? TYPING_HINT : PHASE_HINTS[phase] ?? ''
+      const label = failed ? state.message : state?.blocked ? 'Som desligado pelo navegador' : slow ? 'Ainda pensando…' : pausedForKeys ? 'Escrevendo' : PHASE_LABELS[phase] ?? ''
+      // The large photo when there is one; the thumbnail for a photo saved before it; the initial when neither loads.
+      const shown = [bot.photoLargeUrl, bot.photoUrl].find((url) => url && !broken.has(url)) ?? ''
+      const tint = bot.appearance?.color || ''
       return h(
         'div',
-        { className: 'dob-live' },
+        { className: 'dob-live dob-call', 'data-typing': writing ? 'true' : undefined, style: tint ? { '--tint': tint } : undefined },
+        h('div', { className: 'dob-call-backdrop', 'aria-hidden': true }, shown ? h('img', { src: apiUrl(shown), alt: '', decoding: 'async' }) : null),
         h(
           'div',
           { className: 'dob-live-stage' },
@@ -2647,18 +3051,45 @@ registerProcessor('open-bots-mic', OpenBotsMic)
             {
               ref: orbRef,
               type: 'button',
-              className: 'dob-live-orb',
+              className: `dob-call-portrait${shown ? '' : ' dob-call-initials'}`,
+              // Without a photo the frame follows the avatar shape (a circle stays a circle).
+              'data-shape': shown ? undefined : bot.appearance?.shape || 'circulo',
               'data-phase': phase,
               'aria-label': restart ? 'Começar de novo' : 'Encerrar a conversa por voz',
               title: restart ? 'Começar de novo' : 'Encerrar',
               onClick: () => (restart ? engine.start() : end()),
             },
-            h('span', { className: 'dob-live-arc', 'aria-hidden': true }),
-            h('span', { className: 'dob-live-face' }, h(Avatar, { bot, size: 240 })),
+            shown
+              ? h('img', { className: 'dob-call-photo', src: apiUrl(shown), alt: '', decoding: 'async', onError: () => setBroken((before) => new Set(before).add(shown)) })
+              : h(Avatar, { bot: { ...bot, photoUrl: '' }, size: 240 }),
           ),
           h('h2', { className: 'dob-live-name' }, bot.name),
-          h('p', { className: `dob-live-phase${failed ? ' dob-error' : ''}`, role: 'status', 'aria-live': 'polite' }, failed ? state.message : state?.blocked ? 'Som desligado pelo navegador' : slow ? 'Ainda pensando…' : PHASE_LABELS[phase] ?? ''),
+          h('p', { className: `dob-live-phase${failed ? ' dob-error' : ''}`, role: 'status', 'aria-live': 'polite' }, label),
           h('p', { className: 'dob-live-caption', 'aria-hidden': true }, caption),
+          writing
+            ? h(
+                'form',
+                { className: 'dob-call-type', onSubmit: send },
+                h('input', {
+                  ref: fieldRef,
+                  type: 'text',
+                  value: draft,
+                  enterKeyHint: 'send',
+                  autoComplete: 'off',
+                  placeholder: `Mensagem para ${bot.name}`,
+                  'aria-label': `Escrever para ${bot.name}; a resposta vem falada`,
+                  disabled: phase === 'iniciando',
+                  onChange: (event) => setDraft(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key !== 'Escape') return
+                    // Only the field closes; the call goes on.
+                    event.preventDefault()
+                    closeKeys()
+                  },
+                }),
+                h('button', { type: 'submit', className: 'dob-call-send', 'aria-label': 'Enviar', title: 'Enviar', disabled: !draft.trim() || phase === 'iniciando' }, h(SendIcon)),
+              )
+            : null,
         ),
         h(
           'div',
@@ -2669,9 +3100,37 @@ registerProcessor('open-bots-mic', OpenBotsMic)
               ? // The browser only plays sound after a tap (iPhone rule): this is the tap.
                 h('button', { type: 'button', className: 'dob-live-retry', onClick: () => engine.unblock() }, 'Ligar o som')
               : h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dob-call-round',
+                    'aria-label': 'Silenciar o microfone',
+                    'aria-pressed': Boolean(state?.muted),
+                    title: state?.muted ? 'Voltar a ouvir' : 'Silenciar o microfone',
+                    disabled: phase === 'iniciando',
+                    onClick: () => {
+                      // The person decides the microphone now: closing the keyboard no longer touches it.
+                      pausedByKeys.current = false
+                      engine.mute(!state?.muted)
+                    },
+                  },
+                  h(MicIcon, { off: Boolean(state?.muted) }),
+                ),
+          restart
+            ? null
+            : h(
                 'button',
-                { type: 'button', className: 'dob-live-mic', 'aria-label': 'Silenciar o microfone', 'aria-pressed': Boolean(state?.muted), title: state?.muted ? 'Voltar a ouvir' : 'Silenciar o microfone', disabled: phase === 'iniciando', onClick: () => engine.mute(!state?.muted) },
-                h(MicIcon, { off: Boolean(state?.muted) }),
+                {
+                  ref: keysRef,
+                  type: 'button',
+                  className: 'dob-call-round',
+                  'aria-label': 'Escrever em vez de falar',
+                  'aria-pressed': writing,
+                  title: writing ? 'Fechar o teclado' : 'Escrever em vez de falar',
+                  disabled: phase === 'iniciando',
+                  onClick: () => (writing ? closeKeys({ refocus: false }) : openKeys()),
+                },
+                h(KeyboardIcon),
               ),
           h('button', { type: 'button', className: 'dob-live-end', onClick: end }, 'Encerrar'),
         ),
@@ -3013,9 +3472,615 @@ registerProcessor('open-bots-mic', OpenBotsMic)
       }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Media in the conversation (docs/media.md): a strip at the end of each turn, in every
+    // conversation, with the local images (a gallery and a large view) and videos (a player that
+    // starts with one click) the turn mentioned or produced. The Host part lists them; the strip asks
+    // for the list only when its turn comes near the screen, in batches per conversation. Right click
+    // (or a long press on touch screens) opens the Harness's official file menu: copy the path, copy
+    // the image, show in folder, open in the preview or in the app, download.
+
+    const MEDIA_BATCH_MS = 40
+    /** A running turn changes its sequence often: the strip asks again only after it settles. */
+    const MEDIA_SETTLE_MS = 1200
+    const MEDIA_MAX_TURNS = 200
+    const MEDIA_MAX_ENTRIES = 600
+    /** Gallery tiles before the "+N" tile. */
+    const GALLERY_TILES = 4
+    const LONG_PRESS_MS = 550
+    const SWIPE_PX = 50
+    const CLOSE_SWIPE_PX = 90
+    /** Turn states that mean it is still running; any other state counts as finished. */
+    const RUNNING_TURN = new Set(['open', 'running', 'active', 'pending', 'streaming'])
+    /** How far an arrow key moves a zoomed image. */
+    const PAN_STEP_PX = 60
+
+    /**
+     * The turn the end-of-turn slot hands over: its number, whether it finished (false while it runs,
+     * undefined when the slot does not say) and the sequence that changes when it grows.
+     */
+    function turnOf(turn, seq) {
+      if (typeof turn === 'number') return { number: turn, closed: undefined, version: seq }
+      const number = turn?.turn ?? turn?.start?.data?.turn
+      // Only a running turn waits; one that ended in any way (done, stopped, failed) is asked.
+      const closed = turn?.status === undefined ? undefined : !RUNNING_TURN.has(turn.status)
+      return { number, closed, version: turn?.end?.seq ?? seq }
+    }
+
+    /** How a gallery of `count` images is drawn: how many tiles, whether it is one large image, and the "+N". */
+    function galleryLayout(count) {
+      const tiles = Math.min(count, GALLERY_TILES)
+      return { tiles, single: count === 1, more: count > GALLERY_TILES ? count - (GALLERY_TILES - 1) : 0 }
+    }
+
+    /** A video's length as m:ss or h:mm:ss; empty when unknown. */
+    function formatDuration(seconds) {
+      if (!Number.isFinite(seconds) || seconds < 0) return ''
+      const total = Math.round(seconds)
+      const h = Math.floor(total / 3600)
+      const m = Math.floor((total % 3600) / 60)
+      const s = String(total % 60).padStart(2, '0')
+      return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
+    }
+
+    /**
+     * Each turn's media list, asked in batches: the strips that appear together share one request per
+     * conversation. An entry is { status: 'loading' | 'ready' | 'error', value?, error? }, keyed by
+     * conversation, turn and sequence, so a turn that grows is asked again.
+     */
+    function createMediaStore(fetchImpl = (url, init) => fetch(url, init), schedule = (fn, ms) => setTimeout(fn, ms)) {
+      const entries = new Map()
+      const listeners = new Set()
+      let pending = new Map()
+      let timer
+      const keyOf = (sessionId, turn, seq) => `${sessionId}|${turn}|${seq ?? ''}`
+      const emit = () => listeners.forEach((listener) => listener())
+      const put = (key, entry) => {
+        entries.delete(key)
+        entries.set(key, entry)
+        if (entries.size > MEDIA_MAX_ENTRIES) entries.delete(entries.keys().next().value)
+      }
+      async function flush() {
+        timer = undefined
+        const batch = pending
+        pending = new Map()
+        for (const [sessionId, turns] of batch) {
+          const list = [...turns.entries()]
+          for (let at = 0; at < list.length; at += MEDIA_MAX_TURNS) {
+            const part = list.slice(at, at + MEDIA_MAX_TURNS)
+            const url = apiUrl(`/api/open-bots/media?session=${encodeURIComponent(sessionId)}&turns=${part.map(([turn]) => turn).join(',')}`)
+            try {
+              const response = await fetchImpl(url, { headers: { accept: 'application/json' } })
+              const body = await readJson(response)
+              if (!response.ok) throw new Error(body?.error ?? `HTTP ${response.status}`)
+              const byTurn = new Map((body.turns ?? []).map((item) => [item.turn, item]))
+              for (const [turn, key] of part) put(key, { status: 'ready', value: byTurn.get(turn) ?? { turn, items: [], more: 0, truncated: false } })
+            } catch (error) {
+              for (const [, key] of part) put(key, { status: 'error', error: error?.message ?? String(error) })
+            }
+            emit()
+          }
+        }
+      }
+      return {
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        get: (sessionId, turn, seq) => entries.get(keyOf(sessionId, turn, seq)),
+        request(sessionId, turn, seq) {
+          if (!sessionId || !Number.isSafeInteger(turn) || turn < 1) return
+          const key = keyOf(sessionId, turn, seq)
+          if (entries.has(key)) return
+          if (!pending.has(sessionId)) pending.set(sessionId, new Map())
+          const turns = pending.get(sessionId)
+          // An older sequence of the same turn still waiting is replaced: only the newest is asked.
+          const older = turns.get(turn)
+          if (older && older !== key) entries.delete(older)
+          turns.set(turn, key)
+          put(key, { status: 'loading' })
+          timer ??= schedule(flush, MEDIA_BATCH_MS)
+          emit()
+        },
+        /** Asks a turn again (a file changed or vanished after the list). */
+        refresh(sessionId, turn, seq) {
+          entries.delete(keyOf(sessionId, turn, seq))
+          this.request(sessionId, turn, seq)
+        },
+      }
+    }
+
+    /** Puts an image on the clipboard as PNG, the one image type every browser clipboard accepts. */
+    async function copyImageFrom(url) {
+      const response = await fetch(url)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      let blob = await response.blob()
+      if (blob.type !== 'image/png') {
+        const bitmap = await createImageBitmap(blob)
+        const canvas = document.createElement('canvas')
+        canvas.width = bitmap.width
+        canvas.height = bitmap.height
+        canvas.getContext('2d').drawImage(bitmap, 0, 0)
+        blob = await new Promise((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error('png'))), 'image/png'))
+      }
+      await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })])
+    }
+
+    /**
+     * Right click and long press open the official file menu for the file. Returns the handlers to
+     * spread on a trigger; without the menu service (older Harness), the browser keeps its own.
+     */
+    function useFileMenu(menus, sessionId, path) {
+      const press = React.useRef({ timer: undefined, start: undefined, opened: false })
+      const open = (x, y) => {
+        const service = menus.current
+        if (!service?.open || !sessionId || !path) return false
+        service.open({ kind: 'file', value: { sessionId, path } }, { x, y })
+        return true
+      }
+      const cancel = () => {
+        clearTimeout(press.current.timer)
+        press.current.timer = undefined
+      }
+      return {
+        onContextMenu: (event) => {
+          // A long press already opened it (Android fires both): only keep the browser's menu away.
+          if (press.current.opened) return event.preventDefault()
+          cancel()
+          if (open(event.clientX, event.clientY)) event.preventDefault()
+        },
+        onPointerDown: (event) => {
+          if (event.pointerType !== 'touch') return
+          press.current.opened = false
+          press.current.start = { x: event.clientX, y: event.clientY }
+          cancel()
+          press.current.timer = setTimeout(() => {
+            press.current.timer = undefined
+            press.current.opened = open(press.current.start.x, press.current.start.y)
+          }, LONG_PRESS_MS)
+        },
+        onPointerMove: (event) => {
+          const start = press.current.start
+          if (press.current.timer && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancel()
+        },
+        onPointerUp: cancel,
+        onPointerCancel: cancel,
+        onClickCapture: (event) => {
+          // The click that ends a long press does not also open the image or play the video.
+          if (!press.current.opened) return
+          press.current.opened = false
+          event.preventDefault()
+          event.stopPropagation()
+        },
+      }
+    }
+
+    /** Asks the route whether a file that failed to show is gone (404): then the list is asked again. */
+    async function checkGone(url, onGone) {
+      try {
+        const response = await fetch(url, { method: 'HEAD', cache: 'no-store' })
+        if (response.status === 404) onGone()
+      } catch {
+        // Offline: the error state stays and says so.
+      }
+    }
+
+    const PlayIcon = () => h('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': true }, h('path', { d: 'M8 5.5v13a1 1 0 0 0 1.5.86l10.6-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z' }))
+    const CloseIcon = () => Icon({ size: 16, path: h('path', { d: 'M4 4l8 8M12 4l-8 8' }) })
+    const ChevronIcon = ({ left }) => Icon({ size: 18, path: h('path', { d: left ? 'M10 3.5L5.5 8l4.5 4.5' : 'M6 3.5L10.5 8 6 12.5' }) })
+    const CopyIcon = () => Icon({ size: 16, path: [h('rect', { key: 'a', x: 5.5, y: 5.5, width: 8, height: 8, rx: 1.5 }), h('path', { key: 'b', d: 'M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2' })] })
+    const PathIcon = () => Icon({ size: 16, path: [h('path', { key: 'a', d: 'M6.5 9.5l3-3' }), h('path', { key: 'b', d: 'M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1a2.5 2.5 0 0 1-3.5-3.5l1-1' })] })
+    const PreviewIcon = () => Icon({ size: 16, path: [h('rect', { key: 'a', x: 2.5, y: 3, width: 11, height: 10, rx: 2 }), h('path', { key: 'b', d: 'M9.5 3v10' })] })
+    const ZoomIcon = ({ out }) => Icon({ size: 16, path: [h('circle', { key: 'a', cx: 7, cy: 7, r: 4.5 }), h('path', { key: 'b', d: out ? 'M5 7h4M10.5 10.5l3 3' : 'M5 7h4M7 5v4M10.5 10.5l3 3' })] })
+    const BrokenIcon = () => Icon({ size: 18, path: [h('rect', { key: 'a', x: 2.5, y: 2.5, width: 11, height: 11, rx: 2 }), h('path', { key: 'b', d: 'M2.5 10.5l3-3 2.5 2.5M9.5 9l1.5-1.5 2.5 2.5M5 5h.01' })] })
+
+    /** One gallery tile: the image (cut to the tile, whole in the large view), or what went wrong. */
+    function ImageTile({ item, single, more, onOpen, menus, sessionId, onGone }) {
+      const [state, setState] = React.useState('loading')
+      const menu = useFileMenu(menus, sessionId, item.path)
+      const src = apiUrl(item.url)
+      const label = more ? `Ver todas as imagens (mais ${more})` : `Abrir imagem ${item.name}`
+      return h(
+        'button',
+        { type: 'button', className: `dob-tile${single ? ' dob-tile-single' : ''}`, 'data-state': state, 'aria-label': label, title: item.path, onClick: onOpen, ...menu },
+        state === 'error'
+          ? h('span', { className: 'dob-tile-error' }, h(BrokenIcon), h('span', null, 'Não deu para mostrar'), h('span', { className: 'dob-media-name' }, item.name))
+          : h('img', {
+              src,
+              alt: '',
+              loading: 'lazy',
+              decoding: 'async',
+              draggable: false,
+              onLoad: () => setState('ready'),
+              onError: () => {
+                setState('error')
+                checkGone(src, onGone)
+              },
+            }),
+        more ? h('span', { className: 'dob-tile-more', 'aria-hidden': true }, `+${more}`) : null,
+      )
+    }
+
+    /**
+     * A video card: the first frame as cover and a large play button; one click plays it in place with
+     * the native controls (full screen included). It pauses when it leaves the screen.
+     */
+    function VideoCard({ item, menus, sessionId, onGone }) {
+      const ref = React.useRef(null)
+      const [state, setState] = React.useState('idle')
+      const [duration, setDuration] = React.useState(NaN)
+      const menu = useFileMenu(menus, sessionId, item.path)
+      const src = apiUrl(item.url)
+      React.useEffect(() => {
+        const video = ref.current
+        if (state !== 'playing' || !video || typeof IntersectionObserver !== 'function') return undefined
+        const observer = new IntersectionObserver(([entry]) => {
+          if (!entry.isIntersecting && !video.paused) video.pause()
+        })
+        observer.observe(video)
+        return () => observer.disconnect()
+      }, [state])
+      const play = () => {
+        const video = ref.current
+        if (!video) return
+        setState('playing')
+        video.controls = true
+        const started = video.play()
+        started?.catch?.((error) => {
+          if (error?.name !== 'AbortError') setState('unplayable')
+        })
+        video.focus?.()
+      }
+      const failed = state === 'unplayable' || state === 'gone'
+      return h(
+        'figure',
+        { className: 'dob-video', ...menu },
+        h(
+          'div',
+          { className: 'dob-video-frame', 'data-state': state },
+          h('video', {
+            ref,
+            // The media fragment makes the browser draw the first frame as the cover, with byte ranges.
+            src: `${src}#t=0.1`,
+            preload: 'metadata',
+            playsInline: true,
+            controls: state === 'playing',
+            'aria-label': `Vídeo ${item.name}`,
+            onLoadedMetadata: (event) => setDuration(event.currentTarget.duration),
+            onError: () => {
+              setState('unplayable')
+              checkGone(src, () => {
+                setState('gone')
+                onGone()
+              })
+            },
+          }),
+          state === 'idle' ? h('button', { type: 'button', className: 'dob-play', 'aria-label': `Reproduzir vídeo ${item.name}`, onClick: play }, h(PlayIcon)) : null,
+          failed
+            ? h(
+                'div',
+                { className: 'dob-video-fail', role: 'status' },
+                h('span', null, state === 'gone' ? 'O arquivo não está mais lá.' : 'Este formato não toca aqui.'),
+                h('span', { className: 'dob-video-hint' }, 'Clique com o botão direito para abrir no app ou copiar o caminho.'),
+              )
+            : null,
+        ),
+        h('figcaption', { className: 'dob-media-caption' }, h('span', { className: 'dob-media-name', title: item.path }, item.name), Number.isFinite(duration) ? h('span', null, formatDuration(duration)) : null),
+      )
+    }
+
+    /**
+     * The large view of the turn's images: zoom with a click (and drag to move), arrows and swipe to
+     * change, Esc or a swipe down to close. It takes the focus while open and gives it back.
+     */
+    function MediaViewer({ items, index, onIndex, onClose, menus, sessionId, openFile }) {
+      const item = items[index]
+      const dialog = React.useRef(null)
+      const back = React.useRef(typeof document !== 'undefined' ? document.activeElement : null)
+      const gesture = React.useRef(null)
+      const [zoom, setZoom] = React.useState(false)
+      const [offset, setOffset] = React.useState({ x: 0, y: 0 })
+      const [note, setNote] = React.useState('')
+      const menu = useFileMenu(menus, sessionId, item?.path)
+      const close = React.useRef(onClose)
+      close.current = onClose
+      React.useEffect(() => {
+        dialog.current?.focus()
+        const before = document.body.style.overflow
+        document.body.style.overflow = 'hidden'
+        // The window's title strip stays outside the view; a click there takes the focus away, and Esc
+        // still closes it.
+        const onEscape = (event) => {
+          if (event.key === 'Escape' && !dialog.current?.contains(event.target)) close.current()
+        }
+        document.addEventListener('keydown', onEscape)
+        return () => {
+          document.removeEventListener('keydown', onEscape)
+          document.body.style.overflow = before
+          back.current?.focus?.()
+        }
+      }, [])
+      React.useEffect(() => {
+        setZoom(false)
+        setOffset({ x: 0, y: 0 })
+      }, [index])
+      React.useEffect(() => {
+        if (!note) return undefined
+        const timer = setTimeout(() => setNote(''), 2400)
+        return () => clearTimeout(timer)
+      }, [note])
+      if (!item) return null
+      const many = items.length > 1
+      const go = (step) => many && onIndex((index + step + items.length) % items.length)
+      const run = async (job, done) => {
+        try {
+          await job()
+          setNote(done)
+        } catch {
+          setNote('Não deu para copiar.')
+        }
+      }
+      const onKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          return onClose()
+        }
+        if (event.key === 'z' || event.key === 'Z' || event.key === '+' || event.key === '-') {
+          setZoom((value) => (event.key === '+' ? true : event.key === '-' ? false : !value))
+          setOffset({ x: 0, y: 0 })
+          return
+        }
+        const pan = { ArrowLeft: [PAN_STEP_PX, 0], ArrowRight: [-PAN_STEP_PX, 0], ArrowUp: [0, PAN_STEP_PX], ArrowDown: [0, -PAN_STEP_PX] }[event.key]
+        if (zoom && pan) {
+          event.preventDefault()
+          return setOffset((value) => ({ x: value.x + pan[0], y: value.y + pan[1] }))
+        }
+        if (event.key === 'ArrowLeft') return go(-1)
+        if (event.key === 'ArrowRight') return go(1)
+        if (event.key !== 'Tab') return
+        // The focus stays inside the view while it is open.
+        const focusable = [...dialog.current.querySelectorAll('button:not([disabled])')]
+        if (!focusable.length) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+      const onPointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        // A press on the dark backdrop, not on the image, closes the view if it does not move.
+        gesture.current = { x: event.clientX, y: event.clientY, ox: offset.x, oy: offset.y, moved: false, backdrop: event.target === event.currentTarget }
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+      }
+      const onPointerMove = (event) => {
+        const start = gesture.current
+        if (!start) return
+        const dx = event.clientX - start.x
+        const dy = event.clientY - start.y
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) start.moved = true
+        if (zoom) setOffset({ x: start.ox + dx, y: start.oy + dy })
+      }
+      const onPointerUp = (event) => {
+        const start = gesture.current
+        gesture.current = null
+        if (!start) return
+        const dx = event.clientX - start.x
+        const dy = event.clientY - start.y
+        // The distance at the end counts too: a quick swipe may come without the moves in between.
+        if (!start.moved && Math.abs(dx) <= 4 && Math.abs(dy) <= 4) {
+          if (start.backdrop && !zoom) return onClose()
+          setZoom((value) => !value)
+          setOffset({ x: 0, y: 0 })
+          return
+        }
+        if (zoom) return
+        if (Math.abs(dx) > SWIPE_PX && Math.abs(dx) > Math.abs(dy)) go(dx < 0 ? 1 : -1)
+        else if (dy > CLOSE_SWIPE_PX && Math.abs(dy) > Math.abs(dx)) onClose()
+      }
+      const src = apiUrl(item.url)
+      const view = h(
+        'div',
+        {
+          ref: dialog,
+          className: 'dob-viewer',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': `Imagem ${index + 1} de ${items.length}: ${item.name}`,
+          tabIndex: -1,
+          onKeyDown,
+        },
+        h(
+          'div',
+          { className: 'dob-viewer-bar' },
+          h('div', { className: 'dob-viewer-title' }, many ? h('span', { className: 'dob-viewer-count' }, `${index + 1} de ${items.length}`) : null, h('span', { className: 'dob-media-name', title: item.path }, item.name)),
+          h('span', { className: 'dob-viewer-note', role: 'status', 'aria-live': 'polite' }, note),
+          h('button', { type: 'button', 'aria-pressed': zoom, 'aria-label': zoom ? 'Ajustar à tela (Z)' : 'Ampliar (Z)', title: zoom ? 'Ajustar à tela (Z); setas movem a imagem' : 'Ampliar (Z)', onClick: () => { setZoom((value) => !value); setOffset({ x: 0, y: 0 }) } }, h(ZoomIcon, { out: zoom }), h('span', { className: 'dob-viewer-label' }, zoom ? 'Ajustar' : 'Ampliar')),
+          h('button', { type: 'button', 'aria-label': 'Copiar imagem', title: 'Copiar imagem', onClick: () => run(() => copyImageFrom(src), 'Imagem copiada.') }, h(CopyIcon), h('span', { className: 'dob-viewer-label' }, 'Copiar imagem')),
+          h('button', { type: 'button', 'aria-label': 'Copiar caminho', title: item.path, onClick: () => run(() => navigator.clipboard.writeText(item.path), 'Caminho copiado.') }, h(PathIcon), h('span', { className: 'dob-viewer-label' }, 'Copiar caminho')),
+          openFile
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  'aria-label': 'Abrir na prévia',
+                  title: 'Abrir na prévia',
+                  onClick: () => {
+                    onClose()
+                    Promise.resolve(openFile(item.path)).catch(() => {})
+                  },
+                },
+                h(PreviewIcon),
+                h('span', { className: 'dob-viewer-label' }, 'Abrir na prévia'),
+              )
+            : null,
+          // Named, apart from the actions, so it is not mistaken for the window's own close button.
+          h('button', { type: 'button', className: 'dob-viewer-close', 'aria-label': 'Fechar (Esc)', title: 'Fechar (Esc)', onClick: onClose }, h(CloseIcon), h('span', { className: 'dob-viewer-label' }, 'Fechar')),
+        ),
+        h(
+          'div',
+          // Here a press moves and zooms the image, so only the right click opens the file menu.
+          { className: 'dob-viewer-stage', 'data-zoom': zoom || undefined, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: () => (gesture.current = null), onContextMenu: menu.onContextMenu },
+          h('img', {
+            key: item.id,
+            src,
+            alt: item.name,
+            draggable: false,
+            style: zoom ? { transform: `translate(${offset.x}px, ${offset.y}px)` } : undefined,
+            title: zoom ? 'Clique para ajustar à tela; arraste para mover' : 'Clique para ampliar',
+          }),
+          many ? h('button', { type: 'button', className: 'dob-viewer-nav dob-viewer-prev', 'aria-label': 'Anterior (←)', onClick: () => go(-1), onPointerDown: (event) => event.stopPropagation() }, h(ChevronIcon, { left: true })) : null,
+          many ? h('button', { type: 'button', className: 'dob-viewer-nav dob-viewer-next', 'aria-label': 'Próxima (→)', onClick: () => go(1), onPointerDown: (event) => event.stopPropagation() }, h(ChevronIcon)) : null,
+        ),
+      )
+      // Over everything, outside the chat's scroll and stacking context, when the screen gives react-dom.
+      return ReactDOM?.createPortal && typeof document !== 'undefined' ? ReactDOM.createPortal(view, document.body) : view
+    }
+
+    /**
+     * The media strip at the end of one turn (official slot conversation.chat.turnTail, one per turn).
+     * It asks for the turn's list only when the turn is near the screen, and shows nothing when the turn
+     * has no media to add (an image the model already embedded is not repeated).
+     */
+    function MediaStrip({ sessionId, turn, seq, openFile, media, menus }) {
+      // The slot hands the whole turn (number, start, end, steps, status); a bare number is accepted too.
+      const { number, closed, version } = turnOf(turn, seq)
+      const probe = React.useRef(null)
+      const [near, setNear] = React.useState(false)
+      const [settled, setSettled] = React.useState(version)
+      const [viewer, setViewer] = React.useState(null)
+      React.useEffect(() => {
+        const node = probe.current
+        if (near || !node) return undefined
+        if (typeof IntersectionObserver !== 'function') {
+          setNear(true)
+          return undefined
+        }
+        const observer = new IntersectionObserver(([entry]) => entry.isIntersecting && setNear(true), { rootMargin: '600px 0px' })
+        observer.observe(node)
+        // Reserve: a container that clips the probe can keep the observer silent; the position decides.
+        const frame = requestAnimationFrame(() => {
+          const box = node.getBoundingClientRect()
+          if (box.top < window.innerHeight + 600 && box.bottom > -600) setNear(true)
+        })
+        return () => {
+          observer.disconnect()
+          cancelAnimationFrame(frame)
+        }
+      }, [near])
+      // A finished turn is asked at once; without a status, the strip waits for the sequence to settle.
+      React.useEffect(() => {
+        if (version === settled) return undefined
+        if (closed) {
+          setSettled(version)
+          return undefined
+        }
+        const timer = setTimeout(() => setSettled(version), MEDIA_SETTLE_MS)
+        return () => clearTimeout(timer)
+      }, [version, settled, closed])
+      const entry = React.useSyncExternalStore(media.subscribe, () => media.get(sessionId, number, settled))
+      const missing = entry === undefined
+      React.useEffect(() => {
+        // A turn still running is asked when it ends: its files may not exist yet. An entry the store
+        // dropped (it keeps the most recent ones) is asked again.
+        if (near && closed !== false && missing) media.request(sessionId, number, settled)
+      }, [near, media, sessionId, number, settled, closed, missing])
+      const items = entry?.status === 'ready' ? entry.value.items.filter((item) => !item.rendersInline) : []
+      const imageCount = items.filter((item) => item.kind === 'image').length
+      React.useEffect(() => {
+        if (viewer !== null && viewer >= imageCount) setViewer(null)
+      }, [viewer, imageCount])
+      if (!items.length) return h('span', { ref: probe, className: 'dob-media-probe', 'aria-hidden': true })
+      const images = items.filter((item) => item.kind === 'image')
+      const videos = items.filter((item) => item.kind === 'video')
+      const layout = galleryLayout(images.length)
+      const gone = () => media.refresh(sessionId, number, settled)
+      // A refresh can leave the open view on an image that no longer exists: it closes.
+      const shown = viewer !== null && viewer < images.length ? viewer : null
+      return h(
+        'div',
+        { ref: probe, className: 'dob-media', role: 'group', 'aria-label': 'Mídia desta resposta' },
+        images.length
+          ? h(
+              'div',
+              { className: 'dob-gallery', 'data-count': layout.tiles, 'data-single': layout.single || undefined },
+              images.slice(0, layout.tiles).map((item, i) =>
+                h(ImageTile, { key: item.url, item, single: layout.single, more: i === layout.tiles - 1 ? layout.more : 0, onOpen: () => setViewer(i), menus, sessionId, onGone: gone }),
+              ),
+            )
+          : null,
+        videos.length ? h('div', { className: 'dob-videos', 'data-count': Math.min(videos.length, 2) }, videos.map((item) => h(VideoCard, { key: item.url, item, menus, sessionId, onGone: gone }))) : null,
+        entry.value.more || entry.value.truncated ? h('p', { className: 'dob-media-note' }, 'Esta resposta cita mais arquivos do que cabem aqui.') : null,
+        shown !== null ? h(MediaViewer, { items: images, index: shown, onIndex: setViewer, onClose: () => setViewer(null), menus, sessionId, openFile }) : null,
+      )
+    }
+
+    /** The strip's style: only the theme's tokens, except over media (dark scrim, white controls). */
+    const MEDIA_CSS = `
+.dob-media-probe{display:block;height:1px;pointer-events:none}
+.dob-media{container-type:inline-size;display:flex;flex-direction:column;gap:8px;max-width:680px;margin:12px 0 4px}
+.dob-gallery{display:grid;gap:6px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.dob-gallery[data-single]{display:block}
+@container (min-width:520px){.dob-gallery[data-count="3"]{grid-template-columns:repeat(3,minmax(0,1fr))}.dob-gallery[data-count="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.dob-tile{position:relative;display:block;box-sizing:border-box;width:100%;aspect-ratio:1/1;padding:0;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;overflow:hidden;background:var(--dsw-alias-bg-skeleton);color:inherit;font:inherit;cursor:zoom-in;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.dob-tile img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .2s ease}
+.dob-tile:hover img{transform:scale(1.02)}
+.dob-tile[data-state="ready"]{background:transparent}
+.dob-tile-single{display:inline-block;width:auto;max-width:100%;min-width:160px;min-height:120px;aspect-ratio:auto;vertical-align:top}
+.dob-tile-single[data-state="ready"]{min-width:0;min-height:0}
+.dob-tile-single img{width:auto;height:auto;max-width:100%;max-height:min(420px,60vh);object-fit:contain}
+.dob-tile-single:hover img{transform:none}
+.dob-tile-more{position:absolute;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.55);color:#fff;font-size:20px;font-weight:600;letter-spacing:.01em}
+.dob-tile-error{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:100%;padding:8px;box-sizing:border-box;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);text-align:center}
+.dob-tile[data-state="error"]{cursor:default;background:var(--dsw-alias-interactive-bg-hover)}
+.dob-videos{display:grid;gap:10px}
+@container (min-width:640px){.dob-videos[data-count="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.dob-video{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0;-webkit-touch-callout:none}
+.dob-video-frame{position:relative;aspect-ratio:16/9;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;overflow:hidden;background:#000}
+.dob-video-frame video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
+.dob-play{position:absolute;inset:0;margin:auto;display:grid;place-items:center;width:56px;height:56px;border:0;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;cursor:pointer;transition:background .15s ease,transform .15s ease}
+.dob-play:hover{background:rgba(0,0,0,.72);transform:scale(1.04)}
+.dob-video-fail{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:12px;background:rgba(0,0,0,.72);color:#fff;font-size:13px;line-height:18px;text-align:center}
+.dob-video-hint{font-size:12px;color:rgba(255,255,255,.75)}
+.dob-media-caption{display:flex;gap:8px;min-width:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dob-media-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-media-note{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dob-tile:focus-visible,.dob-play:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:2px}
+.dob-viewer{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;box-sizing:border-box;padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0);background:rgba(12,12,12,.94);color:#fff;outline:none}
+.dob-viewer-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding:6px 8px 6px 16px;box-sizing:border-box}
+html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
+.dob-viewer .dob-viewer-close{position:relative;margin-left:9px}
+.dob-viewer .dob-viewer-close::before{content:"";position:absolute;left:-7px;top:10px;bottom:10px;width:1px;background:rgba(255,255,255,.24)}
+.dob-viewer-title{flex:1;display:flex;align-items:baseline;gap:10px;min-width:0;font-size:13px;line-height:20px}
+.dob-viewer-count{flex:none;color:rgba(255,255,255,.7)}
+.dob-viewer-note{flex:none;font-size:12px;color:rgba(255,255,255,.8)}
+.dob-viewer button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:40px;height:40px;padding:0 10px;border:0;border-radius:10px;background:transparent;color:#fff;font:inherit;font-size:13px;cursor:pointer}
+.dob-viewer button:hover{background:rgba(255,255,255,.12)}
+.dob-viewer button:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.dob-viewer-stage{position:relative;flex:1;min-height:0;display:grid;place-items:center;overflow:hidden;touch-action:none;-webkit-touch-callout:none}
+.dob-viewer-stage img{max-width:calc(100% - 32px);max-height:calc(100% - 24px);object-fit:contain;-webkit-user-select:none;user-select:none;cursor:zoom-in}
+.dob-viewer-stage[data-zoom] img{max-width:none;max-height:none;cursor:grab}
+.dob-viewer .dob-viewer-nav{position:absolute;top:50%;width:48px;height:48px;padding:0;border-radius:50%;background:rgba(0,0,0,.45);transform:translateY(-50%)}
+.dob-viewer .dob-viewer-nav:hover{background:rgba(0,0,0,.65)}
+.dob-viewer-prev{left:12px}
+.dob-viewer-next{right:12px}
+@media (max-width:560px){.dob-viewer-label{display:none}.dob-viewer-bar{padding-left:12px}}
+@media (hover:none){.dob-tile:hover img,.dob-play:hover{transform:none}}
+@media (prefers-reduced-motion:reduce){.dob-tile img,.dob-play{transition:none}}
+`
+
     function apply(ctx) {
       React = require('react')
       h = React.createElement
+      try {
+        ReactDOM = require('react-dom')
+      } catch {
+        ReactDOM = undefined
+      }
       const store = createStore()
       const speaker = createSpeaker()
       store.speaker = speaker
@@ -3030,7 +4095,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         if (typeof document.createElement !== 'function') return () => speaker.stop()
         const style = document.createElement('style')
         style.dataset.plugin = PANEL_ID
-        style.textContent = LISTEN_CSS + LIVE_CSS + HEAD_CSS
+        style.textContent = LISTEN_CSS + LIVE_CSS + HEAD_CSS + MEDIA_CSS
         document.head.appendChild(style)
         return () => {
           speaker.stop()
@@ -3045,8 +4110,15 @@ registerProcessor('open-bots-mic', OpenBotsMic)
           BotsPage,
         ),
       )
-      ctx.slots.inject('sidebar.session.row.leading', () =>
-        ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'dsh-open-bots-avatar', inject: () => ({ store }) }, RowAvatar),
+      // Bots only: the bots column in the seat of the Harness's conversation list. A single slot shows
+      // its lowest priority; the Harness's list sits at 0, and an installed plugin registers at the
+      // priority it passes (without one it collides at 0 and is refused: "already has a registration at
+      // priority 0", seen on dsh web 0.2.2-rc.1, 2026-11-11).
+      ctx.slots.inject('sidebar.workspaces', () =>
+        ctx.slots.register(
+          { name: 'sidebar.workspaces', priority: COLUMN_PRIORITY, inject: () => ({ store, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
+          BotsColumn,
+        ),
       )
       ctx.slots.inject('conversation.session.header.actions', () =>
         ctx.slots.register({ name: 'conversation.session.header.actions', id: 'dsh-open-bots-bot', order: -30, inject: () => ({ store }) }, HeaderBadge),
@@ -3060,6 +4132,23 @@ registerProcessor('open-bots-mic', OpenBotsMic)
       // "Ouvir" on each reply of bot conversations; the slot hands the conversation to inject.
       ctx.slots.inject('conversation.chat.assistant-actions', () =>
         ctx.slots.register({ name: 'conversation.chat.assistant-actions', id: 'dsh-open-bots-ouvir', order: 20, inject: (sessionId) => ({ store, speaker, sessionId }) }, ListenAction),
+      )
+      // Media in the conversation (docs/media.md): the strip at the end of each turn, in every
+      // conversation. The official file menu (copy the path or the image, show in folder, open) comes
+      // from the contextMenus service when the screen has it (since 0.2.2); without it, nothing breaks.
+      const media = createMediaStore()
+      const menus = { current: undefined }
+      ctx.inject?.(['contextMenus'], (scoped) => {
+        menus.current = scoped.contextMenus
+        scoped.effect(
+          () => () => {
+            if (menus.current === scoped.contextMenus) menus.current = undefined
+          },
+          'dsh-open-bots: menu de arquivo na mídia',
+        )
+      })
+      ctx.slots.inject('conversation.chat.turnTail', () =>
+        ctx.slots.register({ name: 'conversation.chat.turnTail', id: 'dsh-open-bots-midia', order: 50, inject: (sessionId) => ({ media, menus, sessionId }) }, MediaStrip),
       )
       // Voice mode: the "Voz" tab next to Chat and, while it is open, the text box disappears through the
       // conversation.composer chain (priority 5: Harness approvals and questions, with priority 1, keep
@@ -3096,24 +4185,13 @@ registerProcessor('open-bots-mic', OpenBotsMic)
       // Voice: section on the "Voice input" page and on the plugin's own page (Plugins panel).
       ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({ name: 'plugins.detail.section', id: 'dsh-open-bots-voz', order: 10, inject: () => ({ store }) }, VoiceDetailSection))
       ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: PANEL_ID, inject: () => ({ store }) }, VoiceConfigPage))
-
-      const list = ctx.sessions.list
-      const check = createRenameSync(store, () => list.getSnapshot())
-      ctx.effect(() => {
-        const offList = list.subscribe(check)
-        const offStore = store.subscribe(check)
-        return () => {
-          offList()
-          offStore()
-        }
-      }, 'dsh-open-bots: nome pela lista de conversas')
     }
 
     exports.name = 'dsh-open-bots-client'
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, createRenameSync, NewChatButton, HeaderNewChat, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

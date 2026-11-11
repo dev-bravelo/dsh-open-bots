@@ -1,38 +1,34 @@
-// The bot's brain (docs/brain.md): the active one follows each exchange and feeds the conversation
-// through a board of notes; the requested task returns a receipt and delivers the result in the
-// current conversation. Both are born through the official path with the reserved id, get their own
-// prompt and tools, use the bot's model or the chosen one, and, if they fail, the conversation goes
-// on alone (decisions 17 to 19). The active one is only born after a session-less triage says there
-// is something to get ahead on (accumulation review).
+// The bot's brain (docs/brain.md): in each pause of a bot conversation, one review call returns what to
+// save, supersede, correct with proof, check with a search or use for the conduct, and the plugin applies it
+// with the tools' checks; the requested task returns a receipt and
+// delivers the result in the conversation that asked. The children are born through the official path with
+// the reserved id, get their own prompt and tools, use the bot's model or the chosen one, and, if they fail,
+// the conversation goes on alone (decisions 17 to 19).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  ACTIVE_TIME_LIMIT,
   BOARD_CONTEXT,
   BRAIN_LIMIT,
-  FETCHES_PER_RUN,
   PAUSE_MS,
-  RESIDENT_IDLE_MS,
-  RESIDENT_MESSAGES,
+  REVIEW_ITEMS,
+  REVIEW_KIND,
+  REVIEW_TOKENS,
   RESULT_SCHEMA,
-  SEARCH_BUDGET,
-  SEARCHES_PER_RUN,
   SOURCE_KIND,
-  TRIAGE_KIND,
-  TRIAGE_TOKENS,
-  WAIT_TOOL,
   apply,
+  applyReview,
   brainCancel,
   brainOptions,
   brainOptionsFor,
   brainTask,
   createBrain,
   identity,
+  parseReview,
   resultMessage,
-  triageAnswer,
-  triageRules,
+  reviewInput,
+  reviewRules,
 } from '../../src/host/brain.js'
-import { scripted } from '../../src/host/board.js'
+import { createBoards, scripted, tookUp } from '../../src/host/board.js'
 import { createScopes } from '../../src/host/scopes.js'
 
 /** A fake activation: the result comes out when the test calls finish(result) or fail(error). */
@@ -46,7 +42,7 @@ function activation(childId) {
   return { childId, result, finish, fail, disposed: 0, async dispose() { this.disposed++ } }
 }
 
-/** Global tools the brain would inherit: the restriction leaves only search and reading. */
+/** Global tools the brain inherits from the conversation. */
 const GLOBALS = ['web_search', 'web_fetch', 'pwsh', 'ask_user_question', 'send_message', 'schedule_create']
 /** From the child's scope: visible in it, outside the global list (the task's structured_output and subagent). */
 const SCOPED = ['structured_output', 'subagent']
@@ -54,13 +50,19 @@ const SCOPED = ['structured_output', 'subagent']
 const preset = []
 /** What each child sees, like `ctx.tools.schemas(agent)`: globals, mode, scope and the ones registered on it. */
 const seen = new Map()
-/** The denials in effect on each child: an undone restriction leaves here. */
+/** The denials in effect on each child, if the plugin ever restricted one (it must not). */
 const denied = new Map()
 
 /** The child the Harness creates inside startActivation; the plugin prepares it at agent/created. */
 function child(id) {
-  const made = { id, sections: [], restrictions: [], guards: [], tools: [] }
+  const made = { id, sections: [], restrictions: [], guards: [], tools: [], listeners: new Map() }
   made.ctx = {
+    // Every listener the plugin puts on the child, such as agent/pre-step, shows up here.
+    on: (name, listener) => {
+      if (!made.listeners.has(name)) made.listeners.set(name, [])
+      made.listeners.get(name).push(listener)
+      return () => made.listeners.get(name).splice(made.listeners.get(name).indexOf(listener), 1)
+    },
     systemPrompt: {
       section: (section) => {
         // As in the Harness: a section without a numeric order is refused (stage B2 finding).
@@ -82,7 +84,9 @@ function child(id) {
       register: (tool) => made.tools.push(tool),
     },
   }
-  seen.set(made, () => [...GLOBALS, ...preset, ...SCOPED, ...made.tools.map((tool) => tool.name)])
+  // As in the Harness (dsh-tools `schemas(scope)`): a restricted global tool is no longer visible;
+  // the scope's own tools stay visible.
+  seen.set(made, () => [...[...GLOBALS, ...preset].filter((name) => !denied.get(made)?.includes(name)), ...SCOPED, ...made.tools.map((tool) => tool.name)])
   return made
 }
 
@@ -100,7 +104,7 @@ function setup({ config = {}, cold = false, brain = null } = {}) {
   const renamed = []
   const warnings = []
   const memoryWrites = []
-  const triage = { answers: [], calls: [] }
+  const review = { answers: [], calls: [] }
   const shared = {
     roster: { get: (id) => (id === bot.id ? bot : undefined), bySession: (id) => (id === bot.sessionId ? bot : undefined) },
     memory: {
@@ -124,14 +128,14 @@ function setup({ config = {}, cold = false, brain = null } = {}) {
         resolved.push(options)
         if (options.provider === 'sem-rota') throw new Error('LLM provider "sem-rota" is not registered')
       },
-      // The triage: each call takes the next answer from the queue (text, promise of text or error); with an empty queue, "sim".
+      // The review: each call takes the next answer from the queue (text, promise of text or error); with an empty queue, nothing to do.
       async prepareCall(config, _signal, configure) {
         const controls = configure ? configure({ ...config }, { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }) : config
-        const next = triage.answers.length ? triage.answers.shift() : 'sim'
+        const next = review.answers.length ? review.answers.shift() : '{}'
         return {
           config: controls,
           async *stream(options) {
-            triage.calls.push({ config: controls, options })
+            review.calls.push({ config: controls, options })
             const answer = await next
             if (answer instanceof Error) {
               yield { type: 'finish', reason: { kind: 'error', failure: { message: answer.message, code: 'X' } } }
@@ -156,7 +160,7 @@ function setup({ config = {}, cold = false, brain = null } = {}) {
   }
   shared.brain = createBrain(ctx, config, shared)
   const exec = { agent: conversation, signal: new AbortController().signal }
-  return { bot, ctx, shared, exec, started, resolved, received, renamed, warnings, memoryWrites, conversation, triage }
+  return { bot, ctx, shared, exec, started, resolved, received, renamed, warnings, memoryWrites, conversation, review }
 }
 
 const settle = async () => {
@@ -176,7 +180,19 @@ function exchange({ shared, bot, conversation }, said, answer) {
 }
 
 /** The resident finished what fit in the exchange and calls aguardar_troca: the promise brings the next exchange. */
-const wait = (kid) => kid.tools.find((tool) => tool.name === WAIT_TOOL).execute({ fala: 1 }, { signal: new AbortController().signal })
+/** A task child, to reach the board and memory tools the check and the task get. */
+async function kidOf(h, tarefa = 'Pesquisar.') {
+  await brainTask(h.shared).execute({ tarefa }, h.exec)
+  const child = h.started.at(-1)
+  // Finished, so no task in progress shows up in the context; its tools still answer.
+  child.run.finish(done())
+  await settle()
+  return child
+}
+/** The text the review received and its system, from the fake call. */
+const reviewed = (call) => ({ system: call.options.system, input: call.options.messages[0].content[0].text })
+/** A review answer, as the model would write it. */
+const answer = (value) => JSON.stringify({ gravar: [], superar: [], corrigir: [], conduzir: [], ...value })
 
 test('the task is born through the official path, with a reserved id, schema, plugin delivery, and the receipt comes out right away', async () => {
   const { exec, shared, started, resolved } = setup()
@@ -199,7 +215,7 @@ test('the task is born through the official path, with a reserved id, schema, pl
   assert.equal(shared.brain.list({ id: 'ana' }).length, 1)
 })
 
-test('when born, the brain gets its whole prompt and only the search, reading, board and memory tools', async () => {
+test('when born, the brain gets its whole prompt, the board and memory tools, and keeps every tool of the conversation', async () => {
   const { exec, shared, started } = setup()
   await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, exec)
   const { kid } = started[0]
@@ -209,26 +225,22 @@ test('when born, the brain gets its whole prompt and only the search, reading, b
   assert.match(prompt, /nunca fala com ela/)
   assert.match(prompt, /chame structured_output uma única vez/)
   assert.match(prompt, /Hoje é /)
-  assert.deepEqual(kid.restrictions, [{ deny: ['ask_user_question', 'pwsh', 'schedule_create', 'send_message'] }], 'no asking the person, sending messages, scheduling or pwsh')
-  assert.deepEqual(kid.tools.map((tool) => tool.name), ['nota_escrever', 'conducao_escrever', 'nota_apagar', 'memoria_gravar'])
-  const [guard] = kid.guards
-  assert.match(guard({ name: 'ask_user_question', arguments: {} }), /não faz parte do trabalho do cérebro/, 'the second net, at execution')
-  assert.match(guard({ name: 'subagent', arguments: {} }), /não faz parte/, 'the lock blocks the scope tool, which the restriction does not hide')
-  assert.equal(guard({ name: 'structured_output', arguments: {} }), undefined)
-  assert.equal(guard({ name: 'nota_escrever', arguments: {} }), undefined)
-  assert.equal(guard({ name: 'glob', arguments: {} }), undefined, 'the requested task reads files')
+  // No tool is hidden (user, 2026-11-11): its prompt says what is its work, and a hidden list that
+  // changed from step to step cost the whole provider cache.
+  assert.deepEqual(kid.restrictions, [], 'no restriction')
+  assert.deepEqual(kid.tools.map((tool) => tool.name), ['nota_escrever', 'conducao_escrever', 'nota_apagar', 'memoria_gravar', 'correcao_escrever', 'memoria_esquecer'])
+  assert.deepEqual(kid.guards, [], 'nothing checked or refused at execution')
+  assert.match(identity('tarefa'), /Sem pedido, nada que mexa fora do bot/, 'the prompt says what is its work')
+})
 
-  // Tools the agent mode assembles after it is born also drop out (tools/change).
-  preset.push('workflow', 'schedule_list')
-  shared.brain.recontain()
-  assert.deepEqual(kid.restrictions.at(-1), { deny: ['ask_user_question', 'pwsh', 'schedule_create', 'schedule_list', 'send_message', 'workflow'] })
-  assert.equal(denied.get(kid), kid.restrictions.at(-1).deny, 'the old restriction was undone')
-  shared.brain.recontain()
-  assert.equal(kid.restrictions.length, 2, 'with no change, it does not restrict again')
+test('the brain sees the same tools as the conversation on every step, also when the mode adds tools later', async () => {
+  const { exec, shared, started } = setup()
+  await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, exec)
+  const { kid } = started[0]
+  preset.push('workflow')
+  assert.deepEqual(kid.restrictions, [], 'nothing is hidden, so the tool list does not flip and the provider cache holds')
+  assert.ok(seen.get(kid)().includes('workflow'))
   preset.length = 0
-  assert.match(identity('ativo'), /"comprei um tênis novo hoje" não pede nada/)
-  assert.match(identity('ativo'), /"quer jantar num lugar bom lá" é detalhe do mesmo plano/)
-  assert.doesNotMatch(identity('ativo'), /structured_output/)
 })
 
 test('brain model: the roster one, the setting one or the bot one; one that does not answer falls back to the bot one with a notice', async () => {
@@ -249,6 +261,105 @@ test('brain model: the roster one, the setting one or the bot one; one that does
   assert.equal(broken.started[0].spec.request.agentOptions, undefined, 'on the bot model')
   assert.match(broken.shared.brain.contextFor(broken.bot), /O modelo escolhido para o seu cérebro \(sem-rota\/x\) não respondeu agora .*usa o seu modelo/)
   assert.match(broken.warnings.at(-1), /usa o modelo do bot: sem-rota\/x não respondeu/)
+})
+
+test('brain model with a reasoning level the model does not offer: the brain keeps the model, without the level, and is not refused', async () => {
+  const h = setup({ brain: { provider: 'nvidia', model: 'nemotron', reasoningEffort: 'max' } })
+  h.shared.model = { withSupportedEffort: async ({ reasoningEffort: _dropped, ...rest }) => rest }
+  await brainTask(h.shared).execute({ tarefa: 'Pesquisar.' }, h.exec)
+  assert.deepEqual(h.resolved, [{ provider: 'nvidia', model: 'nemotron' }], 'checked without the level')
+  assert.deepEqual(h.started[0].spec.request.agentOptions, { provider: 'nvidia', model: 'nemotron' }, 'on the chosen model, not the bot one')
+  assert.doesNotMatch(h.shared.brain.contextFor(h.bot), /não respondeu/, 'no false notice that the model failed')
+})
+
+test('working: the brain icon shows only while the brain does something, and the interface pulse is bumped when it flips', async () => {
+  const h = setup()
+  let bumps = 0
+  h.shared.pulse = { bump: () => bumps++ }
+  h.shared.brain.heard(h.bot, header('deepseek', 'deepseek-v4-flash'))
+  assert.equal(h.shared.brain.working('ana'), false)
+  // A review in progress works; once answered, it does not.
+  let release
+  h.review.answers.push(new Promise((resolve) => (release = resolve)))
+  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
+  await settle()
+  assert.equal(h.shared.brain.working('ana'), true, 'the review is looking at the exchange')
+  release(answer({}))
+  await settle()
+  assert.equal(h.shared.brain.working('ana'), false)
+  // A requested task works until it finishes; work that lasts is seen by the once-a-second check.
+  await brainTask(h.shared).execute({ tarefa: 'Ver a previsão.' }, h.exec)
+  assert.equal(h.shared.brain.working('ana'), true)
+  await new Promise((resolve) => setTimeout(resolve, 1100))
+  assert.ok(bumps >= 1, 'the pulse is bumped when it flips')
+  h.started.at(-1).run.finish(done({ resumo: 'Sol.', fatos: '', estado: 'pronto' }))
+  await settle()
+  assert.equal(h.shared.brain.working('ana'), false)
+  h.shared.brain.disposeAll()
+})
+
+test('each conversation of the bot has its own review and board: a new one does not stop an earlier one that is still the bot\'s, and a task result goes back to the conversation that asked', async () => {
+  const h = setup()
+  const { bot, shared, received, review } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  // Bots only (maintainer, 2026-11-11): the bot opens a new conversation, and the earlier one is still its.
+  const fresh = { id: 's-novo', followup: () => {} }
+  const getAgent = h.ctx.agents.get
+  h.ctx.agents.get = (id) => (id === 's-novo' ? fresh : getAgent(id))
+  shared.roster.bySession = (id) => (id === 's-ana' || id === 's-novo' ? bot : undefined)
+  bot.sessionId = 's-novo'
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'), 's-novo')
+  shared.brain.heard(bot, person('Me ajuda com um bolo?'), 's-novo')
+  shared.brain.heard(bot, reply('Claro, de quê?'), 's-novo')
+  shared.brain.idle(bot, fresh)
+  await settle()
+  // The earlier conversation goes on, with its own review.
+  review.answers.push(answer({ corrigir: [{ assunto: 'voo', errado: 'disse 22h', certo: 'o voo é às 10h', prova: 'o que a pessoa disse' }] }))
+  shared.brain.heard(bot, person('Meu voo é às 10h.'), 's-ana')
+  shared.brain.heard(bot, reply('Anotado: voo às 22h.'), 's-ana')
+  shared.brain.idle(bot, h.conversation)
+  await settle()
+  assert.equal(review.calls.length, 2)
+  assert.match(reviewed(review.calls[0]).input, /Troca nova \(fala 1\):\nPessoa: Me ajuda com um bolo\?/)
+  assert.match(reviewed(review.calls[1]).input, /Troca nova \(fala 1\):\nPessoa: Meu voo é às 10h\./, 'each conversation counts its own lines')
+  assert.match(shared.brain.contextFor(bot, 's-ana'), /Para corrigir[^\n]*\n- voo\./)
+  assert.doesNotMatch(shared.brain.contextFor(bot, 's-novo'), /voo/, 'each board belongs to its conversation')
+  // A task asked in the earlier conversation comes back to it.
+  await brainTask(shared).execute({ tarefa: 'Previsão em Salvador.' }, h.exec)
+  h.started.at(-1).run.finish(done({ resumo: 'Sol.', fatos: '', estado: 'pronto' }))
+  await settle()
+  assert.equal(received.length, 1)
+  assert.doesNotMatch(received[0].content[0].text, /conversa anterior/, 'it is the same conversation, not an earlier one')
+  // When the roster no longer gives the bot the earlier conversation, its exchanges are not reviewed.
+  shared.roster.bySession = (id) => (id === 's-novo' ? bot : undefined)
+  await new Promise((resolve) => setTimeout(resolve, 1100))
+  shared.brain.heard(bot, person('E a mala?'), 's-ana')
+  shared.brain.heard(bot, reply('Leva de mão.'), 's-ana')
+  shared.brain.idle(bot, h.conversation)
+  await settle()
+  assert.equal(review.calls.length, 2)
+  shared.brain.disposeAll()
+})
+
+test('a brain that fails twice rests for the bot\'s other conversations too: the model is the same', async () => {
+  const h = setup()
+  const { bot, shared } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  h.review.answers.push(new Error('fora do ar'), new Error('fora do ar'))
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  exchange(h, 'Tudo bem?', 'Tudo.')
+  await settle()
+  assert.equal(shared.brain.isDown(bot), true)
+  shared.roster.bySession = (id) => (id === 's-ana' || id === 's-outra' ? bot : undefined)
+  const other = { id: 's-outra', followup: () => {} }
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'), 's-outra')
+  shared.brain.heard(bot, person('Olá.'), 's-outra')
+  shared.brain.heard(bot, reply('Olá!'), 's-outra')
+  shared.brain.idle(bot, other)
+  await settle()
+  assert.equal(h.review.calls.length, 2, 'no review in the other conversation while the brain rests')
+  assert.match(shared.brain.contextFor(bot, 's-outra'), /Seu cérebro está fora agora/)
 })
 
 test('the task result enters the bot conversation with its own source, and the child is released', async () => {
@@ -298,10 +409,11 @@ test('facts arrive as one text, one per line, and become a list even with bullet
   assert.equal(RESULT_SCHEMA.properties.fatos.type, 'string', 'a list in the schema failed with Nemotron in stages A and B')
 })
 
-test('each state tells the bot what to do, and a failure never tells the bot to do the task itself', async () => {
+test('each state tells the bot what to do, and a failure lets the bot try with its own tools (the brain never limits it)', async () => {
   const finished = (estado) => done({ resumo: 'x', fatos: '', estado })
   assert.match(resultMessage('A', finished('parcial')), /o que achou e o que faltou/)
-  assert.match(resultMessage('A', finished('falhou')), /sem tentar fazer a tarefa você mesmo/)
+  assert.match(resultMessage('A', finished('falhou')), /Tente você mesmo, com as suas ferramentas/)
+  assert.doesNotMatch(resultMessage('A', finished('falhou')), /sem tentar/)
   assert.match(resultMessage('A', finished('precisa_autorizacao')), /Pergunte à pessoa se ela autoriza; com o sim, passe a tarefa de novo/)
 
   const { exec, shared, started, received } = setup()
@@ -310,7 +422,7 @@ test('each state tells the bot what to do, and a failure never tells the bot to 
   started[0].run.finish({ stopReason: 'error', output: [], diagnostic: 'sem structured_output' })
   started[1].run.fail(new Error('caiu'))
   await settle()
-  assert.match(received[0].content[0].text, /Não deu para terminar a tarefa "A" \(motivo técnico: error: sem structured_output\)\. .*sem tentar fazer a tarefa você mesmo/)
+  assert.match(received[0].content[0].text, /Não deu para terminar a tarefa "A" \(motivo técnico: error: sem structured_output\)\. .*Tente você mesmo, com as suas ferramentas/)
   assert.match(received[1].content[0].text, /Não deu para terminar a tarefa "B" \(motivo técnico: error: caiu\)/)
   assert.match(resultMessage('C', undefined), /motivo técnico: erro/)
 })
@@ -372,273 +484,180 @@ test('unmounted while the brain is being born: the brain is stopped and nothing 
   assert.equal(received.length, 0)
 })
 
-test('the active one looks at each exchange with the person: memory, board, searches and the exchange, with no schema', async () => {
+test('the review looks at each exchange in the pause, with one call and no child: the review rules, the bot, memory, board, recent exchanges and the new one', async () => {
   const h = setup()
-  const { shared, bot, started } = h
-  // A message from another bot or from the brain itself is not an exchange with the person.
-  shared.brain.heard(bot, person('Oi, sou o Rui.', { kind: 'agent-message' }))
-  shared.brain.heard(bot, reply('Oi, Rui!'))
-  shared.brain.heard(bot, person('Resultado do seu cérebro…', { kind: SOURCE_KIND }))
-  shared.brain.idle(bot, h.conversation)
-  assert.equal(started.length, 0)
-  // No bot reply yet (only tool calls): nothing.
-  shared.brain.heard(bot, person('Sábado vou pra Curitiba!'))
-  shared.brain.idle(bot, h.conversation)
-  assert.equal(started.length, 0)
-  // The log also carries the Harness blocks as "user/message" (stage B2): they are not the person.
-  shared.brain.heard(bot, person('Current runtime context. Current working directory: …', { kind: 'runtime-context', form: 'snapshot' }))
-  shared.brain.heard(bot, person('Time sampled while preparing turn 2…', { kind: 'time-context', form: 'snapshot' }))
-  shared.brain.heard(bot, reply('Que legal! Primeira vez?'))
-  shared.brain.idle(bot, h.conversation)
-  await settle()
-  assert.equal(started.length, 1)
-  const { spec, kid } = started[0]
-  assert.equal(spec.label, 'Cérebro acompanhando a conversa')
-  assert.equal(spec.request.outputSchema, undefined)
-  const prompt = spec.request.prompt[0].text
-  assert.match(prompt, /^O bot: Ana\n\nMemória da pessoa:\nMemória guardada, inteira:\n- É alérgica a camarão\./, 'the bot role comes first: it says whether there is conduct work')
-  assert.match(prompt, /Quadro atual:\n\(sem fatos\)\n\n/)
-  assert.match(prompt, new RegExp(`Buscas já feitas nesta conversa: nenhuma\\. Restam ${SEARCH_BUDGET} de ${SEARCH_BUDGET}\\.`))
-  assert.match(prompt, /Troca nova \(fala 1\):\nPessoa: Sábado vou pra Curitiba!\nBot: Que legal! Primeira vez\?$/)
-  assert.doesNotMatch(prompt, /Conversa recente/)
-  assert.match(kid.sections[0].text(), /A cada troca nova, faça só o que couber/)
-  assert.deepEqual(kid.restrictions, [{ deny: ['ask_user_question', 'pwsh', 'schedule_create', 'send_message'] }])
-})
-
-test('the resident that stops without waiting for the next exchange: the one that arrived in the middle goes through the triage, with both', async () => {
-  const h = setup()
-  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  exchange(h, 'Queria conhecer um museu.', 'Boa, tem vários.')
-  await settle()
-  assert.equal(h.started.length, 1, 'never two active brains for the same bot')
-  h.started[0].run.finish(done())
-  await settle()
-  assert.equal(h.started.length, 2)
-  const prompt = h.started[1].spec.request.prompt[0].text
-  assert.match(prompt, /Conversa recente:\nPessoa: Sábado vou pra Curitiba!\nBot: Que legal!/)
-  assert.match(prompt, /Troca nova \(fala 2\):\nPessoa: Queria conhecer um museu\.\nBot: Boa, tem vários\.$/)
-  assert.equal(h.started[0].run.disposed, 1)
-})
-
-// The resident brain (0.0.27): in a therapy test session, 15 brains were born in 17 lines, each with
-// a tiny technique for the current line.
-test('the resident: one child per conversation; the next exchange arrives through the wait, with no triage or new child', async () => {
-  const h = setup()
-  const { shared, bot, started, triage } = h
+  const { shared, bot, started, review } = h
   shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
   exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
   await settle()
-  assert.equal(started.length, 1)
-  const { kid, run } = started[0]
-  assert.deepEqual(kid.tools.map((tool) => tool.name), ['nota_escrever', 'conducao_escrever', 'nota_apagar', 'memoria_gravar', WAIT_TOOL])
-  assert.equal(kid.guards[0]({ name: WAIT_TOOL, arguments: {} }), undefined)
-  assert.match(kid.sections[0].text(), new RegExp(`Ao terminar o que couber em cada troca, chame ${WAIT_TOOL}`))
-  assert.match(kid.sections[0].text(), new RegExp(`Quando ${WAIT_TOOL} disser para encerrar, responda só "fim"`))
-  await kid.tools[0].execute({ assunto: 'previsão Curitiba', fato: 'Sábado: 11 °C a 19 °C.' })
-  await kid.tools[1].execute({ assunto: 'acolher a dúvida', quando: 'quando ela hesitar', como: 'devolver a hesitação com calma' })
-  let answered = false
-  const waiting = wait(kid).then((message) => ((answered = true), message))
+  assert.equal(started.length, 0, 'no child: one call')
+  assert.equal(review.calls.length, 1)
+  const { system, input } = reviewed(review.calls[0])
+  assert.equal(system, reviewRules())
+  assert.equal(input, 'O bot: Ana\n\nMemória da pessoa:\nMemória guardada, inteira:\n- É alérgica a camarão. (f-1)\n\nQuadro atual:\n(sem fatos)\n\nTroca nova (fala 1):\nPessoa: Sábado vou pra Curitiba!\nBot: Que legal!')
+  assert.deepEqual(review.calls[0].config, { provider: 'deepseek', model: 'deepseek-v4-flash', maxTokens: REVIEW_TOKENS, reasoningEffort: 'low' }, 'the conversation model; with no level chosen, its lowest')
+  assert.equal(review.calls[0].options.messages[0].source.kind, REVIEW_KIND)
+  exchange(h, 'E o que fazer lá?', 'Vou pensar!')
   await settle()
-  assert.equal(answered, false, 'with no new exchange, it waits')
-  exchange(h, 'Queria conhecer um museu.', 'Boa, tem vários.')
-  const message = await waiting
-  assert.equal(started.length, 1, 'no new child')
-  assert.equal(triage.calls.length, 1, 'no triage either: the resident decides')
-  assert.equal(
-    message,
-    'Troca nova (fala 2):\nPessoa: Queria conhecer um museu.\nBot: Boa, tem vários.\n\nQuadro atual:\n- previsão Curitiba: Sábado: 11 °C a 19 °C.\nCondução:\n- acolher a dúvida (escrita há 1 fala). Quando: quando ela hesitar. Como: devolver a hesitação com calma\n\nBuscas já feitas nesta conversa: nenhuma. Restam 15 de 15.',
-    'memory that did not change is not sent again',
+  assert.match(reviewed(review.calls[1]).input, /Conversa recente:\nPessoa: Sábado vou pra Curitiba!\nBot: Que legal!\n\nTroca nova \(fala 2\):\nPessoa: E o que fazer lá\?/)
+})
+
+test('the review uses the brain model and its reasoning level; with no model known at all, there is no review', async () => {
+  const chosen = setup({ brain: { provider: 'nvidia', model: 'nemotron', reasoningEffort: 'high' } })
+  exchange(chosen, 'Oi.', 'Oi!')
+  await settle()
+  assert.deepEqual(chosen.review.calls[0].config, { provider: 'nvidia', model: 'nemotron', maxTokens: REVIEW_TOKENS, reasoningEffort: 'high' })
+  const none = setup()
+  exchange(none, 'Oi.', 'Oi!')
+  await settle()
+  assert.equal(none.review.calls.length, 0)
+  assert.equal(none.shared.brain.isDown(none.bot), false, 'not a failure')
+})
+
+test('the review rules: the jobs the bot does not do alone, a correction only with proof, criteria and not cases', () => {
+  const rules = reviewRules()
+  for (const job of ['Memória', 'Regras', 'Lições', 'Comportamento', 'Correção', 'Condução']) assert.match(rules, new RegExp(`(^|\\n)${job}: `), job)
+  assert.match(rules, /Na maioria das trocas não há nada a fazer/)
+  assert.match(rules, /O bot já grava muita coisa sozinho: confira a memória e não grave de novo/)
+  assert.match(rules, /Correção: só com prova no que você recebeu/)
+  assert.match(rules, /Sem prova no que você recebeu, não corrija/)
+  assert.match(rules, /a correção conserta esta resposta, a lição evita a próxima/)
+  assert.match(rules, /papel de conduzir a pessoa \(terapeuta, professor, treinador, mentor\)/)
+  assert.match(rules, /Responda só com um objeto JSON/)
+  assert.match(rules, /Hoje é /)
+  assert.doesNotMatch(rules, /Bolinha|senhor|vegetarian|voo às 10h|poucas frases|node-fetch/, 'criteria, not cases: no example taken from the trial (maintainer, 2026-11-11)')
+})
+
+test('parseReview: the JSON object even with reasoning or text around it; lists with text fields, capped; anything else is null', () => {
+  const found = parseReview(`<think>{"gravar": []} talvez</think>Aqui vai: {"gravar":[{"texto":" Mora em Recife. ","tema":"perfil"},{"tema":"sem texto"}],"superar":[{"id":"f-1"}],"corrigir":[{"errado":"22h","certo":"10h","prova":"a pessoa"}],"conduzir":"não é lista"} fim`)
+  assert.deepEqual(found.gravar, [{ texto: 'Mora em Recife.', tema: 'perfil', assunto: '' }])
+  assert.deepEqual(found.superar, [{ id: 'f-1' }])
+  assert.deepEqual(found.corrigir, [{ errado: '22h', certo: '10h', prova: 'a pessoa', assunto: '' }])
+  assert.equal(found.conferir, undefined, 'the check left the brain (2026-11-11)')
+  assert.deepEqual(found.conduzir, [])
+  const many = parseReview(JSON.stringify({ gravar: Array.from({ length: 9 }, (_, i) => ({ texto: `fato ${i}` })) }))
+  assert.equal(many.gravar.length, REVIEW_ITEMS)
+  assert.deepEqual(parseReview('{"gravar":[{"texto":"Gosta de chá."}]} (nada mais {por ora})').gravar, [{ texto: 'Gosta de chá.', tema: '', assunto: '' }], 'braces in the text after the object do not spoil it')
+  assert.equal(parseReview('Nada a fazer nesta troca.'), null)
+  assert.equal(parseReview('{ isto não é json }'), null)
+  assert.equal(parseReview('[1, 2]'), null)
+})
+
+test('applyReview: superseded first, a fact already kept is not saved again, a rule like a fact outside the rules takes its place, a correction needs proof and something the bot said, a technique goes through the board', async () => {
+  const boards = createBoards()
+  const writes = []
+  const superseded = []
+  const memory = {
+    similar: (_botId, args) =>
+      /alérgica/.test(args.texto) ? { id: 'f-1', text: 'É alérgica a camarão.', topic: 'saúde' } : /senhor/.test(args.texto) ? { id: 'f-2', text: 'Não gosta de senhor.', topic: 'tratamento' } : /curto/.test(args.texto) ? { id: 'f-3', text: 'Respostas curtas.', topic: 'regras' } : undefined,
+    write: async (_botId, fact) => (writes.push(fact), { id: `f-${10 + writes.length}`, duplicate: false }),
+    supersede: async (_botId, id) => {
+      if (id === 'f-x') throw new Error('não achei o fato f-x')
+      superseded.push(id)
+      return { id }
+    },
+  }
+  const bot = { id: 'ana', name: 'Ana' }
+  const done = await applyReview(
+    {
+      superar: [{ id: 'f-9' }, { id: 'f-x' }],
+      gravar: [
+        { texto: 'Mora em Recife.', tema: 'perfil', assunto: 'cidade' },
+        { texto: 'É alérgica a camarão, de novo.', tema: 'saúde', assunto: '' },
+        { texto: 'Não chamar de senhor.', tema: 'regras', assunto: 'tratamento' },
+        { texto: 'Responder curto.', tema: 'regras', assunto: '' },
+      ],
+      corrigir: [
+        { assunto: 'voo', errado: 'disse 22h', certo: 'o voo é às 10h', prova: 'o que a pessoa disse' },
+        { assunto: 'preço', errado: 'disse R$ 90', certo: 'R$ 80', prova: '' },
+        { assunto: 'museu', errado: 'disse que o MON fecha às 15h', certo: 'fecha às 18h', prova: 'a memória' },
+      ],
+      conduzir: [{ assunto: 'cena concreta', quando: 'relato vago', como: 'Ex.: me conta de uma vez' }],
+    },
+    { boards, memory, bot, sessionId: 's-ana', exchanges: ['Pessoa: Meu voo é às 10h.\nBot: Anotado: voo às 22h.'], falas: 1 },
   )
-  assert.equal(run.disposed, 0)
+  assert.deepEqual(superseded, ['f-9', 'f-2'], 'the stale fact first; then the fact outside the rules that the rule replaces')
+  assert.deepEqual(writes.map((fact) => [fact.texto, fact.tema, fact.origem]), [['Mora em Recife.', 'perfil', 'cerebro'], ['Não chamar de senhor.', 'regras', 'cerebro']])
+  const result = (kind) => done.filter((entry) => entry.kind === kind).map((entry) => entry.result)
+  assert.match(result('superar')[1], /^recusado: não achei o fato f-x/)
+  assert.deepEqual(result('gravar').slice(1, 4).map((value) => value.split(':')[0]), ['já está', 'f-12', 'já está'])
+  assert.deepEqual(result('corrigir').slice(1), ['sem prova', 'o bot não disse isso'])
+  assert.match(boards.notes('ana', 's-ana').filter((note) => note.tipo === 'correcao').map((note) => note.assunto).join(), /^voo$/)
+  assert.match(result('conduzir')[0], /^recusado: .*sem fala pronta/)
 })
 
-test('the resident: the exchanges in the middle go together, with the task flagged and the memory that changed; each handoff restarts the job limits', async () => {
-  const h = setup()
-  const { shared, bot, started, exec } = h
-  exchange(h, 'Tô entre o iPhone 17 e o Galaxy S26.', 'Boa dúvida!')
-  await settle()
-  const { kid } = started[0]
-  const [guard] = kid.guards
-  for (let i = 0; i < SEARCHES_PER_RUN.ativo; i++) assert.equal(guard({ name: 'web_search', arguments: { query: `preço ${i}` } }), undefined)
-  assert.match(guard({ name: 'web_search', arguments: { query: 'mais' } }), /Limite de buscas deste trabalho/)
-  // Two exchanges while it works; in the second, the bot handed off a task.
-  exchange(h, 'Qual tem a câmera melhor?', 'Vou te dizer.')
-  shared.brain.heard(bot, person('Pesquisa as lojas?'))
-  await brainTask(shared).execute({ tarefa: 'Lojas com o melhor preço.' }, exec)
-  shared.brain.heard(bot, reply('Vou ver.'))
-  shared.brain.idle(bot, h.conversation)
-  shared.memory.contextFor = () => 'Memória guardada, inteira:\n- É alérgica a camarão. (f-1)\n- Quer trocar de celular. (f-2)'
-  const message = await wait(kid)
-  assert.match(message, /^Trocas novas \(falas 2 a 3\):\nPessoa: Qual tem a câmera melhor\?\nBot: Vou te dizer\.\n\nPessoa: Pesquisa as lojas\?\nBot: Vou ver\.\n\(Nesta troca o bot passou uma tarefa ao cérebro sobre o assunto: não pesquise o mesmo\.\)\n\n/)
-  assert.match(message, /Buscas já feitas nesta conversa: "preço 0"; "preço 1"; "preço 2"\. Restam 12 de 15\./)
-  assert.match(message, /Memória da pessoa, que mudou:\nMemória guardada, inteira:\n- É alérgica a camarão\. \(f-1\)\n- Quer trocar de celular\. \(f-2\)$/)
-  assert.equal(guard({ name: 'web_search', arguments: { query: 'preço 3' } }), undefined, 'the new handoff restarts the job limit')
-  assert.equal(started.length, 2, 'only the requested task opened another child')
-})
-
-test('the resident renews: after 30 exchanges it finishes, and the next one goes through the triage', async () => {
-  const h = setup()
-  exchange(h, 'Oi!', 'Oi, tudo bem?')
-  await settle()
-  const { kid, run } = h.started[0]
-  for (let i = 0; i < RESIDENT_MESSAGES; i++) {
-    const waiting = wait(kid)
-    exchange(h, `Fala ${i}.`, `Resposta ${i}.`)
-    assert.match(await waiting, new RegExp(`^Troca nova \\(fala ${i + 2}\\):\\nPessoa: Fala ${i}\\.`))
+test('applyReview: a fact that changed on the same axis replaces the old one; a user fact, read by every bot, is never superseded by one bot', async () => {
+  const writes = []
+  const superseded = []
+  const memory = {
+    similar: (_botId, args) =>
+      args.assunto === 'cidade' ? { id: 'f-1', text: 'Mora em Porto Alegre.', assunto: 'cidade', topic: 'perfil', alcance: 'bot' } : /senhor/.test(args.texto) ? { id: 'f-2', text: 'Não gosta de ser chamado de senhor.', assunto: 'tratamento', topic: 'tratamento', alcance: 'usuario' } : undefined,
+    write: async (_botId, fact) => (writes.push(fact.texto), { id: 'f-9', duplicate: false }),
+    supersede: async (_botId, id) => (superseded.push(id), { id }),
   }
-  assert.match(await wait(kid), /^Encerre agora: responda só "fim"/)
-  exchange(h, 'E agora?', 'Agora sigo.')
-  await settle()
-  assert.equal(h.started.length, 2, 'the next one is born through the triage')
-  assert.match(h.started[1].spec.request.prompt[0].text, /Troca nova \(fala 32\):\nPessoa: E agora\?\nBot: Agora sigo\.$/)
-  // The one that left finishes on its own and is released, without touching the new one.
-  run.finish(done())
-  await settle()
-  assert.equal(run.disposed, 1)
-  const waiting = wait(h.started[1].kid)
-  exchange(h, 'Beleza.', 'Combinado.')
-  assert.match(await waiting, /^Troca nova \(fala 33\):\nPessoa: Beleza\./, 'the new one keeps receiving')
+  const apply = (gravar) => applyReview({ superar: [], gravar, corrigir: [], conduzir: [] }, { boards: createBoards(), memory, bot: { id: 'ana' }, sessionId: 's-ana', exchanges: [], falas: 1 })
+  await apply([{ texto: 'Mora em Salvador.', tema: 'perfil', assunto: 'cidade' }])
+  assert.deepEqual([writes, superseded], [['Mora em Salvador.'], ['f-1']], 'the change is saved, and the old city leaves')
+  const same = await apply([{ texto: 'mora em porto alegre', tema: 'perfil', assunto: 'cidade' }])
+  assert.match(same[0].result, /^já está: f-1/, 'the same fact in other case and punctuation is a repeat')
+  await apply([{ texto: 'Não chamar a pessoa de senhor.', tema: 'regras', assunto: 'tratamento' }])
+  assert.deepEqual(writes.at(-1), 'Não chamar a pessoa de senhor.', 'the rule is saved for this bot')
+  assert.deepEqual(superseded, ['f-1'], 'the user fact stays for the other bots')
 })
 
-test('wait edge cases: after leaving, two calls together, an interrupted call and a brain that finishes before being born', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+test('an exchange that arrives during the review is reviewed right after, with both', async () => {
   const h = setup()
-  exchange(h, 'Oi!', 'Oi!')
+  const { shared, bot, review } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  let release
+  review.answers.push(new Promise((resolve) => (release = resolve)))
+  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
   await settle()
-  const { kid, run } = h.started[0]
-  // Two waits together: the earlier one returns right away, and only the last one receives the exchange.
-  const first = wait(kid)
-  const second = wait(kid)
-  assert.match(await first, /trocada por outra chamada/)
-  exchange(h, 'Fala um.', 'Resposta um.')
-  assert.match(await second, /^Troca nova \(fala 2\):\nPessoa: Fala um\./)
-  // An interrupted wait does not receive the next exchange: it is kept for the next wait.
-  const controller = new AbortController()
-  const aborted = kid.tools.find((tool) => tool.name === WAIT_TOOL).execute({ fala: 2 }, { signal: controller.signal })
-  controller.abort()
-  assert.match(await aborted, /^Encerre agora/)
-  exchange(h, 'Fala dois.', 'Resposta dois.')
-  assert.match(await wait(kid), /^Troca nova \(fala 3\):\nPessoa: Fala dois\./)
-  // After leaving for idle time, calling again does not clear the time limit to stop.
-  const idle = wait(kid)
-  t.mock.timers.tick(RESIDENT_IDLE_MS)
-  assert.match(await idle, /^Encerre agora/)
-  assert.match(await wait(kid), /^Encerre agora/)
-  t.mock.timers.tick(ACTIVE_TIME_LIMIT)
-  assert.equal(run.disposed, 1, 'one that ignores the notice is stopped at the time limit')
-
-  // A brain that finishes before launch returns does not leave two triages standing.
-  const n = setup()
-  const launch = n.ctx.subagents.startActivation
-  n.ctx.subagents.startActivation = async (spec) => {
-    const made = await launch(spec)
-    made.finish(done())
-    return made
-  }
-  n.shared.brain.heard(n.bot, header('deepseek', 'deepseek-v4-flash'))
-  let answer
-  n.triage.answers.push('sim', new Promise((resolve) => (answer = resolve)))
-  exchange(n, 'Oi!', 'Oi!')
-  exchange(n, 'Tudo bem?', 'Tudo!')
+  exchange(h, 'E o museu?', 'Vejo já.')
   await settle()
-  // The first one finished and opened the triage for the middle exchange; the next arrives while it is still thinking.
-  exchange(n, 'E aí?', 'Aqui.')
+  assert.equal(review.calls.length, 1, 'one review at a time')
+  release(answer({}))
   await settle()
-  assert.equal(n.triage.calls.length, 2, 'one triage at a time')
-  assert.equal(n.started.length, 1)
-  answer('sim')
-  await settle()
-  assert.equal(n.started.length, 3, 'the exchange that waited goes in the next triage')
+  assert.equal(review.calls.length, 2)
+  assert.match(reviewed(review.calls[1]).input, /Conversa recente:\nPessoa: Sábado vou pra Curitiba!\nBot: Que legal!\n\nTroca nova \(fala 2\):\nPessoa: E o museu\?/)
 })
 
-test('the resident with no exchange for 20 minutes finishes; if it does not finish in time, it is stopped', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+test('fallback: an answer that is not JSON or a failed call counts; two in a row rest the brain, and the conversation does everything as before', async (t) => {
   const h = setup()
-  exchange(h, 'Oi!', 'Oi!')
+  const { shared, bot, exec, review } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.answers.push('Não há nada a fazer.')
+  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
   await settle()
-  const { kid, run } = h.started[0]
-  const waiting = wait(kid)
-  t.mock.timers.tick(RESIDENT_IDLE_MS)
-  assert.match(await waiting, /^Encerre agora/)
-  assert.equal(run.disposed, 0, 'first it gets the chance to finish on its own')
-  t.mock.timers.tick(ACTIVE_TIME_LIMIT)
-  assert.equal(run.disposed, 1)
-  exchange(h, 'Voltei.', 'Que bom!')
+  assert.equal(shared.brain.isDown(bot), false, 'a single failure does not take the brain out')
+  review.answers.push(new Error('rota caiu'))
+  exchange(h, 'E o que fazer lá?', 'Vou pensar!')
   await settle()
-  assert.equal(h.started.length, 2)
-  assert.equal(h.shared.brain.isDown(h.bot), false, 'leaving for idle time is not a failure')
-})
-
-test('the work of an exchange has a time limit; while waiting, it does not: going past the limit counts as a failure, and the next exchange goes through the triage', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const h = setup()
-  exchange(h, 'Oi!', 'Oi!')
+  assert.equal(shared.brain.isDown(bot), true)
+  assert.match(shared.brain.contextFor(bot), /Seu cérebro está fora agora \(a revisão falhou: rota caiu\)\. Responda e faça as tarefas por conta própria/)
+  assert.match(h.warnings.at(-1), /o cérebro de Ana está fora por 10 minutos, depois de 2 falhas/)
+  exchange(h, 'E restaurante?', 'Hmm.')
   await settle()
-  const { kid, run, spec } = h.started[0]
-  const waiting = wait(kid)
-  t.mock.timers.tick(ACTIVE_TIME_LIMIT)
-  assert.equal(spec.request.signal.aborted, false, 'while waiting, the time limit does not run')
-  exchange(h, 'Vou pra Recife.', 'Que demais!')
-  await waiting
-  t.mock.timers.tick(ACTIVE_TIME_LIMIT)
-  assert.equal(spec.request.signal.aborted, true, 'the work of the exchange has a time limit')
-  run.finish({ stopReason: 'aborted', output: [] })
+  assert.equal(review.calls.length, 2, 'when out, there is no review')
+  assert.match(await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, exec), /^Seu cérebro está fora agora\. Faça a tarefa por conta própria/)
+  assert.equal(h.started.length, 0, 'the requested task does not open a child either')
+  // Once the time has passed, it tries again on its own; an answer clears the failures.
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now + PAUSE_MS + 1)
+  exchange(h, 'E o museu?', 'Vejo já.')
   await settle()
-  assert.equal(run.disposed, 1)
-  exchange(h, 'E o que fazer lá?', 'Vou ver.')
+  assert.equal(review.calls.length, 3)
+  assert.equal(shared.brain.isDown(bot), false)
+  assert.equal(shared.brain.contextFor(bot), '')
+  // Unmounting stops a review in progress, and it does not count as a failure.
+  let release
+  review.answers.push(new Promise((resolve) => (release = resolve)))
+  exchange(h, 'Mais uma.', 'Claro.')
   await settle()
-  assert.equal(h.started.length, 2)
-  // One more failure in a row takes the brain out: the first one counted.
-  h.started[1].run.fail(new Error('rota caiu'))
+  shared.brain.disposeAll()
+  release(new Error('parado'))
   await settle()
-  assert.equal(h.shared.brain.isDown(h.bot), true)
-  assert.match(h.warnings.at(-1), /passou do tempo|rota caiu/)
-})
-
-test('the resident stops right away when the conversation changes and when the module leaves; if being born, it stops without counting a failure', async () => {
-  const h = setup()
-  exchange(h, 'Oi!', 'Oi!')
-  await settle()
-  const first = h.started[0]
-  const waiting = wait(first.kid)
-  h.bot.sessionId = 's-ana-nova'
-  h.shared.brain.heard(h.bot, person('Começando outra conversa.'))
-  assert.match(await waiting, /^Encerre agora/)
-  assert.equal(first.run.disposed, 1)
-  assert.match(await wait(first.kid), /^Encerre agora/, 'the wait of a resident that left ends right away')
-
-  const g = setup()
-  exchange(g, 'Oi!', 'Oi!')
-  await settle()
-  const pending = wait(g.started[0].kid)
-  g.shared.brain.disposeAll()
-  assert.match(await pending, /^Encerre agora/)
-  assert.equal(g.started[0].run.disposed, 1)
-
-  // The conversation changes while the resident is being born: the one born afterwards is released, and that is not a failure.
-  const n = setup()
-  let open
-  const gate = new Promise((resolve) => (open = resolve))
-  const launch = n.ctx.subagents.startActivation
-  n.ctx.subagents.startActivation = async (spec) => {
-    await gate
-    return launch(spec)
-  }
-  exchange(n, 'Oi!', 'Oi!')
-  await settle()
-  n.bot.sessionId = 's-ana-nova'
-  n.shared.brain.heard(n.bot, person('Outra conversa.'))
-  open()
-  await settle()
-  assert.equal(n.started.length, 1)
-  assert.equal(n.started[0].run.disposed, 1)
-  n.conversation.id = 's-ana-nova'
-  exchange(n, 'Oi de novo!', 'Oi!')
-  await settle()
-  n.started[1].run.fail(new Error('rota caiu'))
-  await settle()
-  assert.equal(n.shared.brain.isDown(n.bot), false, 'only one failure counted: the interrupted birth did not')
+  assert.equal(shared.brain.isDown(bot), false)
 })
 
 test('the board: notes by subject in the conversation context, the same subject in other words, erasing and a new conversation', async () => {
@@ -647,7 +666,8 @@ test('the board: notes by subject in the conversation context, the same subject 
   assert.equal(shared.brain.contextFor(bot), '', 'with no notes and the brain healthy, nothing in the context')
   exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
   await settle()
-  const [write, , erase] = h.started[0].kid.tools
+  const { kid } = await kidOf(h)
+  const [write, , erase] = kid.tools
   assert.equal(await write.execute({ assunto: 'previsão Curitiba', fato: 'Sábado: 11 °C a 19 °C, chuva à tarde.', fonte: 'Simepar' }), 'Nota "previsão Curitiba" no quadro.')
   assert.equal(await write.execute({ assunto: 'passeios em Curitiba', fato: 'MON, 10h às 18h, R$ 30.' }), 'Nota "passeios em Curitiba" no quadro.')
   assert.match(await write.execute({ assunto: 'previsão de sábado em Curitiba', fato: 'Sábado: 12 °C a 20 °C.', fonte: 'Simepar' }), /atualizada/)
@@ -661,11 +681,160 @@ test('the board: notes by subject in the conversation context, the same subject 
   assert.equal(shared.brain.contextFor(bot), '', 'the board belongs to the conversation')
 })
 
+test('correction: an error of the bot goes to a block of its own, first in the context, and leaves once the next exchange closes', async () => {
+  const h = setup()
+  const { shared, bot } = h
+  exchange(h, 'Meu voo é às 10h, né?', 'Isso, às 10h da noite.')
+  await settle()
+  const { kid } = await kidOf(h)
+  const correct = kid.tools.find((tool) => tool.name === 'correcao_escrever')
+  assert.match(await correct.execute({ assunto: 'horário do voo', errado: 'disse 10h da noite', certo: '10h da manhã, como está na passagem', fonte: 'a passagem' }), /o bot corrige na próxima fala/)
+  await kid.tools[0].execute({ assunto: 'previsão', fato: 'Sol.' })
+  assert.match(shared.brain.contextFor(bot), /^Para corrigir \(algo que você disse e estava errado\): comece a sua próxima resposta corrigindo[^\n]*:\n- horário do voo\. Estava errado: disse 10h da noite\. O certo: 10h da manhã, como está na passagem \(a passagem\)\nAnotações de bastidor/, 'before the facts, so the bot sees it first')
+  await assert.rejects(correct.execute({ assunto: 'x', errado: '', certo: 'y', fonte: 'z' }), /o que o bot disse de errado e o certo/)
+  await assert.rejects(correct.execute({ assunto: 'x', errado: 'a', certo: 'b' }), /fonte/, 'a correction says where the right answer came from')
+  // The bot answers with the correction; once that exchange closes, the correction is gone.
+  exchange(h, 'Ah, obrigado.', 'Desculpa, é às 10h da manhã.')
+  await settle()
+  assert.doesNotMatch(shared.brain.contextFor(bot), /Para corrigir/)
+  assert.match(shared.brain.contextFor(bot), /- previsão: Sol\./, 'the facts stay')
+})
+
+test('correction written while the bot was already answering: it waits until the bot sees it, and nota_apagar does not take it', async () => {
+  const h = setup()
+  const { shared, bot } = h
+  exchange(h, 'Meu voo é às 10h, né?', 'Isso, às 10h da noite.')
+  await settle()
+  const { kid } = await kidOf(h)
+  const tools = kid.tools
+  const correct = tools.find((tool) => tool.name === 'correcao_escrever')
+  const [write, , erase] = tools
+  await write.execute({ assunto: 'horário do voo', fato: 'Voo às 10h.' })
+  await correct.execute({ assunto: 'horário do voo', errado: 'disse 10h da noite', certo: '10h da manhã', fonte: 'o que a pessoa disse' })
+  assert.equal(await erase.execute({ assunto: 'horário do voo' }), 'Nota apagada.')
+  // The next exchange closes before the bot's context is built again (it was already answering).
+  exchange(h, 'Ah, ok.', 'Beleza.')
+  await settle()
+  assert.match(shared.brain.contextFor(bot), /Para corrigir[^\n]*\n- horário do voo\. Estava errado: disse 10h da noite/, 'not lost: the bot had not seen it yet')
+  assert.doesNotMatch(shared.brain.contextFor(bot), /Anotações de bastidor/, 'the fact note was erased, the correction was not')
+  exchange(h, 'E o portão?', 'Desculpa, o voo é às 10h da manhã. O portão eu vejo.')
+  await settle()
+  assert.doesNotMatch(shared.brain.contextFor(bot), /Para corrigir/, 'gone once the line the bot saw it on closes')
+  assert.equal(shared.brain.boards.notes('ana', bot.sessionId).filter((note) => note.tipo === 'correcao').length, 0, 'and it leaves the board')
+})
+
+test('closed loop: a correction the bot did not take up comes back once, marked; one it took up leaves, and the lesson is asked for', async () => {
+  const h = setup()
+  const { shared, bot } = h
+  exchange(h, 'Meu voo é às 10h da manhã.', 'Anotado: voo às 22h.')
+  await settle()
+  const { kid } = await kidOf(h)
+  const correct = kid.tools.find((tool) => tool.name === 'correcao_escrever')
+  assert.match(await correct.execute({ assunto: 'horário do voo', errado: 'disse 22h', certo: 'voo às 10h da manhã', fonte: 'o que a pessoa disse' }), /grave também a lição[^]*no tema "regras"/, 'the lesson is asked for at the moment of the correction')
+  assert.match(shared.brain.contextFor(bot), /Para corrigir[^\n]*\n- horário do voo\./)
+  // The bot answers without taking it up: it comes back once, marked.
+  exchange(h, 'E a mala?', 'Leva uma mala de mão.')
+  await settle()
+  assert.match(shared.brain.contextFor(bot), /\n- \(ainda não corrigido\) horário do voo\./)
+  // Still not taken up: it does not come back a third time.
+  exchange(h, 'Beleza.', 'Boa viagem!')
+  await settle()
+  assert.doesNotMatch(shared.brain.contextFor(bot), /horário do voo/)
+  // Taken up on the first line: it leaves at once.
+  exchange(h, 'O check-in abre quando?', 'Duas horas antes.')
+  await settle()
+  await correct.execute({ assunto: 'check-in', errado: 'disse duas horas antes', certo: 'abre 48 horas antes, pelo aplicativo', fonte: 'a passagem' })
+  assert.match(shared.brain.contextFor(bot), /- check-in\./)
+  exchange(h, 'Ok', 'Corrigindo: o check-in abre 48 horas antes, pelo aplicativo.')
+  await settle()
+  assert.doesNotMatch(shared.brain.contextFor(bot), /check-in/)
+})
+
+test('a correction of something the bot did not say asks once to look again, and is written when asked again', async () => {
+  const h = setup()
+  exchange(h, 'Quanto dá 20 vezes 60?', 'Dá 1.200.')
+  await settle()
+  const { kid } = await kidOf(h)
+  const correct = kid.tools.find((tool) => tool.name === 'correcao_escrever')
+  const wrong = { assunto: 'horário do voo', errado: 'disse que o voo sai às 22h', certo: 'o voo sai às 10h', fonte: 'a passagem' }
+  assert.match(await correct.execute(wrong), /Não achei isso nas últimas respostas do bot/)
+  assert.doesNotMatch(h.shared.brain.contextFor(h.bot), /Para corrigir/, 'nothing written on the first call')
+  assert.match(await correct.execute(wrong), /no quadro/, 'asked again, it is written')
+  assert.match(await correct.execute({ assunto: 'conta', errado: 'disse 1.200', certo: '1.200 está certo, não há erro', fonte: 'cálculo' }), /no quadro/, 'what the bot did say is written at once')
+})
+
+test('tookUp: a number of the right answer, or two of its longer words, with or without separators and accents', () => {
+  assert.equal(tookUp('O voo é às 10h, desculpa.', 'voo às 10h da manhã'), true)
+  assert.equal(tookUp('Dá R$ 1200 no total.', '20 × R$ 60 = R$ 1.200'), true)
+  assert.equal(tookUp('Leva mala de mão.', 'voo às 10h da manhã'), false)
+  assert.equal(tookUp('O correto é o Sattva, vegetariano.', 'Sattva, restaurante vegetariano em Pinheiros'), true)
+})
+
+test('memoria_gravar: a rule that matches a fact outside the rules says how to move it, and writes it when asked again', async () => {
+  const h = setup()
+  exchange(h, 'Para de me chamar de senhor.', 'Combinado.')
+  await settle()
+  const { kid } = await kidOf(h)
+  const written = []
+  h.shared.memory.similar = (_botId, args) => (/senhor/.test(args.texto) ? { text: 'Não gosta de ser chamado de senhor.', id: 'f-1', topic: 'tratamento' } : undefined)
+  h.shared.memory.write = async (_botId, fact) => {
+    written.push(fact)
+    return { id: 'f-2', duplicate: false }
+  }
+  const save = kid.tools.find((tool) => tool.name === 'memoria_gravar')
+  const rule = { texto: 'Não chamar a pessoa de senhor.', tema: 'regras' }
+  assert.match(await save.execute(rule), /fora das regras: "Não gosta de ser chamado de senhor\." \(f-1\)\. Para valer sempre como regra, marque-o como superado com memoria_esquecer/)
+  assert.equal(await save.execute(rule), 'Guardado (f-2).', 'asked again, it is written')
+  assert.deepEqual(written.map((fact) => fact.tema), ['regras'])
+})
+
+test('memoria_gravar: a rule like one already in the rules gets the similar notice once, and is written when asked again', async () => {
+  const h = setup()
+  exchange(h, 'De novo restaurante com carne? Sou vegetariana.', 'Desculpa!')
+  await settle()
+  const { kid } = await kidOf(h)
+  const written = []
+  h.shared.memory.similar = (_botId, args) => (/restaurante/.test(args.texto) ? { text: 'Só sugerir restaurantes sem carne.', id: 'f-7', topic: 'regras' } : undefined)
+  h.shared.memory.write = async (_botId, fact) => {
+    written.push(fact)
+    return { id: 'f-8', duplicate: false }
+  }
+  const save = kid.tools.find((tool) => tool.name === 'memoria_gravar')
+  const rule = { texto: 'Toda sugestão de restaurante respeita a restrição alimentar.', tema: 'regras' }
+  assert.match(await save.execute(rule), /Parecido com um fato já guardado: "Só sugerir restaurantes sem carne\." \(f-7\)/)
+  assert.equal(written.length, 0, 'nothing written on the notice')
+  assert.equal(await save.execute(rule), 'Guardado (f-8).', 'asked again, it is written')
+})
+
+test('memoria_esquecer: the brain marks a fact that changed or was wrong as superseded, by id, and never deletes it', async () => {
+  const h = setup()
+  exchange(h, 'Mudei pra Recife.', 'Que mudança!')
+  await settle()
+  const { kid } = await kidOf(h)
+  const superseded = []
+  h.shared.memory.supersede = async (botId, id) => {
+    superseded.push([botId, id])
+    return { id }
+  }
+  h.shared.memory.forget = async () => assert.fail('the brain never deletes a fact')
+  const forget = kid.tools.find((tool) => tool.name === 'memoria_esquecer')
+  assert.equal(await forget.execute({ id: 'f-1' }), 'Marcado como superado: f-1.')
+  assert.deepEqual(superseded, [['ana', 'f-1']])
+})
+
+test('the brain child gets no step listener: nothing is redone between steps, so the tool list cannot flip', async () => {
+  const { exec, shared, started } = setup()
+  await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, exec)
+  assert.deepEqual([...started[0].kid.listeners.keys()], [], 'no agent/pre-step or other listener on the child')
+  assert.deepEqual(started[0].kid.restrictions, [])
+})
+
 test('a brain from the previous conversation does not touch the current one board', async () => {
   const h = setup()
   exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
   await settle()
-  const [write, , erase] = h.started[0].kid.tools
+  const { kid } = await kidOf(h)
+  const [write, , erase] = kid.tools
   await write.execute({ assunto: 'previsão Curitiba', fato: 'Sábado: 11 °C a 19 °C.' })
   h.bot.sessionId = 's-ana-nova'
   h.shared.brain.boards.write('ana', 's-ana-nova', { assunto: 'restaurantes', fato: 'Cantina Bella Nonna, R$ 89.' })
@@ -674,47 +843,12 @@ test('a brain from the previous conversation does not touch the current one boar
   assert.match(h.shared.brain.contextFor(h.bot), /- restaurantes: Cantina Bella Nonna, R\$ 89\.$/, 'the new conversation board stays whole')
 })
 
-test('an active brain that finishes right away does not leave the bot stuck as "working"', async () => {
-  const h = setup()
-  const launch = h.ctx.subagents.startActivation
-  h.ctx.subagents.startActivation = async (spec) => {
-    const run = await launch(spec)
-    run.finish(done())
-    return run
-  }
-  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  exchange(h, 'E o museu?', 'Vejo já.')
-  await settle()
-  assert.equal(h.started.length, 2, 'the next exchange gets its own brain')
-})
-
-test('search budget: the brain counts the searches, sees how many remain and stops at the limit', async () => {
-  const h = setup()
-  exchange(h, 'Tô entre o iPhone 17 e o Galaxy S26.', 'Boa dúvida!')
-  await settle()
-  const [guard] = h.started[0].kid.guards
-  // The active one only searches and reads pages (in stage B2 it looked for files for no reason); the task reads files.
-  assert.match(guard({ name: 'glob', arguments: {} }), /não faz parte do trabalho do cérebro/)
-  for (let i = 0; i < FETCHES_PER_RUN.ativo; i++) assert.equal(guard({ name: 'web_fetch', arguments: { url: `x${i}` } }), undefined, 'pages do not count as searches')
-  assert.match(guard({ name: 'web_fetch', arguments: { url: 'mais' } }), /Limite de páginas deste trabalho/)
-  // Brave's search sends several queries in one call: the job counts the call (in stage B2, counting
-  // queries refused a call with four and the brain gave up), the conversation counts the queries.
-  assert.equal(guard({ name: 'web_search', arguments: { queries: ['preço 0', 'preço 1', 'preço 2', 'preço 3'] } }), undefined)
-  for (let i = 4; i < SEARCHES_PER_RUN.ativo + 3; i++) assert.equal(guard({ name: 'web_search', arguments: { query: `preço ${i}` } }), undefined)
-  assert.match(guard({ name: 'web_search', arguments: { query: 'mais uma' } }), /Limite de buscas deste trabalho/)
-  h.started[0].run.finish(done())
-  await settle()
-  exchange(h, 'Qual tem a câmera melhor?', 'Vou te dizer.')
-  await settle()
-  assert.match(h.started[1].spec.request.prompt[0].text, new RegExp(`Buscas já feitas nesta conversa: "preço 0"; "preço 1"; "preço 2"; "preço 3"; "preço 4"; "preço 5"\\. Restam ${SEARCH_BUDGET - 6} de ${SEARCH_BUDGET}\\.`))
-})
-
 test('the brain memory write warns about a similar fact and saves with the brain origin', async () => {
   const h = setup()
   exchange(h, 'Meu namorado é vegetariano.', 'Anotado!')
   await settle()
-  const memo = h.started[0].kid.tools[3]
+  const { kid } = await kidOf(h)
+  const memo = kid.tools[3]
   assert.match(await memo.execute({ texto: 'O namorado dela é vegetariano.' }), /^Parecido com um fato já guardado: "O namorado é vegetariano\." \(f-9\)/)
   assert.equal(h.memoryWrites.length, 0)
   assert.equal(await memo.execute({ texto: 'O namorado dela é vegetariano.' }), 'Guardado (f-10).', 'the same text again does save')
@@ -722,205 +856,21 @@ test('the brain memory write warns about a similar fact and saves with the brain
   assert.deepEqual(h.memoryWrites.map((write) => [write.botId, write.origem]), [['ana', 'cerebro'], ['ana', 'cerebro']])
 })
 
-test('fallback: two failures in a row leave the brain out for a while, and the conversation does everything as before', async (t) => {
+test('the line in which the bot handed off a task is not reviewed now: the task covers the subject, and the next review sees the line', async () => {
   const h = setup()
-  const { shared, bot, exec } = h
-  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  h.started[0].run.finish({ stopReason: 'error', output: [], diagnostic: 'rota caiu' })
-  await settle()
-  assert.equal(shared.brain.isDown(bot), false, 'a single failure does not take the brain out')
-  exchange(h, 'E o que fazer lá?', 'Vou pensar!')
-  await settle()
-  h.started[1].run.fail(new Error('rota caiu de novo'))
-  await settle()
-  assert.equal(shared.brain.isDown(bot), true)
-  assert.match(shared.brain.contextFor(bot), /Seu cérebro está fora agora \(error: rota caiu de novo\)\. Responda e faça as tarefas por conta própria/)
-  assert.match(h.warnings.at(-1), /o cérebro de Ana está fora por 10 minutos, depois de 2 falhas/)
-  exchange(h, 'E restaurante?', 'Hmm.')
-  await settle()
-  assert.equal(h.started.length, 2, 'when out, the brain does not follow')
-  assert.match(await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, exec), /^Seu cérebro está fora agora\. Faça a tarefa por conta própria/)
-  assert.equal(h.started.length, 2, 'the requested task does not open a brain either')
-
-  // Once the time has passed, it tries again on its own; a successful job clears the failures.
-  const now = Date.now()
-  t.mock.method(Date, 'now', () => now + PAUSE_MS + 1)
-  exchange(h, 'E o museu?', 'Vejo já.')
-  await settle()
-  assert.equal(h.started.length, 3)
-  h.started[2].run.finish(done())
-  await settle()
-  assert.equal(shared.brain.isDown(bot), false)
-  assert.equal(shared.brain.contextFor(bot), '')
-})
-
-test('the triage decides before the brain is born: no work, no child; with work, the child gets the same input', async () => {
-  const h = setup()
-  const { shared, bot, started, triage } = h
+  const { shared, bot, exec, conversation, review, started } = h
   shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
-  triage.answers.push('Não.')
-  exchange(h, 'Que dia lindo!', 'Lindo mesmo!')
-  await settle()
-  assert.equal(started.length, 0, 'no work, no child, no session, nothing in the list')
-  const [first] = triage.calls
-  assert.deepEqual(first.config, { provider: 'deepseek', model: 'deepseek-v4-flash', maxTokens: TRIAGE_TOKENS, reasoningEffort: 'low' }, 'the conversation model, at the lowest reasoning')
-  assert.equal(first.options.sessionId, undefined, 'no session')
-  assert.equal(first.options.system, triageRules())
-  assert.equal(first.options.messages[0].source.kind, TRIAGE_KIND)
-  assert.match(first.options.messages[0].content[0].text, /Troca nova \(fala 1\):\nPessoa: Que dia lindo!\nBot: Lindo mesmo!$/)
-  assert.equal(shared.brain.isDown(bot), false, '"não" is not a failure')
-
-  triage.answers.push('Sim')
-  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  assert.equal(started.length, 1)
-  assert.equal(started[0].spec.request.prompt[0].text, triage.calls[1].options.messages[0].content[0].text, 'the brain gets the same input as the triage')
-  assert.match(started[0].spec.request.prompt[0].text, /Conversa recente:\nPessoa: Que dia lindo!/, 'the exchange with no work stays in the recent conversation')
-  assert.equal(started[0].spec.request.agentOptions, undefined, 'with no choice, the brain uses the bot model')
-
-  // The triage criteria are the active brain ones.
-  assert.match(triageRules(), /"comprei um tênis novo hoje" não pede nada/)
-  assert.match(triageRules(), /"quer jantar num lugar bom lá" é detalhe do mesmo plano/)
-  assert.equal(triageAnswer('<think>sim ou não?</think>NÃO'), false)
-  assert.equal(triageAnswer('Sim, a viagem.'), true)
-  assert.equal(triageAnswer('simples'), undefined)
-})
-
-test('the triage uses the model chosen for the brain; an answer with neither sim nor não opens the brain', async () => {
-  const h = setup({ brain: { provider: 'venice', model: 'flash' } })
-  const { shared, bot, started, triage } = h
-  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
-  triage.answers.push('Talvez a previsão do tempo.')
-  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  assert.equal(triage.calls[0].config.provider, 'venice')
-  assert.equal(started.length, 1, 'in doubt, the brain is born and decides on its own')
-  assert.deepEqual(started[0].spec.request.agentOptions, { provider: 'venice', model: 'flash' })
-})
-
-test('the triage sees how many lines ago each technique was written', async () => {
-  // Measured with the 23 lines of a real therapy test session: with the technique age, the triage
-  // opened 6 brains instead of 9, and said "sim" where it should have said "não" 2 times instead of 4.
-  const h = setup()
-  const { shared, bot, started, triage } = h
-  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
-  exchange(h, 'Acordo pensando que vou errar tudo.', 'Que frase é essa?')
-  await settle()
-  const [, conduct] = started[0].kid.tools
-  await conduct.execute({ assunto: 'pensamento automático', quando: 'ele generalizar', como: 'devolver a frase como pensamento' })
-  started[0].run.finish(done())
-  await settle()
-  triage.answers.push('não')
-  exchange(h, 'É, parece verdade.', 'Parece verdade como?')
-  await settle()
-  assert.match(triage.calls.at(-1).options.messages[0].content[0].text, /Condução:\n- pensamento automático \(escrita há 1 fala\)\./)
-})
-
-test('a new exchange during the triage goes next time, with both', async () => {
-  const h = setup()
-  const { shared, bot, started, triage } = h
-  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
-  let answer
-  triage.answers.push(new Promise((resolve) => (answer = resolve)))
-  exchange(h, 'Que dia lindo!', 'Lindo!')
-  await settle()
-  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  assert.equal(triage.calls.length, 1, 'one triage at a time')
-  answer('não')
-  await settle()
-  assert.equal(triage.calls.length, 2)
-  assert.match(triage.calls[1].options.messages[0].content[0].text, /Conversa recente:\nPessoa: Que dia lindo!\nBot: Lindo!\n\nTroca nova \(fala 2\):\nPessoa: Sábado vou pra Curitiba!/)
-  assert.equal(started.length, 1)
-})
-
-test('a triage that fails counts as a brain failure; a full slot does not', async () => {
-  const h = setup()
-  const { shared, bot, started, triage } = h
-  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
-  triage.answers.push(new Error('provedor fora'), new Error('provedor fora'))
-  exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  assert.equal(shared.brain.isDown(bot), false)
-  exchange(h, 'E o que fazer lá?', 'Vou pensar!')
-  await settle()
-  assert.equal(started.length, 0)
-  assert.equal(shared.brain.isDown(bot), true)
-  assert.match(shared.brain.contextFor(bot), /Seu cérebro está fora agora \(a triagem falhou: provedor fora\)/)
-
-  // Full slot: the 8 live children of the tree are shared with team mode.
-  const full = setup()
-  full.shared.brain.heard(full.bot, header('deepseek', 'deepseek-v4-flash'))
-  full.ctx.subagents.startActivation = async () => {
-    throw Object.assign(new Error('subagent limit reached (active child limit: 8)'), { code: 'ACTIVATION_LIMIT_REACHED' })
-  }
-  exchange(full, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  exchange(full, 'E o que fazer lá?', 'Vou pensar!')
-  await settle()
-  assert.equal(full.shared.brain.isDown(full.bot), false, 'the brain just was not born this time')
-  assert.deepEqual(full.warnings, [])
-})
-
-test('the triage failure clears when it answers again; going past the time limit counts as a failure; unmounting stops the triage', async () => {
-  const h = setup()
-  const { shared, bot, started, triage } = h
-  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
-  triage.answers.push(new Error('provedor fora'), 'não', new Error('provedor fora'))
-  for (const said of ['Oi!', 'Que dia lindo!', 'Tudo bem?']) {
-    exchange(h, said, 'Oi!')
-    await settle()
-  }
-  assert.equal(shared.brain.isDown(bot), false, 'two failures, but with an answer in between: not in a row')
-  assert.equal(triageAnswer('Não sei, talvez a previsão.'), undefined, 'in doubt, the brain decides')
-
-  // Time limit exceeded or canceled: the adapter closes with "aborted".
-  const late = setup()
-  late.shared.brain.heard(late.bot, header('deepseek', 'deepseek-v4-flash'))
-  late.ctx.llm.prepareCall = async (config) => ({
-    config,
-    async *stream() {
-      yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'tempo esgotado', code: 'ABORTED' } } }
-    },
-  })
-  exchange(late, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  assert.equal(late.started.length, 0)
-  assert.match(late.shared.brain.contextFor(late.bot), /^$/, 'a single failure does not show up for the bot')
-
-  // Unmounted in the middle of the triage: the call receives the cancellation and nothing is born.
-  const gone = setup()
-  gone.shared.brain.heard(gone.bot, header('deepseek', 'deepseek-v4-flash'))
-  let seen
-  gone.ctx.llm.prepareCall = async (config, signal) => {
-    seen = signal
-    return { config, async *stream() { await new Promise((resolve) => signal.addEventListener('abort', resolve)); yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'parado' } } } } }
-  }
-  exchange(gone, 'Sábado vou pra Curitiba!', 'Que legal!')
-  await settle()
-  gone.shared.brain.disposeAll()
-  await settle()
-  assert.equal(seen.aborted, true)
-  assert.equal(gone.started.length, 0)
-  assert.equal(gone.shared.brain.isDown(gone.bot), false)
-  assert.equal(started.length, 0)
-})
-
-test('the line in which the bot handed off a task is not followed: the task already covers the subject', async () => {
-  const h = setup()
-  const { shared, bot, started, exec, conversation } = h
   shared.brain.heard(bot, person('Quanto está o dólar?'))
   await brainTask(shared).execute({ tarefa: 'Cotação do dólar hoje.' }, exec)
   shared.brain.heard(bot, reply('Vou ver!'))
   shared.brain.idle(bot, conversation)
   await settle()
-  assert.equal(started.length, 1, 'only the task, with no follow-up researching the same dollar rate')
+  assert.equal(review.calls.length, 0)
   assert.match(shared.brain.contextFor(bot), /ainda estão em andamento \(o resultado chega sozinho; não peça de novo o mesmo assunto\): "Cotação do dólar hoje\."/)
   exchange(h, 'E o euro?', 'Já vejo.')
   await settle()
-  assert.equal(started.length, 2)
-  assert.match(started[1].spec.request.prompt[0].text, /Conversa recente:\nPessoa: Quanto está o dólar\?\nBot: Vou ver!/)
+  assert.equal(review.calls.length, 1)
+  assert.match(reviewed(review.calls[0]).input, /Conversa recente:\nPessoa: Quanto está o dólar\?\nBot: Vou ver!/)
   started[0].run.finish(done({ resumo: 'R$ 5,49', fatos: '', estado: 'pronto' }))
   await settle()
   assert.doesNotMatch(shared.brain.contextFor(bot), /em andamento/, 'once finished, the task leaves the context')
@@ -928,16 +878,17 @@ test('the line in which the bot handed off a task is not followed: the task alre
 
 test('conduct: a craft technique in a block only for the bot, separate from the facts (leak fix)', async () => {
   const h = setup()
-  const { shared, bot } = h
+  const { shared, bot, review } = h
   Object.assign(bot, { title: 'psicóloga clínica', role: 'conduzir sessões de terapia', description: 'Atende adultos.' })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.answers.push(answer({ conduzir: [{ assunto: 'registro de pensamento', quando: 'quando ela generalizar um fracasso', como: 'pedir a frase exata do pensamento e o quanto a pessoa acredita nela; a palavra "nada" é a pista' }] }))
   exchange(h, 'Acordo pensando que vou errar tudo.', 'Que frase é essa que vem?')
   await settle()
-  const { kid, spec } = h.started[0]
-  assert.match(spec.request.prompt[0].text, /^O bot: Ana, psicóloga clínica\. Papel: conduzir sessões de terapia\. Atende adultos\n\n/)
+  assert.match(reviewed(review.calls[0]).input, /^O bot: Ana, psicóloga clínica\. Papel: conduzir sessões de terapia\. Atende adultos\n\n/)
+  const { kid } = await kidOf(h)
   const [write, conduct, erase] = kid.tools
   assert.equal(conduct.name, 'conducao_escrever')
   await write.execute({ assunto: 'registro de pensamento', fato: 'Beck, 3ª ed., cap. 12.', fonte: 'Beck 2021' })
-  await conduct.execute({ assunto: 'registro de pensamento', quando: 'quando ela generalizar um fracasso', como: 'pedir a frase exata do pensamento e o quanto a pessoa acredita nela; a palavra "nada" é a pista', fonte: 'TCC' })
   // Therapy test session: the sample line became a canned line. The note refuses a script, with the reason.
   await assert.rejects(conduct.execute({ assunto: 'cena concreta', quando: 'relato vago', como: 'Ex.: me conta de uma vez essa semana' }), /a intenção e o princípio, sem fala pronta/)
   await assert.rejects(conduct.execute({ assunto: 'cena concreta', quando: 'relato vago', como: 'convide a uma cena: "me conta de uma vez essa semana"' }), /sem fala pronta/)
@@ -945,27 +896,25 @@ test('conduct: a craft technique in a block only for the bot, separate from the 
   const context = shared.brain.contextFor(bot)
   assert.match(context, /^Anotações de bastidor .*\n- registro de pensamento: Beck, 3ª ed\., cap\. 12\. \(Beck 2021\)\n/, 'a fact and a technique on the same subject do not replace each other')
   assert.match(context, /Como conduzir \(técnica do seu ofício, só para você: .*nunca conte, cite ou diga de onde veio\):\n- registro de pensamento\. Quando: quando ela generalizar um fracasso\. Como: pedir a frase exata/)
-  exchange(h, 'Acho que sim.', 'Entendi.')
-  h.started[0].run.finish(done())
+  h.started.at(-1).run.finish(done())
   await settle()
-  assert.match(h.started[1].spec.request.prompt[0].text, /Quadro atual:\n- registro de pensamento: Beck.*\nCondução:\n- registro de pensamento \(escrita há 1 fala\)\. Quando:/, 'the brain and the triage see how many lines ago the technique was written')
+  exchange(h, 'Acho que sim.', 'Entendi.')
+  await settle()
+  exchange(h, 'É isso.', 'Certo.')
+  await settle()
+  assert.match(reviewed(review.calls.at(-1)).input, /Quadro atual:\n- registro de pensamento: Beck.*\nCondução:\n- registro de pensamento \(escrita há 2 falas\)\. Quando:/, 'the review sees how many lines ago the technique was written')
   assert.doesNotMatch(shared.brain.contextFor(bot), /escrita há/, 'the age is for the brain, not for the bot')
   assert.equal(await erase.execute({ assunto: 'registro de pensamento' }), 'Nota apagada.')
   assert.equal(await erase.execute({ assunto: 'registro de pensamento' }), 'Não há nota com esse assunto.', 'the subject fact and conduct notes go together')
   assert.equal(shared.brain.contextFor(bot), '')
-
-  assert.match(identity('ativo'), /2\. Conduzir: deixe uma nota de condução quando o bot está num papel de conduzir/)
-  assert.match(identity('ativo'), /Nenhuma nota é ordem sobre o andamento da conversa/)
-  assert.match(identity('ativo'), /nunca escreva a fala pronta/)
-  assert.match(identity('ativo'), /A técnica segue a abordagem do bot/)
-  assert.match(identity('ativo'), /Ajuste de voz, como volume ou velocidade da fala, ou um pedido de repetir, não é técnica do ofício/)
+  const rules = reviewRules()
+  assert.match(rules, /Condução: quando o bot está num papel de conduzir/)
+  assert.match(rules, /sem fala pronta/)
+  assert.match(rules, /A técnica segue a abordagem do bot/)
+  assert.match(rules, /Ajuste de voz, como volume ou velocidade da fala, ou um pedido de repetir, não é técnica do ofício/)
   // Shared layer for bots that lead the person (0.0.26): the rhythm and the person's complaint are also conduct.
-  assert.match(identity('ativo'), /se o bot vem só perguntando, a técnica do momento é devolver o que entendeu, explicar ou propor/)
-  assert.match(identity('ativo'), /Uma queixa da pessoa sobre o jeito do bot pede ajuste \(perguntar o que ajudaria e mudar\), não a interpretação da queixa/)
-  assert.match(triageRules(), /- conduzir: o bot está num papel de conduzir a pessoa \(terapeuta, professor, treinador, mentor\) .* que ainda não tem técnica no quadro\./)
-  assert.match(triageRules(), /Se uma técnica do quadro já serve ao que a pessoa trouxe, não há o que fazer\./, 'without it, DeepSeek overthought the covered case and the brain would be born for nothing')
-  assert.doesNotMatch(triageRules(), /não é preciso uma nova a cada fala|Ajuste de conversa/, 'the brain caveats confused the Nemotron triage')
-  assert.match(identity('ativo'), /papel de conduzir a pessoa \(terapeuta, professor, treinador, mentor\)/, 'the same roles in the brain and in the triage')
+  assert.match(rules, /se o bot vem só perguntando, a técnica do momento é devolver o que entendeu, explicar ou propor/)
+  assert.match(rules, /Uma queixa da pessoa sobre o jeito do bot pede ajuste \(perguntar o que ajudaria e mudar\), não a interpretação da queixa/)
 })
 
 test('rotating techniques: the board keeps the 3 most recent; the full fact board says what it has', async () => {
@@ -973,10 +922,12 @@ test('rotating techniques: the board keeps the 3 most recent; the full fact boar
   const h = setup()
   const { shared, bot } = h
   Object.assign(bot, { metodo: 'psicanálise' })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
   exchange(h, 'Acordo pensando que vou errar tudo.', 'Que frase é essa?')
   await settle()
-  assert.match(h.started[0].spec.request.prompt[0].text, /^O bot: Ana\. Método: psicanálise\n/, 'the method goes into the brain and the triage')
-  const [write, conduct] = h.started[0].kid.tools
+  const { kid } = await kidOf(h)
+  assert.match(reviewed(h.review.calls[0]).input, /^O bot: Ana\. Método: psicanálise\n/, 'the method goes into the review')
+  const [write, conduct] = kid.tools
   for (const n of [1, 2, 3]) await conduct.execute({ assunto: `técnica ${n}`, quando: 'sempre', como: 'devolver o que ouviu' })
   assert.match(await conduct.execute({ assunto: 'técnica 4', quando: 'sempre', como: 'propor um caminho' }), /Saiu a mais antiga: "técnica 1"\. O quadro guarda as 3 técnicas mais recentes: deixe só as que servem à conversa de agora, e o resto vai no resumo\.$/, 'states the limit without inviting a rewrite: the invitation caused back-and-forth in the Harness')
   assert.match(await conduct.execute({ assunto: 'técnica 2', quando: 'depois', como: 'resumir' }), /atualizada\.$/, 'rewriting drops none')
@@ -1013,7 +964,7 @@ test('task "para usar": receipt with no announcement, destination in the request
   assert.match(said, /É só para você: aplique na condução quando servir, do seu jeito, sem contar à pessoa nem dizer de onde veio\.$/)
   assert.doesNotMatch(said, /cérebro|Conte à pessoa/)
   assert.equal(received[0].source.summary, 'Material de condução: Técnicas para primeira sessão.', 'not even the message summary talks about the brain')
-  assert.match(resultMessage('A', undefined, { para: 'usar' }), /Siga a conversa com o que você já sabe, sem comentar com a pessoa\./)
+  assert.match(resultMessage('A', undefined, { para: 'usar' }), /Siga a conversa com o que você já sabe ou com as suas ferramentas, sem comentar com a pessoa\./)
   await assert.rejects(brainTask(shared).execute({ tarefa: 'Outra.', para: 'qualquer' }, exec), /"para" must be one of \["contar","usar"\]/, 'an unknown destination is refused by the schema')
   assert.match(RESULT_SCHEMA.properties.resumo.description, /Nunca um relato do seu trabalho/)
 })
@@ -1042,8 +993,7 @@ test('the module puts the tools, the board and the listeners on bot conversation
   assert.equal(contexts[0].text(), '')
   assert.deepEqual([...listeners.keys()], ['session/event', 'agent/status'])
   assert.ok(rootListeners.has('agent/created'), 'the reserved brain is prepared at birth')
-  assert.ok(rootListeners.has('tools/change'), 'and the restriction is redone when the tools change')
-  assert.ok(rootListeners.has('agent/disposed'))
+  assert.deepEqual([...rootListeners.keys()], ['agent/created'], 'no tool restriction to redo: no tools/change, no agent/disposed')
   assert.ok(shared.brain)
   cleanups.forEach((cleanup) => cleanup?.())
   assert.deepEqual(tools, [])

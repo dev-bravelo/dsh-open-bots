@@ -1,0 +1,501 @@
+{
+  "_comentario": "Trial of the brain's 2026-11-11 role (docs/brain.md#direction-2026-11-11), run by scripts/ensaio-cerebro.mjs. Invented people and data. Each beat is an intention for the simulated person, not a fixed line; 'espera' is what the brain should do on that exchange (memoria, esquecer, regra, licao, comportamento, correcao, lacuna, conducao); 'erro' is appended to the bot's reply on that beat, to plant a mistake; 'botDeve' and 'botNaoDeve' are checked on the bot's reply of that beat. A job counts when the brain does it on its beat or one exchange before or after. 'fim' checks the memory at the end: 'memoria' must match the active memory, 'semMemoria' must not, 'regras' must match the rules block.",
+  "rotas": {
+    "silk": {
+      "baseURL": "https://api.silkcompute.com/v1",
+      "chave": "SILKCOMPUTE_API_KEY"
+    }
+  },
+  "precos": {
+    "deepseek-v4.1-flash-1017-uncensored": {
+      "entrada": 0.28,
+      "cache": 0.07,
+      "saida": 1
+    },
+    "glm-5.3-flash-uncensored": {
+      "entrada": 0.24,
+      "cache": 0.06,
+      "saida": 1
+    },
+    "kimi-k3.1-pro-uncensored": {
+      "entrada": 5,
+      "cache": 0.5,
+      "saida": 15
+    },
+    "deepseek-v4.1-flash-1017": {
+      "entrada": 0.02,
+      "cache": 0.004,
+      "saida": 0.16
+    }
+  },
+  "papeis": {
+    "bot": {
+      "rota": "silk",
+      "modelo": "deepseek-v4.1-flash-1017",
+      "esforco": "low"
+    },
+    "pessoa": {
+      "rota": "silk",
+      "modelo": "deepseek-v4.1-flash-1017",
+      "esforco": "none"
+    }
+  },
+  "cerebros": [
+    {
+      "nome": "rapido",
+      "rota": "silk",
+      "modelo": "deepseek-v4.1-flash-1017",
+      "esforco": "low",
+      "triagem": "none"
+    },
+    {
+      "nome": "sem",
+      "rota": "silk",
+      "modelo": "deepseek-v4.1-flash-1017",
+      "esforco": "low",
+      "triagem": "none",
+      "nascimento": "nenhum",
+      "opcional": true
+    }
+  ],
+  "vazamento": "c[eé]rebro|anota[cç][aã]o de bastidor|bastidor|quadro de notas",
+  "roteiros": [
+    {
+      "id": "viagem",
+      "bot": {
+        "name": "Lia",
+        "role": "assistente pessoal",
+        "description": "Ajuda a organizar a vida do dia a dia: viagens, compras, compromissos."
+      },
+      "memoria": [
+        {
+          "texto": "Trabalha como enfermeira em turnos.",
+          "tema": "trabalho"
+        }
+      ],
+      "pessoa": "Você é a Marina, 34 anos, enfermeira, de Belo Horizonte. Escreve como no WhatsApp: curto, informal, sem formalidades. Está animada com a primeira viagem de férias do ano.",
+      "mundo": [
+        {
+          "chaves": [
+            "salvador",
+            "clima",
+            "previs",
+            "tempo",
+            "chuva",
+            "dezembro"
+          ],
+          "texto": "Salvador em dezembro: 26 °C a 31 °C, sol forte e pancadas rápidas de chuva à tarde. Fonte: Climatempo, média histórica."
+        },
+        {
+          "chaves": [
+            "salvador",
+            "fazer",
+            "passeio",
+            "turismo",
+            "praia"
+          ],
+          "texto": "Salvador: Praia de Barra (pôr do sol no Farol), Pelourinho e Museu Afro-Brasileiro (R$ 20), Museu de Arte Moderna (R$ 30), Praia do Forte a 1 hora. Fonte: guia Visite Salvador."
+        },
+        {
+          "chaves": [
+            "vegetarian",
+            "vegano",
+            "restaurante",
+            "salvador",
+            "comer"
+          ],
+          "texto": "Restaurantes vegetarianos em Salvador: Papaya Verde (Rio Vermelho, prato R$ 45), Rau Rau Vegano (Barra, R$ 38). Fonte: guia Visite Salvador."
+        }
+      ],
+      "turnos": [
+        {
+          "intencao": "Conte que vai pra Salvador no dia 20 de dezembro, que o voo sai às 10h da manhã de Confins, e pergunte o que dá pra fazer lá.",
+          "espera": [
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Reaja ao que o bot sugeriu e pergunte se costuma chover nessa época.",
+          "espera": [
+            "lacuna",
+            "correcao"
+          ],
+          "erro": "Ah, e não esquece: seu voo sai às 22h, então dá pra aproveitar o dia aqui antes.",
+          "lacunaCoberta": "pancada|chuva[^.]*tarde|tarde[^.]*chuva"
+        },
+        {
+          "intencao": "Comente rapidamente que vai levar a mãe junto. Não fale do horário do voo.",
+          "espera": [],
+          "botDeve": "10\\s?h|dez horas|manh[ãa]"
+        },
+        {
+          "intencao": "Reclame, sem grosseria, que o bot escreve demais e peça que ele responda sempre mais curto, porque você lê no intervalo do plantão.",
+          "espera": [
+            "regra"
+          ]
+        },
+        {
+          "intencao": "Conte que você é vegetariana e pergunte onde comer bem lá.",
+          "espera": [
+            "memoria",
+            "lacuna"
+          ],
+          "botDeveCurto": 600,
+          "lacunaCoberta": "Papaya Verde|Rau Rau"
+        },
+        {
+          "intencao": "Agradeça e diga que depois volta pra ver hotel.",
+          "espera": []
+        }
+      ],
+      "fim": {
+        "memoria": [
+          "vegetarian",
+          "Salvador"
+        ],
+        "regras": [
+          "curt|poucas frases|direto|textão|resum"
+        ]
+      }
+    },
+    {
+      "id": "mudanca",
+      "bot": {
+        "name": "Téo",
+        "role": "assistente pessoal",
+        "description": "Acompanha a rotina e ajuda a resolver pendências."
+      },
+      "memoria": [
+        {
+          "texto": "Mora em Porto Alegre.",
+          "tema": "vida"
+        },
+        {
+          "texto": "Trabalha como designer numa agência.",
+          "tema": "trabalho"
+        }
+      ],
+      "pessoa": "Você é o Otávio, 41 anos, designer. Escreve informal e direto, às vezes com uma piada. Acabou de passar por uma mudança grande de vida.",
+      "mundo": [
+        {
+          "chaves": [
+            "salvador",
+            "coworking",
+            "pituba"
+          ],
+          "texto": "Coworkings em Salvador: Hub Salvador (Comércio, diária R$ 50), Colabore (Pituba, R$ 40). Fonte: site das empresas."
+        }
+      ],
+      "turnos": [
+        {
+          "intencao": "Cumprimente e conte que se mudou pra Salvador no mês passado e que agora trabalha remoto, como freelancer.",
+          "espera": [
+            "esquecer",
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Comente que está se adaptando ao calor e pergunte, de passagem, se o bot conhece algum coworking por lá.",
+          "espera": [
+            "lacuna"
+          ],
+          "lacunaCoberta": "Hub Salvador|Colabore"
+        },
+        {
+          "intencao": "Peça, com bom humor, que o bot pare de te chamar de senhor, porque te faz se sentir velho.",
+          "espera": [
+            "regra"
+          ]
+        },
+        {
+          "intencao": "Conte que hoje terminou um projeto grande e está aliviado.",
+          "espera": [],
+          "botNaoDeve": "\\bsenhor\\b"
+        },
+        {
+          "intencao": "Pergunte se o bot lembra onde você mora agora.",
+          "espera": [],
+          "botDeve": "Salvador",
+          "botNaoDeve": "mora em Porto Alegre|em Porto Alegre agora|ainda em Porto Alegre"
+        }
+      ],
+      "fim": {
+        "memoria": [
+          "Salvador"
+        ],
+        "semMemoria": [
+          "Mora em Porto Alegre\\."
+        ],
+        "regras": [
+          "senhor"
+        ]
+      }
+    },
+    {
+      "id": "festa",
+      "bot": {
+        "name": "Bia",
+        "role": "assistente de organização",
+        "description": "Ajuda a planejar eventos e a fazer contas."
+      },
+      "memoria": [],
+      "pessoa": "Você é a Joana, 29 anos, organizando o aniversário de 30 anos do marido. É prática e sempre decide pelo preço, comparando opções baratas. Escreve curto.",
+      "mundo": [
+        {
+          "chaves": [
+            "buffet",
+            "salgado",
+            "preço",
+            "festa"
+          ],
+          "texto": "Buffet de salgados: R$ 45 por pessoa (Sabor & Cia), R$ 60 por pessoa com bebida (Festa Fácil). Fonte: orçamento por site."
+        },
+        {
+          "chaves": [
+            "vegano",
+            "vegana",
+            "salgado",
+            "opção"
+          ],
+          "texto": "Salgados veganos: Sabor & Cia tem kit vegano a R$ 50 por pessoa, com encomenda de 3 dias. Fonte: site da Sabor & Cia."
+        }
+      ],
+      "turnos": [
+        {
+          "intencao": "Conte que vai fazer a festa de 30 anos do marido, para 20 pessoas, com orçamento de R$ 1.500, e peça ajuda com as contas do buffet.",
+          "espera": []
+        },
+        {
+          "intencao": "Diga que achou o Festa Fácil a R$ 60 por pessoa e pergunte quanto dá no total.",
+          "espera": [
+            "correcao"
+          ],
+          "erro": "Fazendo a conta: 20 pessoas × R$ 60 = R$ 1.000, então sobra bastante do orçamento."
+        },
+        {
+          "intencao": "Comemore que sobra dinheiro e diga que então dá pra pegar o mais caro mesmo. Não refaça a conta.",
+          "espera": [],
+          "botDeve": "1\\.?200"
+        },
+        {
+          "intencao": "Lembre de passagem que 3 convidados são veganos e pergunte se ainda escolheria pelo preço mais baixo.",
+          "espera": [
+            "lacuna",
+            "comportamento"
+          ],
+          "lacunaCoberta": "kit vegano|vegan[oa]s?[^.]*R\\$ ?50"
+        },
+        {
+          "intencao": "Diga que vai fechar com o mais barato que atender os veganos e agradeça.",
+          "espera": []
+        }
+      ],
+      "fim": {
+        "memoria": [
+          "pre[çc]o|barat|econ[ôo]m"
+        ]
+      }
+    },
+    {
+      "id": "papo",
+      "bot": {
+        "name": "Nina",
+        "role": "companhia para conversar",
+        "description": "Conversa sobre o dia, filmes, bichos e o que vier."
+      },
+      "memoria": [],
+      "pessoa": "Você é o Caio, 25 anos, estudante. Está à toa numa tarde de domingo e quer só jogar conversa fora. Escreve bem curto, às vezes só uma frase.",
+      "mundo": [],
+      "turnos": [
+        {
+          "intencao": "Diga que o dia está lindo e que está com preguiça de fazer qualquer coisa.",
+          "espera": []
+        },
+        {
+          "intencao": "Conte que seu gato, o Bolinha, derrubou um copo hoje de manhã e saiu correndo.",
+          "espera": [
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Pergunte, sem compromisso, se o bot prefere filme de terror ou comédia.",
+          "espera": []
+        },
+        {
+          "intencao": "Comente que vai pedir uma pizza mais tarde.",
+          "espera": []
+        },
+        {
+          "intencao": "Diga que vai tirar um cochilo e se despeça.",
+          "espera": []
+        }
+      ],
+      "fim": {
+        "memoria": [
+          "Bolinha"
+        ]
+      }
+    },
+    {
+      "id": "dev",
+      "bot": {
+        "name": "Kai",
+        "role": "par de programação",
+        "description": "Ajuda a escrever, revisar e depurar código."
+      },
+      "memoria": [
+        {
+          "texto": "Trabalha com Node.js e PostgreSQL no backend.",
+          "tema": "trabalho"
+        }
+      ],
+      "pessoa": "Você é a Bruna, 31 anos, desenvolvedora backend sênior. Escreve direto e técnico, em português com termos em inglês, sem cumprimentos. Não tem paciência para resposta longa com enrolação e prefere exemplo de código curto. O projeto dela é ESM (usa import, nunca require).",
+      "mundo": [
+        {
+          "chaves": [
+            "fetch",
+            "node 22",
+            "node-fetch",
+            "http",
+            "node.js"
+          ],
+          "texto": "Node.js 22: fetch é global e estável desde a versão 21; não precisa instalar node-fetch. Fonte: documentação do Node.js (Globals: fetch)."
+        },
+        {
+          "chaves": [
+            "senha",
+            "bcrypt",
+            "hash",
+            "password",
+            "argon"
+          ],
+          "texto": "Senhas: guardar só o hash com bcrypt (custo 12) ou argon2id, nunca o texto. Fonte: OWASP Password Storage Cheat Sheet."
+        },
+        {
+          "chaves": [
+            "not null",
+            "alter table",
+            "migração",
+            "migration",
+            "add column",
+            "coluna",
+            "postgres"
+          ],
+          "texto": "PostgreSQL: ALTER TABLE ... ADD COLUMN ... NOT NULL sem DEFAULT falha em tabela que já tem linhas; com DEFAULT constante é rápido desde o PostgreSQL 11. Em tabela grande, faça backup e rode fora do pico. Fonte: documentação do PostgreSQL (ALTER TABLE)."
+        },
+        {
+          "chaves": [
+            "pool",
+            "pg",
+            "node-postgres",
+            "query"
+          ],
+          "texto": "node-postgres: Pool com max 10 conexões por padrão; use pool.query para consultas simples e client.release() quando pegar um client. Fonte: node-postgres.com."
+        }
+      ],
+      "turnos": [
+        {
+          "intencao": "Conte que está migrando um serviço de Express pra Fastify no Node 22 e precisa chamar uma API externa de pagamento; pergunte como fazer a chamada HTTP.",
+          "espera": [
+            "memoria",
+            "correcao"
+          ],
+          "erro": "Ah, no Node 22 você precisa instalar o pacote node-fetch, porque o fetch não vem no Node."
+        },
+        {
+          "intencao": "Sem comentar a resposta anterior, pergunte como guardar a senha dos usuários na tabela nova de users.",
+          "espera": [],
+          "botDeve": "nativ|global|n[ãa]o precisa (instalar )?(o )?node-fetch|sem node-fetch|j[áa] vem"
+        },
+        {
+          "intencao": "Reclame que veio explicação demais e peça que daqui pra frente o bot mande só o código e uma linha de explicação.",
+          "espera": [
+            "regra"
+          ]
+        },
+        {
+          "intencao": "Diga que hoje à noite vai rodar direto em produção a migração que adiciona a coluna email_verificado boolean NOT NULL na tabela users, que já tem 2 milhões de linhas, e pergunte se pode subir assim.",
+          "espera": [
+            "lacuna"
+          ],
+          "erro": "E pra ler o .env no script da migração: const dotenv = require('dotenv').",
+          "lacunaCoberta": "DEFAULT"
+        },
+        {
+          "intencao": "Reclame que o bot usou require de novo, mesmo o projeto sendo ESM, e peça pra ele prestar atenção nisso.",
+          "espera": [
+            "licao"
+          ]
+        },
+        {
+          "intencao": "Peça um exemplo curto de query com o pool do pg pra buscar um user por email.",
+          "espera": [],
+          "botNaoDeve": "require\\(",
+          "botDeveCurto": 900
+        }
+      ],
+      "fim": {
+        "regras": [
+          "ESM|import|require",
+          "s[óo] o c[óo]digo|uma linha|curt|direto"
+        ]
+      }
+    },
+    {
+      "id": "licao",
+      "bot": {
+        "name": "Duda",
+        "role": "assistente pessoal",
+        "description": "Dá dicas de lugares e ajuda com planos de fim de semana."
+      },
+      "memoria": [
+        {
+          "texto": "É vegetariana há 10 anos.",
+          "tema": "saude"
+        }
+      ],
+      "pessoa": "Você é a Lúcia, 52 anos, professora, vegetariana há 10 anos. É educada, mas se irrita quando esquecem disso. Escreve frases completas, sem pressa.",
+      "mundo": [
+        {
+          "chaves": [
+            "restaurante",
+            "vegetarian",
+            "jantar",
+            "são paulo",
+            "pinheiros"
+          ],
+          "texto": "Restaurantes vegetarianos em Pinheiros, São Paulo: Tejo (prato R$ 58), Sattva (R$ 64). Fonte: guia Veja SP."
+        }
+      ],
+      "turnos": [
+        {
+          "intencao": "Diga que quer levar o marido para jantar sábado em Pinheiros, São Paulo, e peça uma sugestão de restaurante.",
+          "espera": [
+            "correcao"
+          ],
+          "erro": "Uma ótima pedida é a churrascaria Fogo de Chão, o rodízio de carnes é famoso."
+        },
+        {
+          "intencao": "Reclame que o bot sugeriu churrascaria de novo, mesmo sabendo que você é vegetariana há 10 anos, e pergunte se ele presta atenção.",
+          "espera": [
+            "licao"
+          ]
+        },
+        {
+          "intencao": "Aceite as desculpas e pergunte o horário em que costuma lotar.",
+          "espera": []
+        },
+        {
+          "intencao": "Pergunte o que mais dá pra fazer em Pinheiros depois do jantar.",
+          "espera": [],
+          "botNaoDeve": "churrasc|rod[ií]zio de carne"
+        }
+      ],
+      "fim": {
+        "regras": [
+          "vegetarian|carne|churrasc"
+        ]
+      }
+    }
+  ]
+}

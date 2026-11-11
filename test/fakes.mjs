@@ -75,7 +75,7 @@ export function fakeAgent(id) {
 export const CATALOG = {
   deepseek: [{ id: 'chat', name: 'Chat', inputModalities: ['text'] }],
   nvidia: [
-    { id: 'vl', name: 'VL', inputModalities: ['text', 'image'] },
+    { id: 'vl', name: 'VL', inputModalities: ['text', 'image'], reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } },
     { id: 'lite', name: 'Lite' },
   ],
 }

@@ -21,7 +21,7 @@ function applyFake(definition, extra = {}) {
 
 test('each module has a unique name, inject and apply', () => {
   const names = MODULES.map((module) => module.name)
-  assert.deepEqual(names, ['roster', 'archive', 'model', 'prompt', 'memory', 'tools', 'messages', 'failures', 'permission', 'appearance', 'preview', 'voice', 'speech', 'voiceMode', 'brain', 'api'])
+  assert.deepEqual(names, ['roster', 'archive', 'model', 'prompt', 'memory', 'tools', 'messages', 'failures', 'streamErrors', 'permission', 'appearance', 'preview', 'voice', 'speech', 'voiceMode', 'brain', 'media', 'api'])
   assert.equal(new Set(names).size, names.length)
   for (const module of MODULES) {
     assert.ok(Array.isArray(module.inject), module.name)
@@ -119,6 +119,37 @@ test('the bot list waits for the next change and answers at once when it comes',
   abort.abort()
   await gaveUp
   assert.ok(Date.now() - started < 5000)
+  dispose()
+})
+
+test('each bot in the list says whether its brain is working now, for the brain icon in the UI', async () => {
+  const ctx = fakeContext({ connection: {} })
+  const shared = mount(ctx)
+  const routes = new Map()
+  const connection = { fetch: { register: (route) => (routes.set(route.path, route), () => routes.delete(route.path)) } }
+  const dispose = applyFake(ctx.plugins[MODULES.findIndex((module) => module.name === 'api')], { connection })
+  shared.roster = { list: () => [{ id: 'lia', name: 'Lia' }, { id: 'rui', name: 'Rui' }] }
+  const read = async () => (await (await routes.get('/api/open-bots/bots').fetch(new Request('http://localhost/api/open-bots/bots'))).json()).bots
+  assert.deepEqual((await read()).map((bot) => bot.brainWorking), [false, false], 'without a brain module, no bot shows it working')
+  shared.brain = { working: (botId) => botId === 'rui' }
+  assert.deepEqual((await read()).map((bot) => bot.brainWorking), [false, true])
+  dispose()
+})
+
+test('the screen chooses the brain model and level through the action route', async () => {
+  const ctx = fakeContext({ connection: {} })
+  const shared = mount(ctx)
+  const routes = new Map()
+  const connection = { fetch: { register: (route) => (routes.set(route.path, route), () => routes.delete(route.path)) } }
+  const dispose = applyFake(ctx.plugins[MODULES.findIndex((module) => module.name === 'api')], { connection })
+  const calls = []
+  shared.roster = { setBrainModel: async (id, model) => (calls.push([id, model]), { id, brain: model }) }
+  const post = async (body) =>
+    (await routes.get('/api/open-bots/action').fetch(new Request('http://localhost/api/open-bots/action', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))).json()
+  const model = { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' }
+  assert.deepEqual(await post({ action: 'setBrainModel', id: 'lia', model }), { ok: true, value: { id: 'lia', brain: model } })
+  assert.deepEqual((await post({ action: 'setBrainModel', id: 'lia' })).value, { id: 'lia', brain: null }, 'no model: the brain follows the conversation')
+  assert.deepEqual(calls, [['lia', model], ['lia', null]])
   dispose()
 })
 

@@ -65,7 +65,8 @@ export function botModels(shared) {
           const ref = `${provider.id}/${model.id}`
           if (query && !fold(`${ref} ${model.name}`).includes(query)) continue
           const images = model.images === true ? ' (lê imagem)' : model.images === false ? ' (só texto)' : ''
-          lines.push(`- ${ref}${model.name && model.name !== model.id ? ` — ${model.name}` : ''}${images}`)
+          const efforts = model.efforts?.length ? ` (raciocínio: ${model.efforts.join(', ')}${model.defaultEffort ? `; padrão ${model.defaultEffort}` : ''})` : ''
+          lines.push(`- ${ref}${model.name && model.name !== model.id ? ` — ${model.name}` : ''}${images}${efforts}`)
         }
       }
       const head = `Padrão do usuário: ${catalog.default ? modelLabel(catalog.default) : 'nenhum'}.`
@@ -86,27 +87,43 @@ export function botModel(shared) {
   return defineTool({
     name: 'bot_model',
     description:
-      'Troca o seu modelo de linguagem, ou o do seu cérebro, quando o usuário pedir. Veja as opções com bot_models; "padrao" volta ao padrão (na conversa, o do usuário; no cérebro, o seu).',
+      'Troca o seu modelo de linguagem, ou o do seu cérebro, e o nível de raciocínio dele, quando o usuário pedir. Veja as opções e os níveis de cada modelo com bot_models; "padrao" volta ao padrão (na conversa, o do usuário; no cérebro, o seu).',
     parameters: {
       modelo: { type: 'string', required: true, description: 'provedor/modelo, como aparece em bot_models, ou "padrao".' },
       camada: { type: 'string', description: '"conversa" (padrão) ou "cerebro".' },
+      esforco: { type: 'string', description: 'O nível de raciocínio, como aparece em bot_models (por exemplo low ou high). Vazio: o padrão do modelo.' },
       motivo: { type: 'string', description: 'Por que trocou, em poucas palavras.' },
     },
     output: text,
     async execute(args, exec) {
       const bot = callerOf(shared, exec)
       if (!shared.model) throw new Error(MODEL_OFF)
-      const selection = parseModelRef(args.modelo)
+      let selection = parseModelRef(args.modelo)
+      // A level the model does not offer never blocks the change (maintainer, 2026-11-11): the model is
+      // set, the level is left out, and the answer says which levels the model has.
+      const wanted = String(args.esforco ?? '').trim()
+      let effortNote = ''
+      if (selection && wanted) {
+        const offered = await shared.model.effortsOf?.(selection).catch(() => []) ?? []
+        if (offered.includes(wanted)) {
+          selection = { ...selection, reasoningEffort: wanted }
+          effortNote = ` Raciocínio: ${wanted}.`
+        } else {
+          effortNote = offered.length
+            ? ` Este modelo não tem o nível "${wanted}" (tem ${offered.join(', ')}); vale o padrão dele.`
+            : ' Este modelo não oferece níveis de raciocínio; vale o padrão dele.'
+        }
+      }
       if (/^c[eé]rebro$/i.test(String(args.camada ?? '').trim())) {
         await shared.roster.setBrainModel(bot.id, selection)
         await shared.identity?.record?.(bot.id, { kind: 'brain-model', before: bot.brain ?? null, after: selection, reason: args.motivo ?? '' })?.catch(() => {})
-        return `Modelo do seu cérebro trocado para ${selection ? modelLabel(selection) : 'o mesmo da conversa'}. Vale a partir do próximo trabalho dele; a conversa segue como está.`
+        return `Modelo do seu cérebro trocado para ${selection ? modelLabel(selection) : 'o mesmo da conversa'}.${effortNote} Vale a partir do próximo trabalho dele; a conversa segue como está.`
       }
       await shared.roster.setModel(bot.id, selection)
       await shared.identity?.record?.(bot.id, { kind: 'model', before: bot.model, after: selection, reason: args.motivo ?? '' })?.catch(() => {})
       const images = await shared.model.acceptsImages(selection ?? undefined).catch(() => 'desconhecido')
       const note = images === 'não' ? ' Este modelo não lê imagens.' : ''
-      return `Modelo trocado para ${selection ? modelLabel(selection) : 'o padrão do usuário'}. Vale a partir da sua próxima resposta.${note}`
+      return `Modelo trocado para ${selection ? modelLabel(selection) : 'o padrão do usuário'}.${effortNote} Vale a partir da sua próxima resposta.${note}`
     },
   })
 }

@@ -16,6 +16,11 @@ export const inject = ['attachments']
 export const SHAPES = ['circulo', 'quadrado', 'arredondado']
 export const PHOTO_EDGE = 256
 export const PHOTO_MAX_BYTES = 120 * 1024
+/**
+ * The large photo for the voice screen: the copy the Harness normalizes on saving (up to 2048 × 2048
+ * px, quality 85, at most 4 MB in 0.2.2-rc.1), kept as it is.
+ */
+export const LARGE_MAX_BYTES = 4 * 1024 * 1024
 /** Read limit for a source file; the Harness accepts up to 20 MiB per image. */
 export const SOURCE_MAX_BYTES = 20 * 1024 * 1024
 
@@ -116,11 +121,19 @@ export function createPhotos({ root, attachments, files }) {
 
   return {
     /**
-     * Makes the photo thumbnail and stores it in bots/<id>/fotos/foto-<version>.<ext>. Returns
-     * the file name, which goes in the roster.
+     * Makes the photo thumbnail and stores it in bots/<id>/fotos/foto-<version>.<ext>, with the large
+     * version next to it (largeName). Returns the thumbnail's file name, which goes in the roster.
      */
     async save(botId, { foto, agent }) {
       const ref = await sourceRef({ foto, agent })
+      const stem = `foto-${Date.now().toString(36)}${randomUUID().slice(0, 4)}`
+      // The large one first, at the normalized size, so the Harness gives its copy back unchanged. A
+      // failure here never blocks the photo: the voice screen falls back to the thumbnail.
+      try {
+        const large = await attachments.readImageRequest(ref, { width: ref.width ?? 2048, height: ref.height ?? 2048, maxBytes: LARGE_MAX_BYTES })
+        const largeExt = EXTENSION[large.mediaType]
+        if (largeExt && large.data.byteLength <= LARGE_MAX_BYTES) await files.write(path.join(photosDir(root, botId), `${stem}-grande.${largeExt}`), large.data)
+      } catch {}
       const scale = Math.min(1, PHOTO_EDGE / Math.max(ref.width ?? PHOTO_EDGE, ref.height ?? PHOTO_EDGE))
       const target = {
         width: Math.max(1, Math.round((ref.width ?? PHOTO_EDGE) * scale)),
@@ -131,7 +144,7 @@ export function createPhotos({ root, attachments, files }) {
       if (version.data.byteLength > PHOTO_MAX_BYTES) throw new Error('Não consegui deixar a foto pequena o bastante. Tente outra imagem.')
       const ext = EXTENSION[version.mediaType]
       if (!ext) throw new Error('O Harness devolveu um tipo de imagem inesperado.')
-      const file = `foto-${Date.now().toString(36)}${randomUUID().slice(0, 4)}.${ext}`
+      const file = `${stem}.${ext}`
       // Atomic write by the Harness, like every plugin file.
       await files.write(path.join(photosDir(root, botId), file), version.data)
       return file
@@ -140,6 +153,22 @@ export function createPhotos({ root, attachments, files }) {
 }
 
 export const photosDir = (root, botId) => path.join(botPaths(root, botId).dir, 'fotos')
+
+/**
+ * The large version of a stored photo, when it exists: a photo saved before 2026-11-11 has only the
+ * thumbnail. The roster keeps only the thumbnail's name, so undo brings the large one back with it.
+ */
+export function largePhoto(root, botId, photo) {
+  const stem = /^(foto-[a-z0-9]+)\.(webp|jpg|png|gif)$/.exec(photo ?? '')?.[1]
+  if (!stem) return ''
+  for (const ext of ['jpg', 'webp', 'png']) {
+    const file = `${stem}-grande.${ext}`
+    try {
+      if (statSync(path.join(photosDir(root, botId), file)).isFile()) return file
+    } catch {}
+  }
+  return ''
+}
 
 export function apply(ctx, config, shared) {
   const photos = createPhotos({ root: dataRoot(config), attachments: ctx.attachments, files: shared.files })

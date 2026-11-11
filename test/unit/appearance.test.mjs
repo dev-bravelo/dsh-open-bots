@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'no
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { PHOTO_MAX_BYTES, appearancePatch, createPhotos, lastChatImage, parseAppearance, photosDir, sniffImage } from '../../src/host/appearance.js'
+import { LARGE_MAX_BYTES, PHOTO_MAX_BYTES, appearancePatch, createPhotos, largePhoto, lastChatImage, parseAppearance, photosDir, sniffImage } from '../../src/host/appearance.js'
 import { createFiles } from '../../src/host/files.js'
 import { createIdentity } from '../../src/host/identity.js'
 import * as roster from '../../src/host/roster.js'
@@ -24,15 +24,19 @@ const tmp = () => {
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 
 /** Fake attachments service: saves and "shrinks" by returning small WebP bytes. */
-function fakeAttachments() {
+function fakeAttachments({ largeFails = false } = {}) {
   const saved = []
+  const targets = []
   return {
     saved,
+    targets,
     async saveImage(input) {
       saved.push(input)
       return { attachmentId: 'sha256:x', mediaType: input.mediaType, width: 1024, height: 512, bytes: input.data.byteLength, name: input.name }
     },
     async readImageRequest(ref, target) {
+      targets.push(target)
+      if (largeFails && target.maxBytes === LARGE_MAX_BYTES) throw new Error('codificador recusou')
       this.lastTarget = target
       return { data: new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]), mediaType: 'image/webp', width: target.width, height: target.height }
     },
@@ -91,6 +95,29 @@ test('photo from a file and from a data URL: thumbnail up to 256 px and 120 KB, 
   assert.equal(attachments.saved[0].name, 'eu.png')
   const fromDataUrl = await photos.save('b1', { foto: `data:image/png;base64,${PNG.toString('base64')}` })
   assert.match(fromDataUrl, /^foto-[a-z0-9]+\.webp$/)
+})
+
+test('the large photo: the Harness copy at its normalized size, next to the thumbnail; a failure never blocks the photo', async () => {
+  const root = tmp()
+  const attachments = fakeAttachments()
+  const photos = createPhotos({ root, attachments, files: createFiles() })
+  const file = path.join(root, 'eu.png')
+  writeFileSync(file, PNG)
+  const name = await photos.save('b1', { foto: file })
+  // Asked at the size of the normalized copy, the Harness gives it back as it is.
+  assert.deepEqual(attachments.targets[0], { width: 1024, height: 512, maxBytes: LARGE_MAX_BYTES })
+  const large = name.replace(/\.webp$/, '-grande.webp')
+  assert.ok(existsSync(path.join(photosDir(root, 'b1'), large)))
+  assert.equal(largePhoto(root, 'b1', name), large)
+  // A photo from before the large version, no photo, or a strange name: none.
+  assert.equal(largePhoto(root, 'b1', 'foto-antiga.webp'), '')
+  assert.equal(largePhoto(root, 'b1', ''), '')
+  assert.equal(largePhoto(root, 'b1', '../x-grande.webp'), '')
+  // The encoder refuses the large one: the thumbnail is saved all the same.
+  const refusing = createPhotos({ root, attachments: fakeAttachments({ largeFails: true }), files: createFiles() })
+  const only = await refusing.save('b2', { foto: file })
+  assert.ok(existsSync(path.join(photosDir(root, 'b2'), only)))
+  assert.equal(largePhoto(root, 'b2', only), '')
 })
 
 test('chat image: the most recent one the user sent', () => {

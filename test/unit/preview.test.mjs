@@ -50,9 +50,9 @@ test('the last reply of the bot goes to the roster; a tool call without text and
   // New conversation: the preview of the old one no longer applies.
   const renewed = await shared.roster.newConversation(leader.id)
   assert.equal(renewed.lastMessage, null)
-  // The old conversation became ordinary: what it says does not go to the bot.
+  // Bots only: the old conversation stays the bot's, so its newest reply is the bot's last message.
   agent.emitSession(said({ type: 'text', text: 'conversa antiga' }))
   await settle()
-  assert.equal(shared.roster.get(leader.id).lastMessage, null)
+  assert.equal(shared.roster.get(leader.id).lastMessage?.text, 'conversa antiga')
   h.dispose()
 })

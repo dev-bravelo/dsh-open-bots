@@ -151,7 +151,7 @@ test('the leader only leaves after being switched; deleting archives the convers
   dispose()
 })
 
-test('a new conversation keeps the old one on the bot, takes the tools off it and already opens with the bot greeting', async () => {
+test('a new conversation keeps the old one on the bot, with its tools, and already opens with the bot greeting', async () => {
   const { shared, agents, calls, dispose } = await start()
   tools.apply({ effect: (execute) => execute() }, {}, shared)
   const leader = shared.roster.leader()
@@ -163,7 +163,8 @@ test('a new conversation keeps the old one on the bot, takes the tools off it an
   assert.match(calls.prompt.at(-1).content[0].text, /conversa nova com você, .*começar do zero.*memória, seus arquivos e suas rotinas continuam/)
   assert.notEqual(renewed.sessionId, old)
   assert.deepEqual(renewed.previousSessions, [old])
-  assert.deepEqual(agents.get(old).tools, [])
+  // Bots only: the earlier conversation stays the bot's, tools included.
+  assert.deepEqual(agents.get(old).tools, BOT_TOOLS)
   assert.deepEqual(agents.get(renewed.sessionId).tools, BOT_TOOLS)
   // If the messages module fails, the greeting goes through the ordinary prompt: the conversation is never left empty.
   const before = calls.prompt.length
@@ -181,13 +182,224 @@ test('recognizes only a bot conversation when it reopens', async () => {
   const { ctx, shared, dispose } = await start()
   const leader = shared.roster.leader()
   shared.scopes.detach(leader.sessionId)
-  ctx.emit('agent/created', { agent: fakeAgent(leader.sessionId) })
-  ctx.emit('agent/created', { agent: fakeAgent('session-comum') })
+  ctx.emit('agent/created', { agent: fakeAgent(leader.sessionId), source: 'resume' })
+  ctx.emit('agent/created', { agent: fakeAgent('session-comum'), source: 'resume' })
+  await settle()
   assert.equal(shared.scopes.has(leader.sessionId), true)
   assert.equal(shared.scopes.has('session-comum'), false)
+  assert.equal(shared.roster.bySession('session-comum'), undefined)
   ctx.emit('agent/disposed', { agent: { id: leader.sessionId } })
   assert.equal(shared.scopes.has(leader.sessionId), false)
   dispose()
+})
+
+// Bots only (docs/bots-only.md): every conversation the person starts is a bot's.
+test('a new conversation the person starts becomes the newest conversation of the leader, scoped before its first step', async () => {
+  const { ctx, shared, calls, dispose } = await start()
+  const leader = shared.roster.leader()
+  const before = leader.sessionId
+  const agent = fakeAgent('sessao-nova')
+  // The agent loop of 0.2.2-rc.1 announces a new conversation with "startup".
+  ctx.emit('agent/created', { agent, source: 'startup' })
+  await settle()
+  const after = shared.roster.leader()
+  assert.equal(after.sessionId, 'sessao-nova')
+  // The bot's name pins the title: the automatic title would read on screen as a rename of the bot.
+  assert.deepEqual(calls.rename.at(-1), { sessionId: 'sessao-nova', title: leader.name })
+  assert.deepEqual(after.previousSessions, [before])
+  assert.equal(shared.scopes.has('sessao-nova'), true)
+  assert.equal(shared.roster.bySession('sessao-nova').id, leader.id)
+  // The earlier conversation stays the bot's.
+  assert.equal(shared.roster.bySession(before).id, leader.id)
+  dispose()
+})
+
+test('a new conversation goes to the bot the person opened last', async () => {
+  const { ctx, shared, dispose } = await start()
+  const bia = await shared.roster.create({ name: 'Bia' }, { introduce: false })
+  shared.roster.focus(bia.id)
+  ctx.emit('agent/created', { agent: fakeAgent('sessao-da-bia'), source: 'session' })
+  await settle()
+  assert.equal(shared.roster.get(bia.id).sessionId, 'sessao-da-bia')
+  assert.notEqual(shared.roster.leader().sessionId, 'sessao-da-bia')
+  // An unknown id is ignored: the leader stays the fallback.
+  shared.roster.focus('b000000000000')
+  ctx.emit('agent/created', { agent: fakeAgent('sessao-dois'), source: 'create' })
+  await settle()
+  assert.equal(shared.roster.get(bia.id).sessionId, 'sessao-dois')
+  dispose()
+})
+
+test('subagents, children, reopened conversations and the roster own conversations are not adopted', async () => {
+  const { ctx, shared, calls, dispose } = await start()
+  const leader = shared.roster.leader()
+  const child = fakeAgent('filho')
+  child.session.header = { origin: 'subagent' }
+  const forked = fakeAgent('filho-de-alguem')
+  forked.session.header = { parentSessionId: leader.sessionId }
+  ctx.emit('agent/created', { agent: child, source: 'create' })
+  ctx.emit('agent/created', { agent: forked, source: 'create' })
+  ctx.emit('agent/created', { agent: fakeAgent('reaberta'), source: 'resume' })
+  ctx.emit('agent/created', { agent: fakeAgent('reaberta-2'), source: { kind: 'resume' } })
+  await settle()
+  for (const id of ['filho', 'filho-de-alguem', 'reaberta', 'reaberta-2']) {
+    assert.equal(shared.roster.bySession(id), undefined, id)
+    assert.equal(shared.scopes.has(id), false, id)
+  }
+  assert.equal(shared.roster.leader().sessionId, leader.sessionId)
+  // The roster's own new conversation is recorded once, by the roster, not adopted on top.
+  const renewed = await shared.roster.newConversation(leader.id)
+  await settle()
+  assert.equal(renewed.sessionId, calls.create.at(-1).sessionId)
+  assert.deepEqual(shared.roster.leader().previousSessions, [leader.sessionId])
+  assert.equal(shared.scopes.has(leader.sessionId), true, 'the earlier conversation keeps its scope')
+  dispose()
+})
+
+test('deleting a bot detaches every conversation it had', async () => {
+  const { ctx, shared, dispose } = await start()
+  const bia = await shared.roster.create({ name: 'Bia' }, { introduce: false })
+  shared.roster.focus(bia.id)
+  ctx.emit('agent/created', { agent: fakeAgent('sessao-velha-da-bia'), source: 'create' })
+  await settle()
+  const sessions = [shared.roster.get(bia.id).sessionId, ...shared.roster.get(bia.id).previousSessions]
+  assert.equal(sessions.length, 2)
+  await shared.roster.remove(bia.id)
+  for (const id of sessions) assert.equal(shared.scopes.has(id), false, id)
+  // With the focused bot gone, new conversations go back to the leader.
+  ctx.emit('agent/created', { agent: fakeAgent('depois'), source: 'create' })
+  await settle()
+  assert.equal(shared.roster.leader().sessionId, 'depois')
+  dispose()
+})
+
+test('a reopened blank draft is adopted; a reopened conversation with messages is not', async () => {
+  const { ctx, shared, dispose } = await start()
+  const draft = fakeAgent('rascunho')
+  draft.session.snapshotEvents = () => [{ type: 'session/title', data: {} }]
+  const used = fakeAgent('usada')
+  used.session.snapshotEvents = () => [{ type: 'user/message', data: {} }]
+  const unknown = fakeAgent('sem-historico')
+  ctx.emit('agent/created', { agent: draft, source: 'resume' })
+  ctx.emit('agent/created', { agent: used, source: 'resume' })
+  ctx.emit('agent/created', { agent: unknown, source: 'resume' })
+  await settle()
+  assert.equal(shared.roster.bySession('rascunho')?.id, shared.roster.leader().id)
+  assert.equal(shared.roster.bySession('usada'), undefined)
+  assert.equal(shared.roster.bySession('sem-historico'), undefined)
+  dispose()
+})
+
+test('a draft is the bot\'s at once but becomes current only with the person\'s first message', async () => {
+  const { ctx, shared, agents, calls, dispose } = await start()
+  const leader = shared.roster.leader()
+  const used = leader.sessionId
+  const first = fakeAgent('rascunho-1')
+  first.session.snapshotEvents = () => []
+  agents.set('rascunho-1', first)
+  ctx.emit('agent/created', { agent: first, source: 'startup' })
+  await settle()
+  // The bot's already: scope and title in place before the first step; the real conversation stays current.
+  assert.equal(shared.roster.bySession('rascunho-1')?.id, leader.id)
+  assert.equal(shared.scopes.has('rascunho-1'), true)
+  assert.deepEqual(calls.rename.at(-1), { sessionId: 'rascunho-1', title: leader.name })
+  assert.equal(shared.roster.leader().sessionId, used)
+  // A second unused draft replaces the first instead of piling up.
+  const second = fakeAgent('rascunho-2')
+  second.session.snapshotEvents = () => []
+  agents.set('rascunho-2', second)
+  ctx.emit('agent/created', { agent: second, source: 'startup' })
+  await settle()
+  assert.deepEqual(shared.roster.leader().previousSessions, ['rascunho-2'])
+  assert.equal(shared.scopes.has('rascunho-1'), false)
+  assert.equal(shared.roster.leader().sessionId, used)
+  // The person writes in it: it becomes current, and the real one goes to the earlier ones.
+  second.emitSession({ type: 'user/message', data: { content: [{ type: 'text', text: 'oi' }] } })
+  await settle()
+  const after = shared.roster.leader()
+  assert.equal(after.sessionId, 'rascunho-2')
+  assert.deepEqual(after.previousSessions, [used])
+  // A message in a subagent the draft opened does not count.
+  const third = fakeAgent('rascunho-3')
+  third.session.snapshotEvents = () => []
+  agents.set('rascunho-3', third)
+  ctx.emit('agent/created', { agent: third, source: 'startup' })
+  await settle()
+  third.emitSession({ type: 'user/message', data: {} }, { id: 'sub-1' })
+  await settle()
+  assert.equal(shared.roster.leader().sessionId, 'rascunho-2')
+  // Closed without a message, a draft leaves the bot's earlier conversations; one with messages stays.
+  ctx.emit('agent/disposed', { agent: third })
+  await settle()
+  assert.equal(shared.roster.leader().previousSessions.includes('rascunho-3'), false)
+  assert.equal(shared.roster.bySession('rascunho-3'), undefined)
+  const kept = fakeAgent(used)
+  kept.session.snapshotEvents = () => [{ type: 'user/message' }]
+  ctx.emit('agent/disposed', { agent: kept })
+  await settle()
+  assert.deepEqual(shared.roster.leader().previousSessions, [used])
+  // The draft replaced earlier, written in after all, is the bot's again: current, with its scope.
+  first.emitSession({ type: 'user/message', data: {} })
+  await settle()
+  assert.equal(shared.roster.leader().sessionId, 'rascunho-1')
+  assert.equal(shared.scopes.has('rascunho-1'), true)
+  assert.deepEqual(shared.roster.leader().previousSessions, [used, 'rascunho-2'])
+  dispose()
+})
+
+test('a draft gets the bot model before its first step, while the current conversation keeps its own', async () => {
+  const h = harness()
+  const shared = sharedFor()
+  shared.model = createModelService(h.ctx)
+  roster.apply(h.ctx, { home }, shared)
+  await settle()
+  const leader = shared.roster.leader()
+  const vl = { provider: 'nvidia', model: 'vl' }
+  await shared.roster.setModel(leader.id, vl)
+  const draft = fakeAgent('rascunho-modelo')
+  draft.session.snapshotEvents = () => []
+  h.agents.set('rascunho-modelo', draft)
+  h.ctx.emit('agent/created', { agent: draft, source: 'startup' })
+  await settle()
+  assert.deepEqual(h.models.get('rascunho-modelo'), vl, 'the draft runs its first step on the bot model')
+  assert.equal(shared.roster.leader().sessionId, leader.sessionId, 'the current conversation is still the real one')
+  h.dispose()
+})
+
+test('a draft opened before the roster storage is ready is adopted when the roster opens', async () => {
+  const h = harness()
+  const early = fakeAgent('rascunho-cedo')
+  early.session.snapshotEvents = () => []
+  const used = fakeAgent('usada-cedo')
+  used.session.snapshotEvents = () => [{ type: 'user/message' }]
+  h.agents.set('rascunho-cedo', early)
+  h.agents.set('usada-cedo', used)
+  const shared = sharedFor()
+  roster.apply(h.ctx, { home }, shared)
+  await settle()
+  await settle()
+  assert.equal(shared.roster.bySession('rascunho-cedo')?.id, shared.roster.leader().id)
+  assert.equal(shared.scopes.has('rascunho-cedo'), true)
+  assert.equal(shared.roster.bySession('usada-cedo'), undefined)
+  assert.equal(shared.roster.bySession(''), undefined)
+  h.dispose()
+})
+
+test('isDraft: no message from the person or the model', () => {
+  assert.equal(roster.isDraft({ session: { snapshotEvents: () => [] } }), true)
+  assert.equal(roster.isDraft({ session: { snapshotEvents: () => [{ type: 'assistant/message' }] } }), false)
+  assert.equal(roster.isDraft({ session: {} }), false)
+  assert.equal(roster.isDraft(undefined), false)
+  // A session that can no longer give its events (already closed) is not taken for a draft.
+  assert.equal(roster.isDraft({ session: { snapshotEvents: () => { throw new Error('fechada') } } }), false)
+})
+
+test('isResume: only a reopening counts', () => {
+  assert.equal(roster.isResume('resume'), true)
+  assert.equal(roster.isResume({ kind: 'resume' }), true)
+  assert.equal(roster.isResume({ type: 'resume' }), true)
+  // "startup" is how the agent loop announces a NEW conversation (0.2.2-rc.1).
+  for (const source of [undefined, null, 'startup', 'create', 'session', { kind: 'startup' }, 'delegation']) assert.equal(roster.isResume(source), false, String(source))
 })
 
 test('bot_create: any bot creates; an ordinary conversation gets a clear refusal', async () => {
@@ -221,6 +433,22 @@ test('bot model: when chosen, it goes to the conversation; outside the catalog, 
   assert.deepEqual(h.models.get(leader.sessionId), { provider: 'deepseek', model: 'chat' })
   await h.defaults.settled()
   assert.deepEqual(h.defaults.currentSelection(), { provider: 'deepseek', model: 'chat' })
+  h.dispose()
+})
+
+test('a reasoning level is saved only when the model offers it, for the conversation and for the brain, and never blocks the change', async () => {
+  const h = harness()
+  const shared = sharedFor()
+  shared.model = createModelService(h.ctx)
+  roster.apply(h.ctx, { home }, shared)
+  await settle()
+  const leader = shared.roster.leader()
+  // The fake vl offers low and high.
+  assert.deepEqual((await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })).model, { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
+  assert.deepEqual((await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'max' })).model, { provider: 'nvidia', model: 'vl' })
+  assert.deepEqual((await shared.roster.setBrainModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })).brain, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })
+  assert.deepEqual((await shared.roster.setBrainModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'max' })).brain, { provider: 'nvidia', model: 'vl' })
+  assert.equal((await shared.roster.setBrainModel(leader.id, null)).brain, null, 'empty follows the conversation again')
   h.dispose()
 })
 

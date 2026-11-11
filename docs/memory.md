@@ -59,6 +59,14 @@ Everything is plain text under the data root, `<Harness home>/open-bots/` (`~/.d
   interpolation, and its text does not change while nothing changes, so the provider's prompt
   cache keeps working. Text beyond the cut is dropped with a note asking for a summary. The
   README's "profile" is this persona.
+- **Superseded, not deleted, by the brain:** the brain's `memoria_esquecer` marks a fact as
+  `superado` (it leaves the contexts and the search, and writing `ativo` in the file brings it
+  back); only the bot's `bot_memory_forget`, on a request, deletes the line.
+- **Rules and lessons** live in the `regras` topic (how the person wants to be treated, and what the
+  bot learned from its mistakes, written by the brain or the bot). They come first in every context,
+  in their own block ("Regras e lições ... valem sempre"), as asks and not as information: in the
+  whole memory, before the topics; above the whole-memory size, up to 1,500 characters, and the
+  word search does not repeat them (2026-11-11, [brain direction](brain.md#direction-2026-11-11)).
 - **The facts** carry a `camada` field: `registro` (default) for topic files, and `perfil` for the
   few central facts about a person (name, city, role). A `perfil` fact lives in
   `registro/perfil.md`, an ordinary topic file with the same limits, and both layers are delivered

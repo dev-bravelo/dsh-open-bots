@@ -44,8 +44,9 @@ bot techniques of that craft to apply in its own words.
 
   Each bot has its own memory, plus a memory about you that every bot reads.
 - **A light, live panel.** A **Bots** panel in the sidebar shows each bot's photo, name and live
-  state, with its settings (photo, model, permission, voice, leader, delete). "New conversation"
-  is always in sight on each bot and at the top of its conversation. The panel opens at once with
+  state, with its settings (photo, model and reasoning level, the brain's model and level,
+  permission, voice, leader, delete). "New conversation" is always in sight on each bot and at the
+  top of its conversation. A small brain shows next to the bot while its brain is working. The panel opens at once with
   the last saved list and updates by itself.
 - **Permissions under your control.** A bot follows the access you chose for new conversations,
   and you can narrow it. To go past it, the bot asks for your "yes" on screen.
@@ -55,12 +56,18 @@ bot techniques of that craft to apply in its own words.
 
 ## The brain
 
-Each bot has a brain: a hidden subagent that follows the conversation without ever talking to the
-person. What it finds reaches the bot as notes on a **board** that the bot reads before each
-answer, and the bot uses them as things it already knows.
+Each bot has a brain: a hidden subagent that follows the conversation as a second look, without
+ever talking to the person. What it does reaches the bot through the memory and as notes on a
+**board** that the bot reads before each answer, and the bot uses them as things it already knows.
+The brain adds to the bot and never limits it: the bot keeps working with its own tools.
 
-- **Looks ahead.** Tell the bot about a trip and the brain looks up the weather and things to do;
-  hesitate between two products and it looks up prices and specs.
+- **Keeps the memory and the rules up to date.** It saves what lasts, corrects or removes a fact
+  that changed, and turns how the person wants to be treated, and the lessons from the bot's
+  mistakes, into rules the bot follows in every conversation.
+- **Corrects the bot.** When the bot's last answer had an error, the brain leaves the right answer,
+  and the bot fixes it on its next line, in its own words.
+- **Covers the gaps.** Tell the bot about a trip and the brain looks up what the bot did not bring,
+  like the weather and things to do; hesitate between two products and it looks up prices and specs.
 - **Guides by craft.** When the bot plays a guiding role (therapist, teacher, coach, mentor), the
   brain leaves the technique of that craft for the moment, as an intent ("ask for the concrete
   scene, let the person choose where to start"), never as a ready-made line. The bot applies it in
@@ -73,9 +80,10 @@ answer, and the bot uses them as things it already knows.
   20 minutes without one).
 - **Nothing to configure.** The brain uses the bot's own model. To change it, ask the bot ("use
   the Nemotron for your brain"); it applies to the brain's next piece of work.
-- **Safe by default.** The brain only searches and reads; it does not touch files, accounts or
-  messages. If it fails twice in a row, it rests for 10 minutes and the bot carries on alone, as
-  it would without a brain.
+- **No limits on its tools.** The brain has the same global tools as the conversation and no cap
+  on searches; its prompt says that without a request it never acts outside the bot, and it never
+  talks to the person. If it fails twice in a row, it rests for 10 minutes and the bot carries on
+  alone, as it would without a brain.
 
 The design is in [docs/brain.md](docs/brain.md).
 
@@ -230,10 +238,6 @@ text to the voice service you configured.
 - **When the Harness updates:** each module is a sub-plugin with its own dependencies, and what is
   not a public contract sits in a small adapter with its own test, so an update breaks a test, not
   your bots.
-- **Known limit:** the resident brain stays open while it waits for the next exchange. Hosts that
-  wait for every subagent of a conversation to finish (headless runs, goals, the SDK `wait`, ACP)
-  would wait for it until it is renewed (up to 20 minutes). Bot conversations are meant for the
-  Desktop and `dsh web`.
 
 ## Development
 

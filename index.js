@@ -11,6 +11,7 @@ import { createFiles } from './src/host/files.js'
 import { createIdentity } from './src/host/identity.js'
 import * as memory from './src/host/memory.js'
 import * as failures from './src/host/failures.js'
+import * as media from './src/host/media.js'
 import * as messages from './src/host/messages.js'
 import * as model from './src/host/model.js'
 import * as permission from './src/host/permission.js'
@@ -22,6 +23,7 @@ import * as speech from './src/host/speech.js'
 import * as voiceMode from './src/host/voicemode.js'
 import { createScopes } from './src/host/scopes.js'
 import { createStatus } from './src/host/status.js'
+import * as streamErrors from './src/host/stream-errors.js'
 import * as tools from './src/host/tools.js'
 import * as voice from './src/host/voice.js'
 
@@ -29,7 +31,7 @@ export const name = 'dsh-open-bots'
 export const inject = []
 
 /** Phase 1 modules, in the order they are mounted. */
-export const MODULES = [roster, archive, model, prompt, memory, tools, messages, failures, permission, appearance, preview, voice, speech, voiceMode, brain, api]
+export const MODULES = [roster, archive, model, prompt, memory, tools, messages, failures, streamErrors, permission, appearance, preview, voice, speech, voiceMode, brain, media, api]
 
 export function apply(ctx, config = {}) {
   mount(ctx, config)
@@ -66,6 +68,7 @@ export function mount(ctx, config = {}) {
   shared.speech = undefined
   shared.voiceMode = undefined
   shared.brain = undefined
+  shared.media = undefined
   for (const module of MODULES) {
     status.declare(module.name, module.inject)
     ctx.plugin({

@@ -52,7 +52,7 @@ test('the memory rule states the three decisions, with examples of saving and no
   assert.match(text, /sem esperar pedido/)
   assert.match(text, /vão para a persona, com bot_profile_update/, 'way of being and fixed rule')
   assert.match(text, /é fato: bot_memory_write no "registro", com tema e assunto/)
-  assert.match(text, /alcance "usuario" e o motivo/, 'shared needs a reason, like the code (without a reason, it falls back to "bot")')
+  assert.match(text, /no tema "regras", com alcance "usuario" e o motivo/, 'shared needs a reason, like the code (without a reason, it falls back to "bot")')
   assert.match(text, /Grave, por exemplo: .*alérgico.*; .*22h/)
   assert.match(text, /Não grave: .*cansado hoje.*; .*Memória guardada/)
   assert.match(text, /inteiro enquanto a memória é pequena, ou os fatos ligados à mensagem quando ela cresce/, 'memory arrives on its own, as the code does')

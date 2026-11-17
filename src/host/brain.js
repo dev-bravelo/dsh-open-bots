@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto'
 import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createBoards, renderNotes, tookUp } from './board.js'
+import { covered, newNumbers, sharedWords } from './facts.js'
 import { liveAgent } from './live.js'
 import { RULES_TOPIC } from './memory.js'
 import { personSaid, textOf } from './said.js'
@@ -51,6 +52,39 @@ export const REVIEW_TOKENS = 8000
 export const REVIEW_KIND = 'open-bots-revisao'
 /** At most this many items of each kind in one review. */
 export const REVIEW_ITEMS = 5
+/**
+ * Sleep time (maintainer, 2026-11-12; docs/brain.md, after sleep-time compute and Anthropic's dreaming):
+ * the review runs when the conversation rests, SLEEP_AFTER_MS after the last exchange, or every
+ * SLEEP_EVERY exchanges in a long stretch, and reads every exchange since the last review. Both can be
+ * tuned in the plugin's `cerebro` setting: `sono: { trocas, minutos }`.
+ */
+export const SLEEP_EVERY = 5
+export const SLEEP_AFTER_MS = 5 * 60_000
+
+/** The sleep cadence: the setting's, or the defaults. */
+export function sleepCadence(config) {
+  const sono = config?.cerebro?.sono ?? {}
+  return {
+    every: Number.isInteger(sono.trocas) && sono.trocas > 0 ? sono.trocas : SLEEP_EVERY,
+    after: Number.isFinite(sono.minutos) && sono.minutos > 0 ? sono.minutos * 60_000 : SLEEP_AFTER_MS,
+  }
+}
+/**
+ * The same pause consolidates one of the bot's topics, whole (docs/brain.md, 2026-11-12): a topic is due
+ * with at least CONSOLIDATE_MIN active facts that grew since its last consolidation by CONSOLIDATE_GROWTH,
+ * or by CONSOLIDATE_SHARE of its size when larger (a big topic is not sent whole for every few facts), or
+ * that the model left unfinished; or one that never had one. A larger call than the review's: a topic may
+ * hold up to 30,000 characters, and at most CONSOLIDATE_ITEMS facts are written per pass.
+ */
+export const CONSOLIDATE_MIN = 8
+export const CONSOLIDATE_GROWTH = 4
+export const CONSOLIDATE_SHARE = 0.1
+export const CONSOLIDATE_TIME_LIMIT = 300_000
+export const CONSOLIDATE_TOKENS = 16_000
+export const CONSOLIDATE_ITEMS = 20
+/** The share of a written fact's subject words that must come from the facts it replaces (facts.js, covered). */
+export const CONSOLIDATE_COVERED = 0.5
+
 /** Decision 18: two failures in a row leave the brain out for 10 minutes. */
 export const FAILURES_TO_PAUSE = 2
 export const PAUSE_MS = 10 * 60_000
@@ -136,32 +170,49 @@ export function identity() {
  */
 export function reviewRules() {
   return [
-    `Você é o cérebro de um bot: um segundo olhar sobre a conversa entre o bot e a pessoa, nos bastidores, sem nunca falar com ela. A cada pausa da conversa você recebe quem é o bot, a memória da pessoa, o quadro de notas do bot e a troca nova, e devolve só o que o bot sozinho não faz. Na maioria das trocas não há nada a fazer. Hoje é ${today()}.`,
-    `Memória: grave ${MEMORY_WHAT} O bot já grava muita coisa sozinho: confira a memória e não grave de novo o que já está lá, nem com outras palavras. Se um fato guardado mudou ou estava errado, ponha o id dele (o do fim da linha, como f-3k9q2a) em "superar" e grave o certo.`,
+    `Você é o cérebro de um bot: um segundo olhar sobre a conversa entre o bot e a pessoa, nos bastidores, sem nunca falar com ela. Quando a conversa descansa, você recebe quem é o bot, a memória da pessoa, o quadro de notas do bot e as trocas desde a última vez, e devolve só o que o bot sozinho não faz. Na maioria das trocas não há nada a fazer. Hoje é ${today()}.`,
+    `Memória: grave ${MEMORY_WHAT} O bot já grava muita coisa sozinho: confira a memória e não grave de novo o que já está lá, nem com outras palavras. Confira também as notas guardadas contra as trocas: se um fato mudou ou estava errado, ponha o id dele (o do fim da linha, como f-3k9q2a) em "superar" e grave o certo; se duas notas dizem o mesmo, ponha as duas em "superar" e grave uma só.`,
     `Regras: quando a pessoa pede ou mostra como quer ser tratada, de um jeito que vale além de hoje (tom, tamanho da resposta, o que evitar, como chamá-la), grave no tema "${RULES_TOPIC}", escrito como regra para o bot. Um pedido só para o momento não é regra.`,
     `Lições: quando o bot errou e a pessoa reclamou ou corrigiu, sobretudo se o erro se repete, grave no tema "${RULES_TOPIC}" o que o bot deve fazer da próxima vez, mesmo que a memória já tenha o fato: a correção conserta esta resposta, a lição evita a próxima.`,
     'Comportamento: quando um jeito da pessoa se repete (o que a anima, o que a irrita, como ela decide), grave no tema "comportamento". Um episódio só ainda não é padrão.',
-    'Correção: só com prova no que você recebeu. Se a última resposta do bot contradiz a memória, o quadro ou o que a pessoa disse, ou traz uma conta que, refeita, dá outro resultado, diga o que estava errado, o certo e a prova. Sem prova no que você recebeu, não corrija. Jeito de falar e andamento da conversa não são correção.',
+    'Correção: só com prova no que você recebeu. Se uma resposta do bot nessas trocas contradiz a memória, o quadro ou o que a pessoa disse, ou traz uma conta que, refeita, dá outro resultado, e ele ainda não corrigiu, diga o que estava errado, o certo e a prova. Sem prova no que você recebeu, não corrija. Jeito de falar e andamento da conversa não são correção.',
     `Condução: ${CONDUCT_WHEN} Diga a técnica, quando usar e como aplicar, em intenção e princípio, sem fala pronta.`,
     'Responda só com um objeto JSON, sem texto antes nem depois, neste formato, com listas vazias quando não houver nada:',
     '{"gravar":[{"texto":"o fato ou a regra, numa frase","tema":"o tema","assunto":"o eixo, em uma ou duas palavras"}],"superar":[{"id":"f-..."}],"corrigir":[{"assunto":"...","errado":"o que o bot disse","certo":"o certo, com nomes e números exatos","prova":"de onde vem a prova"}],"conduzir":[{"assunto":"a técnica","quando":"o sinal que a pede","como":"como aplicar"}]}',
   ].join('\n\n')
 }
 
-/** What the review receives: who the bot is, the memory, the board, the recent exchanges and the new one. */
-export function reviewInput({ bot, memory, notes, exchanges, falas }) {
+/**
+ * What the review receives: who the bot is, the memory, the board, a few exchanges before, and the
+ * `fresh` exchanges since the last review (the newest last).
+ */
+export function reviewInput({ bot, memory, notes, exchanges, falas, fresh = 1 }) {
   const facts = renderNotes(notes)
   const conduct = renderNotes(notes, 'conducao', { now: falas })
   const corrections = renderNotes(notes, 'correcao', { now: falas })
-  const [latest, ...older] = [...exchanges].reverse()
-  const recent = older.slice(0, RECENT_EXCHANGES).reverse()
+  const count = Math.max(1, Math.min(fresh, exchanges.length))
+  const latest = exchanges.slice(-count)
+  const recent = exchanges.slice(0, -count).slice(-RECENT_EXCHANGES)
   return [
     `O bot: ${describeBot(bot)}`,
     `Memória da pessoa:\n${memory || '(nada guardado)'}`,
     `Quadro atual:\n${facts || '(sem fatos)'}${conduct ? `\nCondução:\n${conduct}` : ''}${corrections ? `\nPara corrigir:\n${corrections}` : ''}`,
+    // In use (2026-11-12): models took the conversation for one they were in and answered the person.
+    // The record is said to be a record, and the format comes last, at the moment of the answer.
+    RECORD_HEADER,
     ...(recent.length ? [`Conversa recente:\n${recent.join('\n\n')}`] : []),
-    `Troca nova (fala ${falas}):\n${latest ?? ''}`,
+    count > 1 ? `Trocas novas (falas ${falas - count + 1} a ${falas}):\n${latest.join('\n\n')}` : `Troca nova (fala ${falas}):\n${latest[0] ?? ''}`,
+    ANSWER_NOW,
   ].join('\n\n')
+}
+
+const RECORD_HEADER = 'Abaixo, o registro da conversa entre o bot e a pessoa, para você ler. Não é com você: você não responde a ela.'
+const ANSWER_NOW = 'Agora devolva só o objeto JSON do formato combinado, com listas vazias se não houver nada. Você não é o bot e não fala com a pessoa.'
+
+/** The second chance of a review that did not answer with the object. */
+export function retryNote(answer) {
+  const start = String(answer ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  return `Sua resposta anterior não foi o objeto JSON pedido${start ? ` (começou assim: "${start}")` : ''}. Você não é o bot e não responde à pessoa: devolva só o objeto JSON, no formato combinado.`
 }
 
 /**
@@ -169,19 +220,8 @@ export function reviewInput({ bot, memory, notes, exchanges, falas }) {
  * may reason or wrap the object in text: the first `{` to the last `}` is read.
  */
 export function parseReview(answer) {
-  const plain = String(answer ?? '').replace(/<think>[\s\S]*?(<\/think>|$)/gi, ' ')
-  const start = plain.indexOf('{')
-  if (start < 0) return null
-  // From the last closing brace back: text after the object may hold braces of its own.
-  let value
-  for (let end = plain.lastIndexOf('}'); end > start && value === undefined; end = plain.lastIndexOf('}', end - 1)) {
-    try {
-      value = JSON.parse(plain.slice(start, end + 1))
-    } catch {
-      value = undefined
-    }
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const value = readObject(answer)
+  if (!value) return null
   const list = (key, fields) =>
     (Array.isArray(value[key]) ? value[key] : [])
       .filter((item) => item && typeof item === 'object')
@@ -196,10 +236,200 @@ export function parseReview(answer) {
   }
 }
 
-/** The bot's side of the last three exchanges: what a correction must be about (the review and the correction tool). */
-const botLines = (exchanges) =>
+/** The JSON object in a model's answer, even with reasoning or text around it; null when there is none. */
+function readObject(answer) {
+  const plain = String(answer ?? '').replace(/<think>[\s\S]*?(<\/think>|$)/gi, ' ')
+  const start = plain.indexOf('{')
+  if (start < 0) return null
+  // From the last closing brace back: text after the object may hold braces of its own.
+  let value
+  for (let end = plain.lastIndexOf('}'); end > start && value === undefined; end = plain.lastIndexOf('}', end - 1)) {
+    try {
+      value = JSON.parse(plain.slice(start, end + 1))
+    } catch {
+      value = undefined
+    }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+}
+
+/**
+ * What the consolidation asks of the model, as the system of one call: the topic arranged so that each
+ * thing appears once, as it is now. The plugin checks the answer before applying it (applyConsolidation).
+ */
+export function consolidationRules() {
+  return [
+    `Você é o cérebro de um bot e cuida da memória dele nos bastidores, sem nunca falar com a pessoa. Agora você recebe um tema inteiro da memória do bot: os fatos ativos, do mais antigo ao mais novo, cada um com a data, o id e o assunto. Arrume o tema para que cada coisa apareça uma vez, como está agora. Hoje é ${today()}.`,
+    'Juntar: fatos que dizem o mesmo, ou contam a mesma coisa em pedaços, viram um fato só, com o que importa de cada um (nomes, números, caminhos e datas exatos). Em "de", os ids de todos os fatos que ele substitui.',
+    'Atualizar: quando dois fatos discordam sobre a mesma coisa, vale o mais novo. O antigo vai para "superar", ou entra no "de" do fato que junta os dois.',
+    'Registro de trabalho: os passos de um trabalho (o que foi tentado, em que ordem) viram o estado em que ele ficou e o que se aprendeu; o passo a passo sai.',
+    `Regras e lições: um fato que diz como a pessoa quer que o bot faça, ou o que o bot aprendeu com um erro, vai com tema "${RULES_TOPIC}", escrito como regra para o bot.`,
+    'Não invente: tudo o que você escrever vem dos fatos que ele substitui. Fato que já está bom e não repete outro fica como está; não o reescreva. Se o tema já está arrumado, devolva listas vazias.',
+    `Cada fato numa ou duas frases, até 400 caracteres; o assunto em uma ou duas palavras, de preferência um que o tema já usa. No máximo ${CONSOLIDATE_ITEMS} fatos novos por resposta: com mais a arrumar, comece pelo que mais se repete ou se contradiz, e o resto fica para a próxima vez.`,
+    'Responda só com um objeto JSON, sem texto antes nem depois, neste formato:',
+    `{"juntar":[{"texto":"o fato, como está agora","assunto":"o eixo","tema":"o tema recebido, ou ${RULES_TOPIC}","de":["f-..."]}],"superar":[{"id":"f-..."}]}`,
+  ].join('\n\n')
+}
+
+/** What the consolidation receives: who the bot is and the topic's active facts, oldest first. */
+export function consolidationInput({ bot, topic, facts }) {
+  const lines = facts.map((fact) => `- [${fact.date}] ${fact.text} (${fact.id}${fact.assunto ? `; assunto ${fact.assunto}` : ''})`)
+  return [
+    `O bot: ${describeBot(bot)}`,
+    `Tema "${topic}", ${facts.length} fatos ativos, do mais antigo ao mais novo:\n${lines.join('\n')}`,
+    'Agora devolva só o objeto JSON do formato combinado, com listas vazias se o tema já estiver arrumado.',
+  ].join('\n\n')
+}
+
+/**
+ * The consolidation's answer as lists; null when it holds no JSON object. An id may come as text or as { id }.
+ * `cheio`: the answer reached CONSOLIDATE_ITEMS facts, so part of the topic may be left for the next pause.
+ */
+export function parseConsolidation(answer) {
+  const value = readObject(answer)
+  if (!value) return null
+  const items = (key) => (Array.isArray(value[key]) ? value[key] : [])
+  const id = (item) => String((item && typeof item === 'object' ? item.id : item) ?? '').trim()
+  const juntar = items('juntar')
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({ texto: String(item.texto ?? '').trim(), assunto: String(item.assunto ?? '').trim(), tema: String(item.tema ?? '').trim(), de: (Array.isArray(item.de) ? item.de : [item.de]).map(id).filter(Boolean) }))
+    .filter((item) => item.texto)
+  return { juntar: juntar.slice(0, CONSOLIDATE_ITEMS), superar: items('superar').map(id).filter(Boolean), cheio: juntar.length >= CONSOLIDATE_ITEMS }
+}
+
+/** The topic due for consolidation (see CONSOLIDATE_MIN), the one that grew most since its last time; or nothing. */
+export function dueTopic(topics, marks = {}, { min = CONSOLIDATE_MIN, growth = CONSOLIDATE_GROWTH, share = CONSOLIDATE_SHARE, skip = () => false } = {}) {
+  let best
+  for (const { topic, facts } of topics) {
+    if (facts.length < min || skip(topic)) continue
+    const mark = marks?.[topic]
+    const before = Number(mark?.fatos)
+    const known = Number.isFinite(before)
+    const grew = known ? facts.length - before : facts.length
+    const due = !known || mark.mais === true || grew >= Math.max(growth, Math.ceil(before * share))
+    if (due && (!best || grew > best.grew)) best = { topic, facts, grew }
+  }
+  return best
+}
+
+/**
+ * Applies a consolidation with the checks decided here, since nobody is left to answer a notice. A fact
+ * written names the facts it replaces, all of them from this topic and still active (the memory may have
+ * changed during the call); most of its subject words and every number in it come from them (it rewrites
+ * and never adds), and it keeps something of each one (it does not drop one silently). The replaced facts
+ * are superseded first (the room is freed, and the new one is not taken for a repeat of an old one) and
+ * brought back if the write fails; a rule or a lesson goes to the rules topic. A fact superseded alone needs
+ * a newer one about the same thing that stays, and no more than half of the topic goes that way in one pass.
+ * Returns what was done with each item.
+ */
+export async function applyConsolidation(found, { memory, bot, topic, facts }) {
+  const done = []
+  const note = (kind, args, result) => done.push({ kind, args, result: String(result) })
+  const byId = new Map(facts.map((fact) => [fact.id, fact]))
+  const order = new Map(facts.map((fact, index) => [fact.id, index]))
+  const gone = new Set()
+  const written = []
+  for (const item of found.juntar) {
+    const args = { texto: item.texto, assunto: item.assunto, tema: item.tema, de: item.de }
+    const sources = [...new Set(item.de)].map((id) => byId.get(id)).filter(Boolean)
+    const refuse = (why) => note('juntar', args, `recusado: ${why}`)
+    if (!sources.length) {
+      refuse('sem os fatos deste tema que ele substitui')
+      continue
+    }
+    // A fact already merged by an earlier item of this pass: writing again would leave two facts with it.
+    const reused = sources.filter((fact) => gone.has(fact.id))
+    if (reused.length) {
+      refuse(`${reused.map((fact) => fact.id).join(', ')} já entrou noutra junção desta arrumação`)
+      continue
+    }
+    if (covered(item.texto, sources.map((fact) => fact.text)) < CONSOLIDATE_COVERED) {
+      refuse('traz o que não está nos fatos que substitui')
+      continue
+    }
+    const added = newNumbers(item.texto, sources.flatMap((fact) => [fact.text, fact.date]))
+    if (added.length) {
+      refuse(`traz números que não estão nos fatos que substitui (${added.join(', ')})`)
+      continue
+    }
+    const dropped = sources.filter((fact) => !sharedWords(fact.text, item.texto))
+    if (dropped.length) {
+      refuse(`deixa de fora o que diziam ${dropped.map((fact) => fact.id).join(', ')}`)
+      continue
+    }
+    const tema = foldText(item.tema).includes(RULES_TOPIC) ? RULES_TOPIC : topic
+    if (sources.length === 1 && tema === topic && clean(sources[0].text) === clean(item.texto)) {
+      note('juntar', args, 'igual')
+      continue
+    }
+    const taken = []
+    let changed = false
+    for (const fact of sources) {
+      if (gone.has(fact.id)) continue
+      try {
+        await memory.supersede(bot.id, fact.id)
+        taken.push(fact.id)
+        gone.add(fact.id)
+      } catch {
+        // Forgotten or superseded during the call: the merged text would bring it back.
+        changed = true
+        break
+      }
+    }
+    const giveBack = async () => {
+      for (const id of taken) {
+        await memory.revive(bot.id, id).catch(() => {})
+        gone.delete(id)
+      }
+    }
+    if (changed) {
+      await giveBack()
+      refuse('a memória mudou durante a arrumação')
+      continue
+    }
+    try {
+      const saved = await memory.write(bot.id, { texto: item.texto, tema, assunto: item.assunto || sources.at(-1).assunto, origem: 'cerebro' })
+      written.push(item.texto)
+      note('juntar', args, saved.duplicate ? `já está: ${saved.id}` : saved.id)
+    } catch (error) {
+      await giveBack()
+      refuse(error?.message ?? error)
+    }
+  }
+  const limit = Math.floor(facts.length / 2)
+  let alone = 0
+  for (const id of new Set(found.superar)) {
+    const fact = byId.get(id)
+    if (!fact) {
+      note('superar', { id }, 'recusado: não é deste tema')
+      continue
+    }
+    if (gone.has(id)) continue
+    const newer = [...facts.filter((other) => order.get(other.id) > order.get(id) && !gone.has(other.id)).map((other) => other.text), ...written]
+    if (!newer.some((text) => sharedWords(fact.text, text) >= 2)) {
+      note('superar', { id }, 'recusado: não há um fato mais novo sobre o mesmo assunto que fique')
+      continue
+    }
+    if (alone >= limit) {
+      note('superar', { id }, 'recusado: passaria de metade do tema numa vez')
+      continue
+    }
+    try {
+      await memory.supersede(bot.id, id)
+      gone.add(id)
+      alone++
+      note('superar', { id }, id)
+    } catch (error) {
+      note('superar', { id }, `recusado: ${error?.message ?? error}`)
+    }
+  }
+  return done
+}
+
+/** The bot's side of the last exchanges (three, or more when the review read more): what a correction must be about. */
+const botLines = (exchanges, count = 3) =>
   exchanges
-    .slice(-3)
+    .slice(-count)
     .map((exchange) => exchange.split('\nBot: ').slice(1).join('\nBot: '))
     .join('\n')
 
@@ -213,7 +443,7 @@ const clean = (value) => foldText(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
  * correction needs its proof and something the bot did say; a conduct technique goes through the board's
  * own rules. Returns what was done with each item. Exported so the trial run applies reviews the same way.
  */
-export async function applyReview(review, { boards, memory, bot, sessionId, exchanges, falas }) {
+export async function applyReview(review, { boards, memory, bot, sessionId, exchanges, falas, fresh = 1 }) {
   const done = []
   const note = (kind, args, result) => done.push({ kind, args, result: String(result) })
   const refused = (error) => `recusado: ${error?.message ?? error}`
@@ -247,7 +477,7 @@ export async function applyReview(review, { boards, memory, bot, sessionId, exch
       note('gravar', args, refused(error))
     }
   }
-  const said = botLines(exchanges)
+  const said = botLines(exchanges, Math.max(3, fresh))
   for (const item of review.corrigir) {
     const args = { assunto: item.assunto || item.errado.slice(0, 60), errado: item.errado, certo: item.certo, fonte: item.prova }
     // Trial on dynamic conversations (2026-11-11): a brain corrected something the bot had not said.
@@ -479,10 +709,20 @@ export function createBrain(ctx, config, shared) {
    * several live conversations, one per folder, and each has its own review and board.
    */
   const states = new Map()
-  /** Health of each bot's brain (key: bot id), shared by its conversations: a model that fails, fails for all of them. */
+  /**
+   * Health of each bot's brain (key: bot id), shared by its conversations: a model that fails, fails for
+   * all of them. Two counts: the tasks', and the review's. In use (2026-11-12), a brain model that never
+   * answered the review in its format rested the whole brain, and the bot, told the brain was out, took
+   * its task for failed; a review that fails now rests the review only.
+   */
   const healths = new Map()
+  const reviewHealths = new Map()
+  /** Topics whose consolidation failed (key: bot id and topic) → until when they rest; and the bots consolidating now. */
+  const consolidationRest = new Map()
+  const consolidating = new Set()
   const boards = createBoards()
   const warn = shared.warn ?? (() => {})
+  const cadence = sleepCadence(config)
   let disposed = false
   /** Stops the reviews in progress when the module is unmounted. */
   const halt = new AbortController()
@@ -490,16 +730,16 @@ export function createBrain(ctx, config, shared) {
   /** Whether the conversation is still the bot's: its current one, or an earlier one the roster still gives it. */
   const owns = (bot, sessionId) => sessionId === bot.sessionId || shared.roster?.bySession?.(sessionId)?.id === bot.id
 
-  function healthOf(botId) {
-    let health = healths.get(botId)
-    if (!health) healths.set(botId, (health = { failures: 0, downUntil: 0, reason: '' }))
+  function healthOf(map, botId) {
+    let health = map.get(botId)
+    if (!health) map.set(botId, (health = { failures: 0, downUntil: 0, reason: '' }))
     return health
   }
 
   function stateOf(bot, sessionId = bot.sessionId) {
     let state = states.get(sessionId)
     if (state && state.botId === bot.id) return state
-    state = { botId: bot.id, sessionId, exchanges: [], active: false, again: false, health: healthOf(bot.id), modelNote: '', person: '', reply: '', tasked: false, route: null, falas: 0 }
+    state = { botId: bot.id, sessionId, exchanges: [], pending: 0, sleepTimer: null, active: false, again: false, health: healthOf(healths, bot.id), reviewHealth: healthOf(reviewHealths, bot.id), modelNote: '', person: '', reply: '', tasked: false, route: null, falas: 0 }
     states.set(sessionId, state)
     prune(bot)
     return state
@@ -507,23 +747,32 @@ export function createBrain(ctx, config, shared) {
 
   /** A conversation that is no longer the bot's loses its state (its board belongs to it). */
   function prune(bot) {
-    for (const [sessionId, state] of states) if (state.botId === bot.id && !owns(bot, sessionId)) states.delete(sessionId)
+    for (const [sessionId, state] of states) if (state.botId === bot.id && !owns(bot, sessionId)) forget(sessionId, state)
   }
 
-  const isDown = (state) => (state?.health?.downUntil ?? 0) > Date.now()
-
-  function healthy(state) {
-    Object.assign(state.health, { failures: 0, downUntil: 0, reason: '' })
+  /** A conversation's state leaves, with its sleep timer. */
+  function forget(sessionId, state) {
+    clearTimeout(state.sleepTimer)
+    states.delete(sessionId)
   }
 
-  /** One more failure in a row. */
-  function failed(state, bot, reason) {
-    const health = state.health
+  const resting = (health) => (health?.downUntil ?? 0) > Date.now()
+  /** The tasks rest. */
+  const isDown = (state) => resting(state?.health)
+  /** The review rests. */
+  const reviewDown = (state) => resting(state?.reviewHealth)
+
+  function healthy(health) {
+    Object.assign(health, { failures: 0, downUntil: 0, reason: '' })
+  }
+
+  /** One more failure in a row, of the tasks or of the review (`what` names it in the warning). */
+  function failed(health, bot, reason, what = 'o cérebro') {
     health.failures++
     health.reason = reason
-    if (health.failures >= FAILURES_TO_PAUSE && !isDown(state)) {
+    if (health.failures >= FAILURES_TO_PAUSE && !resting(health)) {
       health.downUntil = Date.now() + PAUSE_MS
-      warn(`o cérebro de ${bot.name} está fora por ${PAUSE_MS / 60_000} minutos, depois de ${health.failures} falhas: ${reason}`)
+      warn(`${what} de ${bot.name} parou por ${PAUSE_MS / 60_000} minutos, depois de ${health.failures} falhas: ${reason}`)
     }
   }
 
@@ -584,8 +833,8 @@ export function createBrain(ctx, config, shared) {
     if (run.canceled) return
     const bot = shared.roster?.get(run.botId)
     if (bot) {
-      if (result?.stopReason === 'completed') healthy(run.state)
-      else failed(run.state, bot, run.timedOut ? 'passou do tempo' : [result?.stopReason ?? 'erro', result?.diagnostic].filter(Boolean).join(': '))
+      if (result?.stopReason === 'completed') healthy(run.state.health)
+      else failed(run.state.health, bot, run.timedOut ? 'passou do tempo' : [result?.stopReason ?? 'erro', result?.diagnostic].filter(Boolean).join(': '))
     }
     // Releasing gives the slot back (the Harness allows 8 per tree).
     run.activation.dispose().catch((error) => warn(`o cérebro ${run.childId} terminou, mas não foi liberado: ${error?.message ?? error}`))
@@ -643,50 +892,104 @@ export function createBrain(ctx, config, shared) {
   /** The memory the review sees, without marking the facts as delivered to the conversation. */
   const memoryOf = (state) => shared.memory?.contextFor?.(state.sessionId, { peek: true }) || '(nada guardado)'
 
-  /** The review call: the review's rules as the system, the input as one message; returns the answer's text. */
-  async function ask(route, input) {
-    const signal = AbortSignal.any([AbortSignal.timeout(REVIEW_TIME_LIMIT), halt.signal])
+  /** A call of the pause (the review's by default, or the consolidation's): the rules as the system, the input as one message; returns the answer's text. */
+  async function ask(route, input, { system = reviewRules(), timeLimit = REVIEW_TIME_LIMIT, tokens = REVIEW_TOKENS, what = 'a revisão' } = {}) {
+    const signal = AbortSignal.any([AbortSignal.timeout(timeLimit), halt.signal])
     // The level chosen for the brain; with none, the model's lowest: a review is short work, and a model at
     // its default (often high) spent the whole budget thinking in the triage's measurements of 2026-11-03.
-    const call = await ctx.llm.prepareCall({ provider: route.provider, model: route.model, maxTokens: REVIEW_TOKENS }, signal, (controls, model) => {
+    const call = await ctx.llm.prepareCall({ provider: route.provider, model: route.model, maxTokens: tokens }, signal, (controls, model) => {
       const level = route.reasoningEffort ?? model?.reasoning?.efforts?.[0]?.id
       return level ? { ...controls, reasoningEffort: level } : controls
     })
     const message = createUserMessage({ content: [{ type: 'text', text: input }], source: { kind: REVIEW_KIND } })
     let said = ''
     let finish
-    for await (const chunk of call.stream({ ...call.config, system: reviewRules(), messages: [message], signal })) {
+    for await (const chunk of call.stream({ ...call.config, system, messages: [message], signal })) {
       if (chunk.type === 'text-delta') said += chunk.text
       else if (chunk.type === 'finish') finish = chunk.reason
     }
-    if (finish?.kind === 'error' || finish?.kind === 'aborted') throw new Error(`a revisão falhou: ${finish.failure?.message ?? finish.kind}`)
+    if (finish?.kind === 'error' || finish?.kind === 'aborted') throw new Error(`${what} falhou: ${finish.failure?.message ?? finish.kind}`)
     return said
   }
 
-  /** The review of the last exchange; one that arrives in the middle is reviewed right after, with the others. */
+  /**
+   * The review of the exchanges since the last one, when the conversation rests (sleep). A sleep that
+   * comes due during a review runs right after it, with what arrived in the meantime.
+   */
   async function review(bot, parent, state) {
     state.active = true
+    // What this review reads, as it was when it started: exchanges that arrive meanwhile wait for the next one.
+    const exchanges = state.exchanges.slice()
+    const falas = state.falas
+    const fresh = Math.min(state.pending, exchanges.length)
     try {
       const options = await chooseModel(bot, state)
       const route = options ?? state.route ?? shared.model?.defaultSelection?.()
       if (!route?.provider || !route?.model) return
-      const answer = await ask(route, reviewInput({ bot, memory: memoryOf(state), notes: boards.notes(bot.id, state.sessionId), exchanges: state.exchanges, falas: state.falas }))
-      const found = parseReview(answer)
-      if (!found) throw new Error('a revisão não veio no formato combinado (um objeto JSON)')
-      healthy(state)
+      const input = reviewInput({ bot, memory: memoryOf(state), notes: boards.notes(bot.id, state.sessionId), exchanges, falas, fresh })
+      let answer = await ask(route, input)
+      let found = parseReview(answer)
+      // In use (2026-11-12): models answered the conversation as if they were the bot, or with a persona
+      // of their own, instead of the object. One more chance, saying what was missing (a closed loop).
+      if (!found && !disposed) {
+        answer = await ask(route, `${input}\n\n${retryNote(answer)}`)
+        found = parseReview(answer)
+      }
+      if (!found) throw new Error(`o modelo do cérebro (${label(route)}) não respondeu no formato combinado (um objeto JSON)`)
+      healthy(state.reviewHealth)
+      state.pending = Math.max(0, state.pending - fresh)
       // The conversation stopped being the bot's in the meantime (read again from the roster, not from the
       // bot as it was at the pause): its board and its memory are no longer this brain's.
       const now = shared.roster?.get?.(bot.id) ?? bot
       if (disposed || !owns(now, state.sessionId)) return
-      await applyReview(found, { boards, memory: shared.memory, bot: now, sessionId: state.sessionId, exchanges: state.exchanges, falas: state.falas })
+      // The fala the review read up to, like its exchanges: notes are stamped where they were seen.
+      await applyReview(found, { boards, memory: shared.memory, bot: now, sessionId: state.sessionId, exchanges, falas, fresh })
+      // The same pause consolidates one of the bot's topics that grew (docs/brain.md).
+      if (!disposed) await consolidate(now, route)
     } catch (error) {
-      if (!disposed) failed(state, bot, String(error?.message ?? error))
+      if (!disposed) failed(state.reviewHealth, bot, String(error?.message ?? error), 'a revisão do cérebro')
     } finally {
       state.active = false
-      if (state.again && !disposed && !isDown(state)) {
+      // Only with something left to read: a sleep that came due for the exchanges this review already read
+      // would spend one more call on the same last exchange.
+      if (state.again && state.pending > 0 && !disposed && !reviewDown(state)) {
         state.again = false
         void review(bot, ctx.agents?.get?.(state.sessionId) ?? parent, state)
       } else state.again = false
+    }
+  }
+
+  /**
+   * Consolidation of one of the bot's topics, after a review. It has its own rest, per topic: a model that
+   * cannot do it is not asked again at every pause, and the review goes on. One at a time per bot: two of its
+   * conversations resting at once would take the same topic.
+   */
+  async function consolidate(bot, route) {
+    const memory = shared.memory
+    if (!memory?.topics || consolidating.has(bot.id)) return
+    const key = (topic) => `${bot.id}:${topic}`
+    consolidating.add(bot.id)
+    let due
+    try {
+      due = dueTopic(memory.topics(bot.id), memory.marks(bot.id), { skip: (topic) => (consolidationRest.get(key(topic)) ?? 0) > Date.now() })
+      if (!due) return
+      const input = consolidationInput({ bot, topic: due.topic, facts: due.facts })
+      const options = { system: consolidationRules(), timeLimit: CONSOLIDATE_TIME_LIMIT, tokens: CONSOLIDATE_TOKENS, what: 'a arrumação' }
+      const answer = await ask(route, input, options)
+      let found = parseConsolidation(answer)
+      if (!found && !disposed) found = parseConsolidation(await ask(route, `${input}\n\n${retryNote(answer)}`, options))
+      if (!found) throw new Error(`o modelo do cérebro (${label(route)}) não respondeu no formato combinado (um objeto JSON)`)
+      if (disposed) return
+      await applyConsolidation(found, { memory, bot, topic: due.topic, facts: due.facts })
+      // What was superseded leaves the topic file, read on every turn, for the archive (memory.archive).
+      await memory.archive?.(bot.id, due.topic)
+      await memory.mark(bot.id, due.topic, memory.topics(bot.id).find((item) => item.topic === due.topic)?.facts.length ?? 0, { mais: found.cheio })
+    } catch (error) {
+      if (disposed) return
+      if (due) consolidationRest.set(key(due.topic), Date.now() + PAUSE_MS)
+      warn(`a arrumação ${due ? `do tema "${due.topic}" ` : ''}da memória de ${bot.name} falhou${due ? ` e espera ${PAUSE_MS / 60_000} minutos` : ''}: ${error?.message ?? error}`)
+    } finally {
+      consolidating.delete(bot.id)
     }
   }
 
@@ -707,7 +1010,23 @@ export function createBrain(ctx, config, shared) {
     }
   }
 
-  /** One of the bot's conversations stopped working: if there was an exchange with the person, it is reviewed in this pause. */
+  /** The conversation rests: its review runs now, or right after the one in progress. */
+  function sleep(bot, parent, state) {
+    clearTimeout(state.sleepTimer)
+    state.sleepTimer = null
+    if (disposed || reviewDown(state) || !state.pending) return
+    if (state.active) {
+      state.again = true
+      return
+    }
+    void review(shared.roster?.get?.(bot.id) ?? bot, ctx.agents?.get?.(state.sessionId) ?? parent, state)
+  }
+
+  /**
+   * One of the bot's conversations stopped working after an exchange with the person: the exchange
+   * waits for the review, which runs when the conversation rests (cadence.after with no new exchange)
+   * or at once every cadence.every exchanges.
+   */
   function idle(bot, parent) {
     if (!owns(bot, parent.id)) return
     const state = stateOf(bot, parent.id)
@@ -720,14 +1039,16 @@ export function createBrain(ctx, config, shared) {
     state.falas++
     const tasked = state.tasked
     Object.assign(state, { person: '', reply: '', tasked: false })
-    // The line that handed off a task is not reviewed now: the task covers its subject, and the next
-    // review sees the line among the recent exchanges (accumulation review, 2026-11-03).
-    if (tasked || disposed || isDown(state)) return
-    if (state.active) {
-      state.again = true
-      return
-    }
-    void review(bot, parent, state)
+    // Never more waiting than the exchanges kept: while the brain rests, the oldest leave unreviewed.
+    state.pending = Math.min(state.pending + 1, state.exchanges.length)
+    if (disposed || reviewDown(state)) return
+    // The line that handed off a task does not bring the review forward: the task covers its subject,
+    // and the review sees the line with the others when the conversation rests (accumulation review, 2026-11-03).
+    if (!tasked && state.pending >= cadence.every) return sleep(bot, parent, state)
+    clearTimeout(state.sleepTimer)
+    state.sleepTimer = setTimeout(() => sleep(bot, parent, state), cadence.after)
+    // The timer does not keep the process open (the Harness shutting down, or a test finishing).
+    state.sleepTimer.unref?.()
   }
 
   /** What enters the bot's conversation context: the notes, the tasks in progress and, if applicable, how the brain is doing. */
@@ -745,8 +1066,11 @@ export function createBrain(ctx, config, shared) {
       lines.push(`Tarefas que você já passou ao cérebro e ainda estão em andamento (o resultado chega sozinho; não peça de novo o mesmo assunto): ${pending.map((run) => `"${run.task.slice(0, 120)}"`).join('; ')}.`)
     }
     const health = healths.get(bot.id)
-    if (isDown({ health })) lines.push(`Seu cérebro está fora agora (${health.reason}). Responda e faça as tarefas por conta própria, com as suas ferramentas, como sempre.`)
+    const reviewHealth = reviewHealths.get(bot.id)
+    if (resting(health)) lines.push(`Seu cérebro está fora agora (${health.reason}). Responda e faça as tarefas por conta própria, com as suas ferramentas, como sempre.`)
     else if (state?.modelNote) lines.push(state.modelNote)
+    // The review is background work: the bot only needs to know so it can explain if asked.
+    if (resting(reviewHealth)) lines.push(`A revisão de memória do seu cérebro está parada agora (${reviewHealth.reason}). As tarefas que você passa ao cérebro seguem funcionando. Se a pessoa perguntar, explique em palavras simples e sugira escolher outro modelo para o cérebro nos ajustes do bot.`)
     return lines.join('\n')
   }
 
@@ -822,7 +1146,7 @@ export function createBrain(ctx, config, shared) {
       for (const botId of new Set([...states.values()].map((state) => state.botId))) {
         const bot = shared.roster.get(botId)
         if (bot) prune(bot)
-        else for (const [sessionId, state] of states) if (state.botId === botId) states.delete(sessionId)
+        else for (const [sessionId, state] of states) if (state.botId === botId) forget(sessionId, state)
       }
     }
     const botIds = new Set([...states.values()].map((state) => state.botId))
@@ -839,12 +1163,13 @@ export function createBrain(ctx, config, shared) {
     clearInterval(watcher)
     halt.abort()
     for (const run of runs.values()) stop(run).catch(() => {})
+    for (const state of states.values()) clearTimeout(state.sleepTimer)
     runs.clear()
     expecting.clear()
     boards.clear()
   }
 
-  return { start, cancel, list, disposeAll, setupChild, heard, idle, contextFor, working, isDown: (bot) => isDown({ health: healths.get(bot.id) }), boards }
+  return { start, cancel, list, disposeAll, setupChild, heard, idle, contextFor, working, isDown: (bot) => resting(healths.get(bot.id)), boards }
 }
 
 /** The calling bot, with the brain up. */

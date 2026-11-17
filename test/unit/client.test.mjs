@@ -529,7 +529,9 @@ test('bots column: leader in front, one row per bot, the open bot marked, a clic
 
   await draw()
   const hero = byClass(tree, 'dob-col-hero')[0]
-  assert.match(textOf(hero), /^Ana, líderFeito$/, 'the leader comes first, whatever the order of the list')
+  // The leader comes first, whatever the order of the list, compact: photo, star and name, without the
+  // start of its last message (it stretched the leader, and its active mark, across the column).
+  assert.match(textOf(hero), /^Ana, líder$/)
   const rows = byClass(tree, 'dob-col-row')
   assert.deepEqual(rows.map((row) => textOf(row)), ['Bia · PesquisadoraTrabalhando…', 'CaioSem conversa ainda · Modelo padrão'])
   assert.equal(rows[0].props['aria-current'], 'true', 'the bot of the open conversation is marked')
@@ -580,6 +582,11 @@ test('bots column: leader in front, one row per bot, the open bot marked, a clic
   sessions = { s2: { id: 's2', retainedBy: {} }, outra: { id: 'outra', retainedBy: { mainView: 1 } } }
   await draw()
   assert.equal(all(tree).some((node) => node.props?.['aria-current']), false)
+
+  // A live state of the leader does show under its name: working, or a failure the bots explain.
+  state = { loaded: true, bots: [{ ...ana, failure: { reason: 'sem saldo' } }, bia, caio] }
+  await draw()
+  assert.match(textOf(byClass(tree, 'dob-col-hero')[0]), /^Ana, líderNão respondeu agora$/)
 
   // States: loading, unavailable and empty, in plain words.
   state = { loaded: false, bots: null }

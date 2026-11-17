@@ -13,7 +13,7 @@ DeepSeek Harness 0.2.2-rc.1 and by the trial run; the code is in `src/host/brain
 
 **Contents:** [the idea](#the-idea) · [direction](#direction-2026-11-11) ·
 [design decisions](#design-decisions) · [how an exchange flows](#how-an-exchange-flows) ·
-[the review](#the-review) · [the board](#the-board) ·
+[the review](#the-review) · [consolidation of a topic](#consolidation-of-a-topic) · [the board](#the-board) ·
 [tasks on request](#tasks-on-request) · [guiding roles](#guiding-roles) · [tools](#tools) ·
 [budgets](#budgets) · [model and fallback](#model-and-fallback) · [known limits](#known-limits) ·
 [planned](#planned)
@@ -36,6 +36,12 @@ The maintainer set the brain's role after a review of nine days of logs, in whic
 437 notes with only 39 searches: mostly the same model giving an opinion on the same conversation.
 What holds now (unreleased):
 
+- **First premise: never an echo** (maintainer, 2026-11-12). Every job of the brain needs a source
+  the bot does not have: time (the pause, a later moment), the view over time and across
+  conversations, proof from outside the model's opinion (what the person said, the memory, a sum, a
+  search), or a different model. A job that rests only on the model's own opinion of the
+  conversation is an echo when the brain runs on the bot's model, and has no place in it. Any new job
+  is checked against this first, and proven against the bot alone in the trial.
 - **A second look, not a second answer.** The brain looks at what the conversation is not looking
   at, and only that: the memory's hygiene (what the bot left out, facts that changed), rules from
   how the person wants to be treated, lessons from the bot's mistakes, the person's way of deciding,
@@ -46,6 +52,43 @@ What holds now (unreleased):
   searches and works, with the result delivered as a message. The brain has no search of its own: a
   claim only a search settles, or a gap in a plan, stays with the bot, which searches with its own
   tools or hands long work to a task.
+- **The review moves to sleep time** (maintainer, 2026-11-12; done, unreleased). Following
+  [sleep-time compute](https://arxiv.org/abs/2504.13171) and Anthropic's dreaming (see
+  [the research](#what-the-research-says-about-an-echo-2026-11-12)), the review stops running after
+  every exchange and runs when the conversation rests: after a few minutes with no new message, or
+  every few exchanges in a long stretch (the cadence is a setting). It then reads every exchange since
+  the last time, not only the last one, and reorganizes the memory against them: a note the
+  exchanges contradict is superseded and rewritten, two notes that say the same become one, and the
+  lessons, rules and the person's way of deciding come from the whole stretch. Why: the gain the
+  trial measured is the memory's hygiene, which needs no hurry, and one review per stretch costs a
+  fraction of one per exchange; writing memory in the moment is what the research says to move to
+  the background. What is given up: a correction no longer reaches the bot's very next line; it
+  reaches the next line after the review (the correction block waits on the board until the bot sees
+  it), and the lesson keeps the mistake from coming back. Measured against the review per exchange
+  in the trial before it stays (final memory, the bot's checks, cost): on 2026-11-12, on the free
+  NVIDIA route (bot and person on Nemotron 3.5 Super VL, brain on Nemotron 3 Ultra), seven scripts
+  (four of development), the review per exchange (14 conversations) against the review in sleep time
+  (8; six were lost to the route's rate limit, so one run per script but two of `viagem`): final
+  memory checks 49% against 60%, the bot's checks 91% against 94%, and 6.4 review calls and about
+  23,600 tokens per conversation against 2 calls and about 8,500 (about 64% fewer). It stays: no loss,
+  at a third of the review's cost; with one run per script, the gain in memory is not yet firm. Later, the same pause can
+  write the state of the conversation (what was decided, what is pending, dates) for the next
+  conversation and for following up on a dated commitment.
+- **The same pause consolidates a whole topic** (maintainer delegated the choice,
+  2026-11-12; done, unreleased; [how](#consolidation-of-a-topic)). The review of the memory on this machine
+  ([memory.md](memory.md#review-against-real-use-and-the-research-2026-11-12)) found that the
+  review sees only a slice of a large memory: contradictory states stay active, near twins pile
+  up, and a topic was about to refuse writes. After the review of the exchanges, the pause takes
+  one of the bot's own topics that grew since its last consolidation and hands it to the brain
+  whole: facts that say the same, or the same thing in pieces, become one; when two disagree, the
+  newer holds; a day's log of steps becomes the state it ended in and what was learned; a rule or
+  a lesson moves to the rules topic. The plugin checks what comes back before applying it: every
+  fact written names the facts it replaces, all of them from that topic, and most of its words
+  come from them, so a consolidation rewrites and never adds; what it supersedes stays in the file.
+  One topic per pause, and only a topic with enough facts that grew since the last time, so the
+  cost stays bounded. The user's layer stays out (every bot reads it; one bot's brain does not
+  rewrite it). Measured in a trial with a synthetic topic before it stays: see the last item of
+  [consolidation of a topic](#consolidation-of-a-topic).
 - **It improves the bot and never limits it.** The bot keeps and uses its own tools; a task child
   keeps every tool, with no search or page budget.
 - **One brain per conversation.** With "bots only" ([bots-only.md](bots-only.md)), a bot keeps several
@@ -98,6 +141,71 @@ The same six scripted conversations, three runs each, fast model for every role
 - **Given up with the search:** the risk the bot did not see in a task (in a trial, the old resident
   searched and noted the lock of a `NOT NULL` column on a large table). The review does not search;
   the bot can, and long work goes to a task.
+
+### What the research says about an echo (2026-11-12)
+
+Read on 2026-11-12, at the maintainer's request, to ground the first premise. Each line says what the
+source found and what it means for the brain.
+
+**A model re-judging its own answer is an echo.**
+- Without outside feedback, models do not correct their own reasoning and sometimes get worse;
+  instances of the same model critiquing each other did not help much either ([Huang et al., ICLR
+  2024](https://arxiv.org/abs/2310.01798)). The authors ask that any second pass be compared with a
+  baseline that spends the same compute.
+- A survey of self-correction found no general task where feedback written by a prompted model
+  worked; it works where the feedback is reliable and external, and the feedback step is the
+  bottleneck ([Kamoi et al., 2024](https://arxiv.org/abs/2406.01297)).
+- A model that judges recognizes and favours its own text, and the stronger the recognition, the
+  stronger the bias ([Panickssery et al., NeurIPS 2024](https://arxiv.org/abs/2404.13076)).
+- Debate between agents does not reliably beat a single agent with chain of thought or voting, even
+  with more compute ([Zhang et al., 2025](https://arxiv.org/abs/2502.08788)).
+
+**What breaks the echo, by source:**
+- **A check outside the model.** Revising with tools (search, code) works, and the gain disappears
+  when the tools are removed ([CRITIC, ICLR 2024](https://arxiv.org/abs/2305.11738)).
+  Self-improvement is governed by how much easier it is to verify than to generate ([Song et al.,
+  ICLR 2025](https://arxiv.org/abs/2412.02674)): a sum redone or a contradiction with the record are
+  easy to verify; an opinion about the same answer is not.
+- **A different model.** A panel of small models from different families judged closer to humans
+  than one large judge, with less bias toward its own family, at a seventh of the cost ([Verga et al.,
+  2024](https://arxiv.org/abs/2404.18796)); in a round table of models, the diversity between models
+  was critical ([ReConcile](https://arxiv.org/abs/2309.13007)). But capable models make more and more
+  of the same mistakes, which weakens one model overseeing another ([Goel et al., ICML
+  2025](https://arxiv.org/abs/2502.04313)): a different model helps, and a check outside the model
+  helps more.
+- **Time, against the record.** Using idle time between interactions to reorganize context cut the
+  compute needed at answer time by about 5 times, most when what comes next is predictable from what
+  is known ([sleep-time compute, Letta and UC Berkeley,
+  2025](https://arxiv.org/abs/2504.13171)). Anthropic's "dreaming" ([The components of agent memory,
+  2026-11-06](https://www.anthropic.com/research/components-of-agent-memory)) checks memory notes
+  against the session transcripts, which give it ground truth, and fixes wrong notes, builds
+  representations that link what several sessions hold, and keeps the layer loaded into every session
+  small. Writing memory in the moment pulls the agent away from its task; in the background, it does
+  not. Checking every note costs too much: focus on what is likely to change, and tune the cadence.
+  Telling the model what memory is for worked better than rules on how to write it, which weakened
+  the stronger models.
+- **Insight over time, with its evidence.** Reflections that turn many memories into a higher-level
+  inference, citing the memories behind it, guided later behaviour ([Generative Agents, UIST
+  2023](https://arxiv.org/abs/2304.03442)).
+- **Initiative, well timed.** An agent can infer a task from what it observes and offer help
+  ([Proactive Agent, ICLR 2025](https://arxiv.org/abs/2410.12361)), but initiative without restraint
+  is felt as intrusive ([Deng et al., IJCAI 2023](https://arxiv.org/abs/2305.02750)), and timing
+  decides much of whether help is accepted.
+
+**What this means for the brain:**
+- What it does now has an outside source: the memory's hygiene and the lessons come from what the
+  person said; a correction needs proof in the memory, the person's words or a sum. That matches the
+  measured gain (final memory 97% against 76%).
+- A conduct technique the brain takes from what its own model knows, on the bot's model, is an echo
+  by every source above; it needs a different model or a search.
+- The review is closer to dreaming than to a second answer, and dreaming runs in the background on a
+  tuned cadence, against the record. That supports reviewing in batches, and checking old notes
+  against the conversations (not only adding from the last exchange), focused on facts likely to
+  change.
+- A second opinion on a high-stakes answer needs a different family and, better, a check with a tool.
+- Following up on a dated commitment uses time, but must be rare, well timed and easy to decline.
+- The trial compares the brain with the bot alone; the fair baseline also includes the bot alone
+  with the same extra budget (for example, at a higher reasoning level).
 
 ### History of the direction
 
@@ -181,10 +289,12 @@ Kept short; the details are in the [CHANGELOG](../CHANGELOG.md) and in the trial
 2. **Close the exchange.** When the conversation goes idle (`agent/status`), the exchange
    (`Pessoa: … / Bot: …`, each side clipped to 1,500 characters) joins the last 10 kept, and the
    conversation's exchange counter goes up.
-3. **Review it** in that pause (see [the review](#the-review)). With a review still running, the
-   exchange goes in the next one, right after. The exchange in which the bot handed a task to the
-   brain is not reviewed by itself: the task covers the subject, and the next review sees it among
-   the recent exchanges.
+3. **Wait for the rest.** The exchange waits for [the review](#the-review), which runs when the
+   conversation rests: 5 minutes with no new exchange, or at once on the fifth exchange waiting (sleep
+   time; both tunable in the `cerebro` setting, `sono: { trocas, minutos }`). With a review still
+   running, the one that comes due runs right after it. The exchange in which the bot handed a task to
+   the brain does not bring the review forward: the task covers the subject, and the review reads it
+   with the others.
 4. **Deliver.** The board's notes reach the conversation as dynamic context
    (`ctx.systemPrompt.context`, re-read before each model step), never as a chat message, so the
    conversation is not woken up. Memory writes reach it through the memory's own context.
@@ -193,8 +303,9 @@ Kept short; the details are in the [CHANGELOG](../CHANGELOG.md) and in the trial
 
 One call to the model (`ctx.llm.prepareCall`), with no session and no child, at the brain's model
 and reasoning level. The system is `reviewRules()`; the input (`reviewInput`) has the bot's role and
-method, the memory with the id of each fact, the board with the age of each technique, the last
-three exchanges and the new one. The answer is one JSON object:
+method, the memory with the id of each fact, the board with the age of each technique, up to three
+exchanges before, and every exchange since the last review. A review that fails keeps its exchanges
+waiting for the next one. The answer is one JSON object:
 
 | List | Item | What the plugin does (`applyReview`) |
 |---|---|---|
@@ -212,12 +323,60 @@ three exchanges and the new one. The answer is one JSON object:
 - **Reasoning:** the level chosen for the brain; with none, the model's lowest, since a model at its
   default (often high) spent the whole budget thinking in the triage's measurements of 2026-11-03.
 - **Limits:** 60 seconds and 8,000 tokens, at most 5 items of each kind; the JSON object is read
-  even with reasoning or text around it. An answer with no JSON
-  object counts as a failure (two in a row rest the brain), and so does a failed call; a review with
+  even with reasoning or text around it.
+- **The record is a record** (2026-11-12, after a real conversation): the exchanges come after a line
+  that says they are a record to read, not a conversation to answer, and the input ends asking for
+  the object only. Some models answered the conversation as if they were the bot.
+- **A second chance:** an answer with no object is sent back once, with its first words and what was
+  missing (`retryNote`); only then does it count as a failure.
+- **The review rests alone:** two failed reviews in a row rest the review for 10 minutes in all the
+  bot's conversations, and the bot's context says so in words it can explain if asked (and suggests
+  another model for the brain); the tasks go on. Before, the same failures rested the whole brain:
+  a requested task was refused and the bot, told its brain was out, took a task that had worked for
+  failed. An answer with no JSON
+  object after the second chance counts as a failure (two in a row rest the review), and so does a
+  failed call; a review with
   no model known at all (no brain model, no request seen, no user default) does not run and is not
   a failure.
 - **Per conversation:** each conversation the roster still gives the bot has its own exchanges and
   review; the health (the rest after two failures) is per bot.
+
+## Consolidation of a topic
+
+After a review that worked, the same pause may consolidate one of the bot's own topics, whole
+(2026-11-12; [why](#direction-2026-11-11)). The review sees only the slice of a large memory that
+the last message finds; the consolidation sees one topic entire.
+
+- **Which topic:** one with at least 8 active facts (`CONSOLIDATE_MIN`) that never had a
+  consolidation, or that grew since the last one by 4 facts or a tenth of its size, whichever is
+  more, or that the model left unfinished; the one that grew most. One topic per pause, one
+  consolidation at a time per bot. The user's layer stays out: every bot reads it.
+- **The call:** the system is `consolidationRules()`; the input (`consolidationInput`) is who the bot
+  is and the topic's active facts, oldest first, with date, id and subject. The model returns
+  `juntar` (a fact as it is now, with the ids it replaces in `de`, and the topic or `regras`) and
+  `superar` (an older fact that a newer one contradicts). 5 minutes and 16,000 tokens; at most 20
+  facts written per pass, and a full answer leaves the topic due for the next pause.
+- **What the plugin checks before applying** (`applyConsolidation`): every fact written names the
+  facts it replaces, all from this topic and still active when the answer arrives (a fact forgotten
+  or superseded during the call is not brought back); at least half of its subject words and every
+  number in it (amounts, dates, times; the facts' dates count) come from them; and it keeps at least
+  one subject word of each. A fact superseded alone needs a newer fact about the same thing (two
+  subject words in common) that stays, and at most half of the topic goes that way in one pass. A
+  rule or a lesson goes to `regras`. What does not pass is refused, and its facts stay as they were.
+- **Order and undo:** the replaced facts are superseded first, so the room is freed and the new one
+  is not taken for a repeat; a write that fails brings them back. Then the superseded facts of the
+  topic move to `registro/arquivo/<topic>.md` ([memory.md](memory.md#the-fact)), and
+  `bots/<id>/consolidacao.json` (`versao: 1`) notes when the topic was consolidated and how many
+  active facts it kept.
+- **Failure:** an answer with no object gets the second chance; if it still fails, or the call fails,
+  that topic rests for 10 minutes with a warning on the panel, and the review goes on.
+- **Measured** (`scripts/ensaio-consolidacao.mjs`, 2026-11-12, free NVIDIA route, three runs per
+  model, with every check above): a made-up topic of 30 facts (11 that must stay, two groups of
+  repeats, three changed states, a five-step repair log and three rules elsewhere) became 20 in every
+  run, with nothing that had to stay lost, the repeats one, the newer states kept, and the log one
+  fact. Nemotron 3 Ultra: 33/33, 6/6, 9/9, 3/3 and the rules 9/9, 26 to 54 seconds and about 2,000
+  input and 2,000 to 3,500 output tokens. Nemotron 3.5 Super VL: the same, except one rule left in
+  its topic (8/9), 115 to 148 seconds and about 8,000 output tokens. No item refused in either.
 
 ## The board
 
@@ -315,9 +474,10 @@ stays the same from step to step.
 
 ## Budgets
 
-| | Review | Task |
-|---|---|---|
-| Time | 60 seconds | 5 minutes |
+| | Review | Consolidation | Task |
+|---|---|---|---|
+| Time | 60 seconds | 5 minutes | 5 minutes |
+| Tokens | 8,000 | 16,000 | the model's |
 
 There is no search or page budget since slice 1 (user, 2026-11-11). Up to 0.1.0, the brain had 3
 and 8 searches and 4 and 15 pages per piece of work, and 15 searches per conversation with a
@@ -333,10 +493,11 @@ ceiling of 25.
   with a false "did not answer" note, and two refusals would rest it for 10 minutes.
 - **A model that does not answer** (`resolveCallConfig` fails) falls back to the bot's model, with
   one note to the bot per reason.
-- **Two failures in a row** (an error, a timeout, a review with no JSON object) rest the brain for 10 minutes,
-  in all the bot's conversations;
-  the bot's context says the brain is down, and the bot does everything itself. A successful piece
-  of work clears the count.
+- **Two failures in a row** rest that part for 10 minutes, in all the bot's conversations, with two
+  separate counts. Two failed tasks (an error, a timeout) rest the tasks: the bot's context says the
+  brain is down, and the bot does everything itself. Two failed reviews (an error, or no JSON object
+  even after the second chance) rest the review only: the bot's context says so, and the tasks go on.
+  A successful piece of work clears its count.
 
 ## Known limits
 
@@ -347,6 +508,14 @@ ceiling of 25.
 - **`superar` and `memoria_esquecer` mark a fact as superseded**, also a user fact that every bot
   reads; they never delete, and writing "ativo" in the file brings the fact back.
 - **A correction arrives after the person read the error:** it is the bot's next line.
+- **The consolidation reads the facts, not the conversations:** when two facts disagree, the newer
+  holds, and what the person said in a conversation that never became a fact does not count. A fact
+  the bot writes during the call is not part of it and stays as written.
+- **Models that do not follow the review's format:** on Router Hub (2026-11-12), Qwen 3.8 Max
+  Uncensored and GLM 5.3 Flash Uncensored answer with a persona the provider injects ("[KANHA]"),
+  ignoring the system prompt, and DeepSeek V4 Pro Uncensored answered as the bot. With one of them as
+  the brain, the review rests and the bot is told. Kimi K3.1 Pro Uncensored and the abliterated
+  DeepSeek V4.1 Flash 1017 and GLM 5.3 Flash returned the object.
 - **Voice:** in a live voice conversation, a note can arrive after the person already asked.
 
 ## Planned

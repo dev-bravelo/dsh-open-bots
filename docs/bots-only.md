@@ -90,7 +90,8 @@ Opening a conversation is `ctx.uiWorkspace.openSession`, as the panel does today
 **Built in slice 2 (option 1, the list only):**
 
 - **Top:** the label "Bots", the search (name or title, ignoring case and accents; Esc closes it and gives the keyboard back to its button) and "+", a new conversation with the bot that is open, or with the leader.
-- **The leader** in front: a 52 px photo with a star, "name · title" and its second line.
+- **The leader** in front, compact as in the reference: a 52 px photo with a star and "name · title"; under it only a live state (working, a failure, its brain at work), never the start of its last message. When it is the open bot, the mark hugs the photo and the name (2026-11-12: a full-width 117 px block read as out of proportion on the Desktop).
+- **Geometry of the Harness sidebar:** the column keeps the list's right padding (`--dsh-sidebar-inline-padding`), and rows are painted 3 px inside the edges (`--dsh-sidebar-paint-inset`) with 12 px corners and the photo where the Harness puts its icons (`--dsh-sidebar-row-padding`), so the open bot lines up with "Plugins" and "Bots" above.
 - **One row per bot:** a 36 px photo, "name · title", and the second line the Bots page already uses (working, "Não respondeu agora", the start of the last message, or the model).
   - Working counts any of the bot's conversations, an older one included.
   - A click opens the bot's current conversation; a bot with none gets one, so no row is a dead end.
@@ -215,6 +216,8 @@ The column the plugin draws speaks plain Portuguese and never shows the Harness'
 ## Decisions for the maintainer
 
 Taken on 2026-11-11 with the recommended answers, when the maintainer asked to start: (1) the bot opened last, the leader when none; (2) the folder of the bot's current conversation; (3) old conversations stay kept by the Harness, out of sight, and the one-time card comes in phase 2; (4) the whole column. Any of them can change before phase 2.
+
+**Deleting a bot (maintainer, 2026-11-12): archive.** Every conversation of a deleted bot is archived, the ones it adopted from outside the plugin included; none passes to the leader. Archived, they leave the screen and stay kept (the log stays, and unarchiving works). This is what `roster.remove` already did; the confirmation in the Bots page now says it in these words.
 
 **Decision 4 changed in the build (2026-11-11): the list first.** Slice 2 ships the middle path below: the bots column in `sidebar.workspaces`, because the whole `sidebar` takes the panel list and the settings with it ([trial](#what-the-trial-of-slice-2-taught)). The same component can move to the whole column later.
 

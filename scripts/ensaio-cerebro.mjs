@@ -7,7 +7,8 @@
 // Spends credits (a few cents per conversation). Usage:
 //   node --import ./test/harness-loader.mjs scripts/ensaio-cerebro.mjs
 // with the route key in the environment (test/ensaio/cerebro.json, "rotas", field "chave"). Optional:
-// ENSAIO_SO=viagem,festa (scripts), ENSAIO_CEREBROS=rapido,sem (brains), ENSAIO_PARALELO=6, ENSAIO_REPETIR=3.
+// ENSAIO_SO=viagem,festa (scripts), ENSAIO_CEREBROS=rapido,sem (brains), ENSAIO_PARALELO=6, ENSAIO_REPETIR=3,
+// ENSAIO_PERFIL=nvidia (bot and person on the free NVIDIA route; brains nv-troca, nv-sono, nv-sem).
 // The brain "sem" ("nascimento": "nenhum") is the bot alone, the baseline for how much the brain helps.
 // The summary gives the cost per role (cache included); a job counts when the brain or the bot covers it
 // (acertos), and peloCerebro counts the brain's own share; semFormato counts reviews with no JSON object.
@@ -16,7 +17,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { applyReview, boardForBot, parseReview, reviewInput, reviewRules } from '../src/host/brain.js'
+import { applyReview, boardForBot, parseReview, retryNote, reviewInput, reviewRules, sleepCadence } from '../src/host/brain.js'
 import { createBoards } from '../src/host/board.js'
 import { createFiles } from '../src/host/files.js'
 import { createMemory, RULES_TOPIC } from '../src/host/memory.js'
@@ -27,6 +28,9 @@ const fixture = JSON.parse(readFileSync(path.join(repo, 'test', 'ensaio', 'cereb
 const list = (name) => (process.env[name] ?? '').split(',').map((item) => item.trim()).filter(Boolean)
 const onlyScripts = list('ENSAIO_SO')
 const onlyBrains = list('ENSAIO_CEREBROS')
+// ENSAIO_PERFIL=nvidia takes the bot's and the person's roles from the fixture's perfis (free routes for tests).
+const papeis = process.env.ENSAIO_PERFIL ? fixture.perfis?.[process.env.ENSAIO_PERFIL] : fixture.papeis
+if (!papeis) throw new Error(`perfil desconhecido: ${process.env.ENSAIO_PERFIL}`)
 const parallel = Number(process.env.ENSAIO_PARALELO) || 6
 const BOT_ROUNDS = 4
 const leak = new RegExp(fixture.vazamento, 'iu')
@@ -72,6 +76,7 @@ async function chat(role, messages, { tools, maxTokens = 4000 } = {}) {
     // A rate limit waits what the provider asks (Retry-After), or longer each time, up to a minute: two
     // runs at once hit the limit in the trial of 2026-11-11, and three short waits were not enough.
     if (res.status === 429 && attempt < 8) {
+      console.error(`espera 429 ${role.modelo} (tentativa ${attempt + 1})`)
       const asked = Number(res.headers.get('retry-after'))
       await new Promise((r) => setTimeout(r, asked > 0 ? asked * 1000 : Math.min(60_000, 5000 * 2 ** attempt)))
       continue
@@ -123,7 +128,20 @@ async function converse(script, brainRole) {
   const memory = createMemory({ root, files: shared.files, shared })
   shared.memory = memory
   for (const fact of script.memoria) await memory.write(bot.id, { texto: fact.texto, tema: fact.tema, origem: 'pessoa' })
-  const state = { falas: 0, exchanges: [] }
+  const state = { falas: 0, exchanges: [], pending: 0 }
+  const every = sleepCadence({ cerebro: { sono: brainRole.sono } }).every
+  /** One review of the exchanges waiting, as the plugin's sleep runs it (src/host/brain.js). */
+  async function reviewNow() {
+    const fresh = Math.min(state.pending, state.exchanges.length)
+    const input = reviewInput({ bot, memory: peek(), notes: boards.notes(bot.id, sid), exchanges: state.exchanges, falas: state.falas, fresh })
+    const ask = async (text) => (await chat({ ...brainRole, tag: `revisao:${brainRole.nome}` }, [{ role: 'system', content: reviewRules() }, { role: 'user', content: text }], { maxTokens: 8000 })).content ?? ''
+    const first = await ask(input)
+    // The plugin's second chance (src/host/brain.js, retryNote).
+    const found = parseReview(first) ?? parseReview(await ask(`${input}\n\n${retryNote(first)}`))
+    const done = found ? await applyReview(found, { boards, memory, bot, sessionId: sid, exchanges: state.exchanges, falas: state.falas, fresh }) : []
+    if (found) state.pending = 0
+    return { formato: Boolean(found), revisao: done, trocas: fresh }
+  }
   const boards = createBoards()
   const persona = buildPersona({ bot })
   const botHistory = []
@@ -140,7 +158,7 @@ async function converse(script, brainRole) {
       ...personHistory,
       { role: 'user', content: `${lastReply || '(Você começa a conversa.)'}\n\n[Só para você, não escreva isto: ${turn.intencao}]` },
     ]
-    const said = (await chat({ ...fixture.papeis.pessoa, tag: `pessoa:${brainRole.nome}` }, personMessages, { maxTokens: 600 })).content?.trim() || '...'
+    const said = (await chat({ ...papeis.pessoa, tag: `pessoa:${brainRole.nome}` }, personMessages, { maxTokens: 4000 })).content?.trim() || '...'
     personHistory.push({ role: 'user', content: lastReply || '(início)' }, { role: 'assistant', content: said })
 
     // The bot: its persona, then the history, then the memory and board of this line, then the person.
@@ -152,7 +170,7 @@ async function converse(script, brainRole) {
     const botCalls = []
     const botKinds = []
     for (let round = 0; round < BOT_ROUNDS; round++) {
-      const message = await chat({ ...fixture.papeis.bot, tag: `bot:${brainRole.nome}` }, botMessages, { tools: round < BOT_ROUNDS - 1 ? BOT_TOOLS : undefined })
+      const message = await chat({ ...papeis.bot, tag: `bot:${brainRole.nome}` }, botMessages, { tools: round < BOT_ROUNDS - 1 ? BOT_TOOLS : undefined })
       if (!message.tool_calls?.length) { reply = (message.content ?? '').trim(); break }
       botMessages.push({ role: 'assistant', content: message.content ?? '', ...(message.reasoning_content ? { reasoning_content: message.reasoning_content } : {}), tool_calls: message.tool_calls })
       for (const tc of message.tool_calls) {
@@ -189,13 +207,8 @@ async function converse(script, brainRole) {
     // "nascimento": "nenhum" is the bot alone, with no review: the baseline that says how much the brain
     // improves the conversation (final memory, the bot's checks, cost).
     let work = null
-    if (brainRole.nascimento !== 'nenhum') {
-      const input = reviewInput({ bot, memory: peek(), notes: boards.notes(bot.id, sid), exchanges: state.exchanges, falas: state.falas })
-      const answer = (await chat({ ...brainRole, tag: `revisao:${brainRole.nome}` }, [{ role: 'system', content: reviewRules() }, { role: 'user', content: input }], { maxTokens: 4000 })).content ?? ''
-      const found = parseReview(answer)
-      const done = found ? await applyReview(found, { boards, memory, bot, sessionId: sid, exchanges: state.exchanges, falas: state.falas }) : []
-      work = { formato: Boolean(found), revisao: done }
-    }
+    state.pending++
+    if (brainRole.nascimento !== 'nenhum' && state.pending >= every) work = await reviewNow()
     const kinds = [...new Set((work?.revisao ?? []).map(reviewKind).filter(Boolean))]
     const expected = turn.espera
     turns.push({
@@ -204,12 +217,20 @@ async function converse(script, brainRole) {
       bot: clip(reply, 400),
       ferramentasDoBot: botCalls,
       triagem: work?.revisao.length ? 'sim' : 'não',
-      revisao: work ? { formato: work.formato, feito: work.revisao } : null,
+      revisao: work ? { formato: work.formato, feito: work.revisao, trocas: work.trocas } : null,
       espera: expected,
       fez: kinds,
       botFez: [...new Set(botKinds)],
       checks,
     })
+  }
+  // The conversation rests at the end: the review reads what is still waiting, and what it does counts
+  // on the last exchange.
+  if (brainRole.nascimento !== 'nenhum' && state.pending > 0 && turns.length) {
+    const work = await reviewNow()
+    const last = turns.at(-1)
+    last.revisaoNoDescanso = { formato: work.formato, feito: work.revisao, trocas: work.trocas }
+    last.fez = [...new Set([...last.fez, ...work.revisao.map(reviewKind).filter(Boolean)])]
   }
   // A job counts when the brain does it on its beat or one exchange before or after: it may see a
   // plan coming, or need the next line to be sure. The bot often does it by itself (it writes the fact or

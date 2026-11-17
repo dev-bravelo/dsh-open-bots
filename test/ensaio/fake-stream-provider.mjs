@@ -5,7 +5,7 @@
 //   no-finish    some reasoning, then the stream just ends (TRANSPORT, retried by the Harness already);
 //   http402      HTTP 402 balance error, which must NOT be retried;
 //   early-error  the same error event before any output, which must NOT be retried either.
-// Later requests answer "PRONTO" with finish_reason "stop".
+// Later requests answer "PRONTO" (or FAKE_REPLY) with finish_reason "stop".
 import { writeFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -57,7 +57,8 @@ http.createServer((req, res) => {
       res.end();
       return;
     }
-    res.write(chunk({ content: 'PRONTO' }));
+    // FAKE_REPLY: the text of the answer (default "PRONTO"), e.g. a file path for the media strip trial.
+    res.write(chunk({ content: process.env.FAKE_REPLY || 'PRONTO' }));
     res.write(chunk({}, 'stop'));
     res.write(`data: ${JSON.stringify({ id: `chatcmpl-fake-${n}`, object: 'chat.completion.chunk', created: 0, model: 'fake-kimi', choices: [], usage: { prompt_tokens: 100, completion_tokens: 8, total_tokens: 108 } })}\n\n`);
     res.write('data: [DONE]\n\n');

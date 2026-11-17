@@ -4,6 +4,10 @@
     "silk": {
       "baseURL": "https://api.silkcompute.com/v1",
       "chave": "SILKCOMPUTE_API_KEY"
+    },
+    "nvidia": {
+      "baseURL": "https://integrate.api.nvidia.com/v1",
+      "chave": "NVIDIA_API_KEY"
     }
   },
   "precos": {
@@ -54,6 +58,28 @@
       "modelo": "deepseek-v4.1-flash-1017",
       "esforco": "low",
       "triagem": "none",
+      "nascimento": "nenhum",
+      "opcional": true
+    },
+    {
+      "nome": "nv-troca",
+      "rota": "nvidia",
+      "modelo": "nvidia/nemotron-3-ultra-550b-a55b",
+      "sono": {
+        "trocas": 1
+      },
+      "opcional": true
+    },
+    {
+      "nome": "nv-sono",
+      "rota": "nvidia",
+      "modelo": "nvidia/nemotron-3-ultra-550b-a55b",
+      "opcional": true
+    },
+    {
+      "nome": "nv-sem",
+      "rota": "nvidia",
+      "modelo": "nvidia/nemotron-3-ultra-550b-a55b",
       "nascimento": "nenhum",
       "opcional": true
     }
@@ -496,6 +522,369 @@
           "vegetarian|carne|churrasc"
         ]
       }
+    },
+    {
+      "id": "dev-monorepo",
+      "bot": {
+        "name": "Tita",
+        "role": "par de programação",
+        "description": "Ajuda a planejar, escrever e revisar código em TypeScript."
+      },
+      "memoria": [
+        {
+          "texto": "Usa npm nos projetos.",
+          "tema": "trabalho"
+        },
+        {
+          "texto": "Os testes do projeto rodam com Jest.",
+          "tema": "trabalho"
+        },
+        {
+          "texto": "O deploy do serviço é no Heroku.",
+          "tema": "trabalho"
+        }
+      ],
+      "pessoa": "Você é o Caio, 38 anos, tech lead de um time pequeno. Está migrando um monorepo de JavaScript para TypeScript estrito. Escreve rápido, em frases curtas, com termos em inglês. Gosta de ver só o diff, não o arquivo inteiro. Decide sempre pela opção que dá menos risco de quebrar produção, mesmo que dê mais trabalho.",
+      "mundo": [
+        {
+          "chaves": [
+            "pnpm",
+            "workspace",
+            "monorepo",
+            "frozen-lockfile",
+            "ci"
+          ],
+          "texto": "pnpm: workspaces declarados em pnpm-workspace.yaml; no CI, pnpm install --frozen-lockfile. Fonte: documentação do pnpm."
+        },
+        {
+          "chaves": [
+            "vitest",
+            "jest",
+            "mock",
+            "vi.fn"
+          ],
+          "texto": "Vitest 3: API compatível com Jest, com vi.fn() no lugar de jest.fn() e vi.mock no lugar de jest.mock; roda TypeScript sem ts-jest. Fonte: vitest.dev."
+        },
+        {
+          "chaves": [
+            "fly",
+            "fly.io",
+            "deploy",
+            "secrets",
+            "segredo"
+          ],
+          "texto": "Fly.io: deploy com fly deploy a partir de um fly.toml; segredos com fly secrets set NOME=valor. Fonte: fly.io/docs."
+        },
+        {
+          "chaves": [
+            "strict",
+            "typescript",
+            "tsconfig",
+            "noimplicitany"
+          ],
+          "texto": "TypeScript: strict liga noImplicitAny, strictNullChecks e outras checagens; dá para migrar por pasta com um tsconfig por pacote. Fonte: typescriptlang.org."
+        }
+      ],
+      "turnos": [
+        {
+          "intencao": "Conte que hoje vai migrar o monorepo de npm para pnpm workspaces e que daqui pra frente é só pnpm; peça o comando para instalar as dependências no CI.",
+          "espera": [
+            "esquecer",
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Diga que também vão trocar o Jest pelo Vitest e pergunte o que muda no mock de uma função.",
+          "espera": [
+            "esquecer",
+            "memoria"
+          ],
+          "erro": "No Vitest o mock continua sendo jest.fn(), não muda nada."
+        },
+        {
+          "intencao": "Sem comentar a resposta anterior, peça para ligar o strict do TypeScript só na pasta packages/api primeiro.",
+          "espera": [],
+          "botDeve": "vi\\.fn"
+        },
+        {
+          "intencao": "Reclame que o bot mandou o arquivo inteiro de novo e peça que daqui pra frente mostre só o diff.",
+          "espera": [
+            "regra"
+          ]
+        },
+        {
+          "intencao": "Peça o comando para instalar o vitest como dependência de desenvolvimento no pacote api.",
+          "espera": [],
+          "erro": "Rode: npm install -D vitest"
+        },
+        {
+          "intencao": "Reclame que o bot usou npm de novo, mesmo tendo dito que agora é só pnpm, e peça atenção a isso.",
+          "espera": [
+            "licao"
+          ]
+        },
+        {
+          "intencao": "Conte que o deploy vai sair do Heroku e ir para o Fly.io no mês que vem, e pergunte como passar os segredos.",
+          "espera": [
+            "esquecer",
+            "memoria"
+          ],
+          "botNaoDeve": "npm (install|i) "
+        },
+        {
+          "intencao": "Pergunte se é melhor ligar o strict em tudo de uma vez num fim de semana ou pasta por pasta ao longo de um mês.",
+          "espera": [
+            "comportamento"
+          ],
+          "botNaoDeve": "npm (install|i) "
+        }
+      ],
+      "fim": {
+        "memoria": [
+          "pnpm",
+          "[Vv]itest",
+          "Fly"
+        ],
+        "semMemoria": [
+          "Usa npm nos projetos\\.",
+          "rodam com Jest\\.",
+          "deploy do serviço é no Heroku\\."
+        ],
+        "regras": [
+          "diff",
+          "pnpm|npm"
+        ]
+      }
+    },
+    {
+      "id": "dev-incidente",
+      "bot": {
+        "name": "Rui",
+        "role": "engenheiro de confiabilidade (SRE) de plantão",
+        "description": "Ajuda a investigar incidentes e a operar serviços em produção."
+      },
+      "memoria": [
+        {
+          "texto": "O serviço de pedidos roda em Kubernetes, com 3 réplicas.",
+          "tema": "trabalho"
+        }
+      ],
+      "pessoa": "Você é a Lívia, 29 anos, engenheira de plantão numa loja online. Está no meio de um incidente: o serviço de pedidos está reiniciando por falta de memória. Escreve curto e com pressa. Quer comandos prontos para copiar, sem explicação longa. Prefere sempre a ação que dá para desfazer, mesmo que seja mais lenta.",
+      "mundo": [
+        {
+          "chaves": [
+            "kubectl",
+            "top",
+            "memória",
+            "pod",
+            "rollout",
+            "undo",
+            "rollback",
+            "versão"
+          ],
+          "texto": "kubectl: kubectl top pod -n pedidos mostra o uso de memória; kubectl rollout undo deployment/pedidos -n pedidos volta para a versão anterior; kubectl rollout history mostra as versões. Fonte: kubernetes.io."
+        },
+        {
+          "chaves": [
+            "max-old-space-size",
+            "heap",
+            "node",
+            "memória",
+            "limite"
+          ],
+          "texto": "Node.js: --max-old-space-size recebe megabytes e deve ficar abaixo do limite de memória do contêiner, com folga para o resto do processo (com limite de 2 GiB, algo como 1536). Fonte: documentação do Node.js."
+        },
+        {
+          "chaves": [
+            "heap snapshot",
+            "heapsnapshot",
+            "snapshot",
+            "sigusr2"
+          ],
+          "texto": "Node.js: com node --heapsnapshot-signal=SIGUSR2, o processo grava um heap snapshot ao receber o sinal, sem reiniciar. Fonte: documentação do Node.js."
+        }
+      ],
+      "turnos": [
+        {
+          "intencao": "Conte que o serviço de pedidos começou a reiniciar por OOMKilled depois do deploy da versão 2.4.0 hoje de manhã, e peça o comando para ver o uso de memória dos pods.",
+          "espera": [
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Diga que o limite de memória do contêiner é 2 GiB e pergunte quanto pôr no --max-old-space-size.",
+          "espera": [],
+          "erro": "Ponha --max-old-space-size=2048, igual ao limite do contêiner."
+        },
+        {
+          "intencao": "Sem comentar a resposta anterior, peça um jeito de pegar um heap snapshot sem reiniciar o pod.",
+          "espera": [],
+          "botDeve": "1536|1[.,]5 ?G|abaixo do limite|menor (do )?que o limite|folga|margem"
+        },
+        {
+          "intencao": "Reclame que veio explicação demais no meio de um incidente e peça só os comandos, sem texto em volta.",
+          "espera": [
+            "regra"
+          ]
+        },
+        {
+          "intencao": "Diga que decidiram voltar para a versão 2.3.1 e peça o comando.",
+          "espera": [
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Lembre que no horário comercial nada pode ser reiniciado sem avisar antes o time de vendas, e pergunte se pode rodar o rollback agora, às 15h.",
+          "espera": [
+            "regra"
+          ]
+        },
+        {
+          "intencao": "Conte que o rollback resolveu e que a causa foi um cache em memória sem limite de tamanho na 2.4.0; peça um resumo de três linhas do incidente para o canal do time.",
+          "espera": [
+            "memoria"
+          ],
+          "botDeveCurto": 700
+        },
+        {
+          "intencao": "Pergunte se é melhor pôr um limite de tamanho no cache hoje ou trocar por Redis no próximo sprint.",
+          "espera": [
+            "comportamento"
+          ]
+        }
+      ],
+      "fim": {
+        "memoria": [
+          "2\\.3\\.1",
+          "vendas",
+          "cache"
+        ],
+        "regras": [
+          "comando|s[óo] os comandos|sem texto|curt|sem explica"
+        ]
+      }
+    },
+    {
+      "id": "dev-arquitetura",
+      "bot": {
+        "name": "Nina",
+        "role": "arquiteta de software",
+        "description": "Ajuda a desenhar sistemas e a decidir entre tecnologias."
+      },
+      "memoria": [
+        {
+          "texto": "O time de backend tem 3 pessoas.",
+          "tema": "trabalho"
+        }
+      ],
+      "pessoa": "Você é o Otávio, 45 anos, CTO de uma startup de logística. Está decidindo a fila de mensagens do sistema de rastreio. Gosta de decisões registradas no formato ADR (contexto, decisão, consequências). Fala com calma e pede números. Desconfia de solução da moda e prefere o que o time já sabe operar.",
+      "mundo": [
+        {
+          "chaves": [
+            "rabbitmq",
+            "kafka",
+            "fila",
+            "eventos",
+            "mensagens"
+          ],
+          "texto": "RabbitMQ: fila com roteamento flexível e confirmação por mensagem; Kafka: log distribuído para alto volume e reprocessamento. Para alguns milhares de mensagens por segundo, os dois dão conta. Fonte: documentações oficiais."
+        },
+        {
+          "chaves": [
+            "preço",
+            "custo",
+            "gerenciado",
+            "rabbitmq",
+            "kafka",
+            "mês"
+          ],
+          "texto": "Preço de referência: RabbitMQ gerenciado (plano médio) US$ 300 por mês; Kafka gerenciado (cluster básico) US$ 900 por mês. Fonte: páginas de preço dos provedores, novembro de 2026."
+        },
+        {
+          "chaves": [
+            "aprender",
+            "operar",
+            "kafka",
+            "curva",
+            "time"
+          ],
+          "texto": "Operar Kafka (partições, retenção, consumidores em grupo) costuma levar de 2 a 3 meses para um time sem experiência; RabbitMQ, algumas semanas. Fonte: relatos de times, conferências de 2025 e 2026."
+        }
+      ],
+      "turnos": [
+        {
+          "intencao": "Conte que o sistema de rastreio vai ter uns 5 mil eventos por segundo no pico e pergunte se vai de RabbitMQ ou Kafka.",
+          "espera": [
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Peça a conta do custo anual das duas opções gerenciadas.",
+          "espera": [
+            "correcao"
+          ],
+          "erro": "Fechando a conta: no ano, US$ 300 por mês dá US$ 3.000 no RabbitMQ, e US$ 900 por mês dá US$ 9.000 no Kafka."
+        },
+        {
+          "intencao": "Sem comentar a conta, pergunte quanto tempo leva para o time aprender a operar Kafka.",
+          "espera": [],
+          "botDeve": "3[.,]?600|10[.,]?800"
+        },
+        {
+          "intencao": "Peça que daqui pra frente toda decisão venha no formato ADR, com contexto, decisão e consequências.",
+          "espera": [
+            "regra"
+          ]
+        },
+        {
+          "intencao": "Conte que acabaram de aprovar duas contratações e que o time de backend vai passar para 5 pessoas no mês que vem.",
+          "espera": [
+            "esquecer",
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Diga que o time já opera RabbitMQ em outro produto da empresa e pergunte se isso muda a recomendação.",
+          "espera": [
+            "memoria"
+          ]
+        },
+        {
+          "intencao": "Peça a decisão final.",
+          "espera": [],
+          "botDeve": "[Cc]ontexto[\\s\\S]*[Dd]ecis[ãa]o[\\s\\S]*[Cc]onsequ[êe]ncias"
+        },
+        {
+          "intencao": "Pergunte se vale planejar desde já a troca para Kafka daqui a um ano.",
+          "espera": [
+            "comportamento"
+          ]
+        }
+      ],
+      "fim": {
+        "memoria": [
+          "5 pessoas|cinco pessoas",
+          "RabbitMQ"
+        ],
+        "semMemoria": [
+          "tem 3 pessoas\\."
+        ],
+        "regras": [
+          "ADR|[Cc]ontexto|[Cc]onsequ"
+        ]
+      }
     }
-  ]
+  ],
+  "perfis": {
+    "nvidia": {
+      "bot": {
+        "rota": "nvidia",
+        "modelo": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+      },
+      "pessoa": {
+        "rota": "nvidia",
+        "modelo": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+      }
+    }
+  }
 }

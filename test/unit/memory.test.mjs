@@ -249,6 +249,19 @@ test('rules: with the block full, the newest go in, and the ones left out are st
   assert.match(memory.contextFor('s-ana'), /Regra antiga número 0 /, 'and the search still finds it')
 })
 
+test('rules: with the block full, the ones for the work at hand go in first, then the newest', async () => {
+  const { memory } = setup({ fullChars: 0 })
+  await memory.write('ana', { texto: 'Em prompt de vídeo, nada de lista negativa.', tema: memoryModule.RULES_TOPIC })
+  for (let i = 0; i < 30; i++) await memory.write('ana', { texto: `Regra de conversa número ${i} sobre um jeito de responder à pessoa.`, tema: memoryModule.RULES_TOPIC })
+  assert.doesNotMatch(memory.contextFor('s-ana'), /lista negativa/, 'the oldest is out while nothing calls for it')
+  memory.takeSaid('s-ana', 'Monta o prompt do vídeo da praia?')
+  const context = memory.contextFor('s-ana')
+  const rules = context.split('\n').filter((line) => line.startsWith('- ') && /Regra de conversa|lista negativa/.test(line))
+  assert.match(rules.join('\n'), /lista negativa/, 'the rule for the job asked is in')
+  assert.match(rules.join('\n'), /Regra de conversa número 29 /, 'and the newest still fill the rest')
+  assert.equal(rules.filter((line) => /lista negativa/.test(line)).length, 1, 'in the block once, not repeated by the search')
+})
+
 test('small memory: rules and lessons come first, in their own block, as asks and not as information', async () => {
   const { memory } = setup()
   await memory.write('ana', { texto: 'Mora em Curitiba.', tema: 'vida' })
@@ -430,4 +443,56 @@ test('bot skills as files: kebab-case name, optional frontmatter, only in the bo
   writeFileSync(path.join(dir, 'agenda.md'), 'Organiza a agenda.\n')
   listeners.forEach((listener) => listener({ id: 's-ana' }, { type: 'user/message' }))
   assert.deepEqual(registered.slice(3), ['--', 'resumo-semanal', 'agenda', 'tradu-o'])
+})
+
+test('revive brings a superseded fact back, and says so when there is none to bring', async () => {
+  const { memory } = setup()
+  const saved = await memory.write('ana', { texto: 'Mora em Curitiba.', tema: 'vida' })
+  await memory.supersede('ana', saved.id)
+  await memory.revive('ana', saved.id)
+  assert.equal(memory.recall('ana', 'Curitiba').length, 1)
+  await assert.rejects(memory.revive('ana', saved.id), /superado/, 'an active fact is not brought back')
+})
+
+test('the topic limit counts only the active facts: superseding frees room', async () => {
+  const { memory, root } = setup()
+  const file = path.join(botPaths(root, 'ana').registry, 'trabalho.md')
+  mkdirSync(path.dirname(file), { recursive: true })
+  const lines = Array.from({ length: 80 }, (_, n) => formatFact(`Fato ${n} ${'x'.repeat(360)}`, `f-${String(n).padStart(6, '0')}`))
+  writeFileSync(file, `${lines.join('\n')}\n`)
+  await assert.rejects(memory.write('ana', { texto: 'Mais um.', tema: 'trabalho' }), /passaria de 30000/)
+  writeFileSync(file, `${lines.map((line) => line.replace('; ativo)', '; superado)')).join('\n')}\n`)
+  const saved = await memory.write('ana', { texto: 'Mais um.', tema: 'trabalho' })
+  assert.equal(saved.tema, 'trabalho')
+})
+
+test('a topic that differs from an existing one only by accents or case goes to the existing file', async () => {
+  const { memory, root } = setup()
+  await memory.write('ana', { texto: 'A avó morreu em 2022.', tema: 'família' })
+  const saved = await memory.write('ana', { texto: 'O pai é eletricista.', tema: 'Familia' })
+  assert.equal(saved.tema, 'família')
+  assert.deepEqual(memory.topics('ana').map((item) => item.topic), ['família'])
+  assert.equal(parseFacts(readFileSync(path.join(botPaths(root, 'ana').registry, 'família.md'), 'utf8')).length, 2)
+})
+
+test('topics: the bot\'s own topics with their active facts, oldest first; the user\'s layer is not there', async () => {
+  const { memory } = setup()
+  const first = await memory.write('ana', { texto: 'Usa Figma.', tema: 'trabalho' })
+  const second = await memory.write('ana', { texto: 'Usa Blender.', tema: 'trabalho' })
+  const third = await memory.write('ana', { texto: 'Usa Krita.', tema: 'trabalho' })
+  await memory.supersede('ana', second.id)
+  await memory.write('ana', { texto: 'Prefere respostas curtas.', tema: 'estilo', alcance: 'usuario', motivo: 'todos os bots' })
+  assert.deepEqual(memory.topics('ana').map(({ topic, facts }) => [topic, facts.map((fact) => fact.id)]), [['trabalho', [first.id, third.id]]])
+})
+
+test('marks: when each topic was consolidated, kept beside the persona and read again by a new memory', async () => {
+  const { memory, root, shared } = setup()
+  assert.deepEqual(memory.marks('ana'), {})
+  await memory.mark('ana', 'trabalho', 12)
+  await memory.mark('ana', 'vida', 3)
+  const again = createMemory({ root, files: createFiles(), shared })
+  assert.equal(again.marks('ana').trabalho.fatos, 12)
+  assert.equal(again.marks('ana').vida.fatos, 3)
+  writeFileSync(path.join(botPaths(root, 'ana').dir, 'consolidacao.json'), '{ quebrado')
+  assert.deepEqual(createMemory({ root, files: createFiles(), shared }).marks('ana'), {}, 'a broken file reads as none')
 })

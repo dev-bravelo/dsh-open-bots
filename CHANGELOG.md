@@ -6,6 +6,56 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-16
+
+Checked by unit tests against DeepSeek Harness 0.2.2-rc.1; the column on `dsh web`; the brain in the
+trials on the free NVIDIA route ([brain](docs/brain.md)).
+
+### Bots only
+
+- **Fixed, the open bot out of proportion in the column:** the rows were painted 8 px wider than the
+  Harness's own items, and an open leader filled a 117 px block across the column, stretched by the
+  start of its last message. The rows now follow the sidebar's geometry (`--dsh-sidebar-*`: painted
+  3 px inside, 12 px corners, the list's right padding), and the leader is compact, as in the
+  reference: photo, star and "name · title", with its live state under the name only while it works or
+  failed; its mark hugs that content. Seen on `dsh web`, 2026-11-12.
+- **Deleting a bot archives all its conversations**, the adopted ones included (maintainer,
+  2026-11-12); the confirmation now says so: they leave the screen and stay kept.
+
+### Brain
+
+- **The review runs in sleep time** (after sleep-time compute and Anthropic's dreaming): when the
+  conversation rests (5 minutes with no new exchange) or every fifth exchange, reading every
+  exchange since the last review and checking the stored notes against them, instead of after every
+  exchange. The cadence is the `cerebro` setting `sono: { trocas, minutos }`. In the trial on the free
+  NVIDIA route, final memory 60% against 49% and the bot's checks 94% against 91%, with about 64% fewer
+  review tokens per conversation.
+- **A review that fails no longer takes the tasks down.** In use, a brain model that answered the
+  review with a persona of its own rested the whole brain, a task was refused, and the bot took a task
+  that had worked for failed. The review now has its own rest, the bot is told in words it can explain,
+  an answer with no object gets one more chance, and the conversation reaches the review marked as a
+  record to read, with the format asked last.
+- **The pause consolidates a whole topic** ([consolidation](docs/brain.md#consolidation-of-a-topic)).
+  The review sees only the slice of a large memory the last message finds; in use, a topic kept
+  opposite states of the same thing as active, near twins piled up, and one topic was about to refuse
+  writes. After a review, one of the bot's topics that grew goes to the brain whole: repeats become
+  one fact, the newer state holds, a day's log becomes the state it ended in, and a rule moves to the
+  rules. The plugin applies only what it can check against the facts replaced (no new numbers, no new
+  subject, nothing dropped, nothing that changed during the call), and the superseded facts move to an
+  archive file. A fact already merged in a pass is not merged again into a second fact.
+- **No extra review for exchanges already read:** a rest that comes due during a review runs a second
+  one only when new exchanges arrived; and notes are stamped with the fala the review read up to.
+
+### Memory
+
+- **The topic limit counts only the active facts,** so superseding frees room; a topic whose name
+  differs from an existing one only by accents or case goes to the existing file.
+- **The rules for the work at hand come first:** when the rules do not all fit their block, those that
+  share words with the person's last message go in before the newest; a rule for every bot is saved
+  in `regras`, in the user's scope.
+
+## [0.2.0] - 2026-11-11
+
 Tested on DeepSeek Harness 0.2.2-rc.1, `dsh web`, on Windows ([media](docs/media.md)).
 
 ### Model errors

@@ -735,7 +735,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                 'p',
                 null,
                 h('strong', null, `Apagar ${bot.name}?`),
-                ` Somem o perfil, a memória própria, as skills, os arquivos e as fotos de ${bot.name}, e as conversas dele saem da lista. A memória sobre você, que os outros bots leem, fica. Não dá para desfazer.`,
+                ` Somem o perfil, a memória própria, as skills, os arquivos e as fotos de ${bot.name}. Todas as conversas dele, inclusive as que começaram fora do painel, são arquivadas: saem da tela, mas continuam guardadas. A memória sobre você, que os outros bots leem, fica. Não dá para desfazer.`,
               ),
               h(
                 'div',
@@ -935,16 +935,16 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
      * last message or its live state; search and "+" at the top; photos only when the sidebar is a rail.
      */
     const COL_CSS = `
-.dob-col{display:flex;flex-direction:column;min-height:0;height:100%;color:var(--dsw-alias-label-primary);font-size:14px}
+.dob-col{box-sizing:border-box;display:flex;flex-direction:column;min-height:0;height:100%;padding-right:var(--dsh-sidebar-inline-padding,8px);color:var(--dsw-alias-label-primary);font-size:14px}
 .dob-col :focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:-2px}
-.dob-col-top{display:flex;align-items:center;gap:2px;padding:6px 6px 2px 12px}
+.dob-col-top{display:flex;align-items:center;gap:2px;padding:6px var(--dsh-sidebar-paint-inset,3px) 2px var(--dsh-sidebar-row-padding,12px)}
 .dob-col-label{flex:1;margin:0;font-size:12px;font-weight:500;line-height:28px;color:var(--dsw-alias-label-tertiary)}
 .dob-col-icon{display:grid;place-items:center;flex:none;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .dob-col-icon:hover,.dob-col-icon[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dob-col-icon:disabled{opacity:.45;cursor:default}
-.dob-col-search{box-sizing:border-box;width:calc(100% - 16px);height:32px;margin:4px 8px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:inherit;font:inherit;font-size:13px}
-.dob-col-body{flex:1;min-height:0;overflow-y:auto;padding:2px 6px 12px}
-.dob-col-hero{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;margin:6px 0 8px;padding:12px 8px 10px;border:0;border-radius:12px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.dob-col-search{box-sizing:border-box;width:calc(100% - 2 * var(--dsh-sidebar-paint-inset,3px));height:32px;margin:4px var(--dsh-sidebar-paint-inset,3px);padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-base);color:inherit;font:inherit;font-size:13px}
+.dob-col-body{flex:1;min-height:0;overflow-y:auto;padding:2px 0 12px}
+.dob-col-hero{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:4px;width:fit-content;min-width:96px;max-width:calc(100% - 2 * var(--dsh-sidebar-paint-inset,3px));margin:6px auto 10px;padding:10px 14px 8px;border:0;border-radius:var(--dsw-radius-lg,16px);background:transparent;color:inherit;font:inherit;cursor:pointer}
 .dob-col-hero:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dob-col-hero.dob-current,.dob-col-row.dob-current{background:var(--dsw-alias-interactive-bg-active)}
 .dob-col-face{position:relative;display:inline-grid}
@@ -952,7 +952,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 .dob-col-hero-name{max-width:100%;font-size:13px;font-weight:500;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dob-col-hero .dob-meta{max-width:100%;text-align:center}
 .dob-col-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
-.dob-col-row{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:6px 8px;border:0;border-radius:10px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.dob-col-row{box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:6px calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px));border:0;border-inline:var(--dsh-sidebar-paint-inset,3px) solid transparent;border-radius:var(--dsw-radius-md,12px);background:transparent;background-clip:padding-box;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .dob-col-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dob-col-row:disabled{opacity:.5;cursor:default}
 .dob-col-text{display:flex;flex-direction:column;min-width:0;flex:1}
@@ -964,9 +964,9 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 .dob-col .dob-dot-fail{background:var(--dsw-alias-state-warn-primary);animation:none}
 @keyframes dob-pulse{50%{opacity:.3}}
 .dob-col-note{margin:16px 8px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
-.dob-col-skel{display:flex;align-items:center;gap:10px;padding:8px}
+.dob-col-skel{display:flex;align-items:center;gap:10px;padding:8px var(--dsh-sidebar-row-padding,12px)}
 .dob-col-skel i{display:block;border-radius:6px;background:var(--dsw-alias-bg-skeleton)}
-.dob-col.dob-rail{align-items:center}
+.dob-col.dob-rail{align-items:center;padding-right:0}
 .dob-rail .dob-col-body{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 0}
 .dob-rail-face{position:relative;display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:12px;background:transparent;cursor:pointer}
 .dob-rail-face:hover{background:var(--dsw-alias-interactive-bg-hover)}
@@ -1137,7 +1137,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                 },
                 h('span', { className: 'dob-col-face' }, h(Avatar, { bot: leader, size: 52 }), h('span', { className: 'dob-star', title: 'Líder' }, h(StarIcon))),
                 h('span', { className: 'dob-col-hero-name' }, leader.name, leader.title ? h('span', { className: 'dob-title' }, ` · ${leader.title}`) : null, h('span', { className: 'dob-hidden' }, ', líder')),
-                h('span', { className: 'dob-meta' }, metaOf(leader, running(leader))),
+                running(leader) || leader.failure || leader.brainWorking ? h('span', { className: 'dob-meta' }, metaOf(leader, running(leader))) : null,
               )
             : null,
           others.length

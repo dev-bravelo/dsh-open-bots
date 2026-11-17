@@ -14,6 +14,7 @@ stored. This document describes the design as of plugin version 0.1.0 on DeepSee
 [small memory goes in whole](#small-memory-goes-in-whole) ·
 [automatic search](#automatic-search) · [saving](#saving) · [secrets](#secrets) ·
 [migration](#migration) · [acceptance criteria and trials](#acceptance-criteria-and-trials) ·
+[review against real use (2026-11-12)](#review-against-real-use-and-the-research-2026-11-12) ·
 [phases](#phases) · [out of scope](#out-of-scope)
 
 **Language:** the persona rules, the memory blocks and the tool messages are in Brazilian
@@ -67,6 +68,9 @@ Everything is plain text under the data root, `<Harness home>/open-bots/` (`~/.d
   in their own block ("Regras e lições ... valem sempre"), as asks and not as information: in the
   whole memory, before the topics; above the whole-memory size, up to 1,500 characters, and the
   word search does not repeat them (2026-11-11, [brain direction](brain.md#direction-2026-11-11)).
+  When they do not all fit, the rules that share words with the person's last message go in first,
+  then the newest (2026-11-12: a bot kept dozens of rules, and the newest 1,500 characters left out
+  the ones for the job being asked). A rule for every bot goes in `regras` with the user's scope.
 - **The facts** carry a `camada` field: `registro` (default) for topic files, and `perfil` for the
   few central facts about a person (name, city, role). A `perfil` fact lives in
   `registro/perfil.md`, an ordinary topic file with the same limits, and both layers are delivered
@@ -103,13 +107,18 @@ One line per fact:
 
 - The parser reads a line without the new fields as `ativo`, origin `migrado`, empty subject.
   `;` and `)` are removed from field values.
-- **Limits:** 400 characters per fact; 30,000 per topic file, `registro/perfil.md` included. A
-  save that would pass the topic limit is refused with a message to forget old facts or use
-  another topic.
+- **Limits:** 400 characters per fact; 30,000 of active facts per topic, `registro/perfil.md`
+  included (superseded lines do not count, since 2026-11-12). A save that would pass the topic limit
+  is refused with a message to forget old facts or use another topic.
+- **One file per topic name:** a topic whose name differs from an existing one only by accents or
+  case goes to the existing file (2026-11-12; a bot had two files for the same topic).
+- **The archive:** after a consolidation by the brain, the superseded facts of that topic move to
+  `registro/arquivo/<topic>.md`, outside every context and search; a line is brought back by copying
+  it to the topic file as `ativo`.
 - **No duplicates:** the same text (ignoring accents and case) already active in the same file is
   not saved again; the answer returns the existing id.
-- **`superado` is read but never written.** No tool marks a fact as superseded yet; see
-  [phases](#phases).
+- **`superado` is written only by the brain** (its review, its tasks' `memoria_esquecer` and its
+  consolidation, since 2026-11-11); the bot's own tools save and forget. See [brain.md](brain.md).
 
 ## Small memory goes in whole
 
@@ -288,6 +297,56 @@ Automatic, silent, once:
 
 In the trial run on 2026-11-02, whole memory answered 28 of 28 and the search alone 22 of 28.
 
+## Review against real use and the research (2026-11-12)
+
+Read-only measurement of the memory on this machine (6 bots and the user's layer, plugin 0.2.0
+with the brain), with the code of `memory.js` and `facts.js`, compared with what agent-memory
+research reports. Bot ids and private contents stay out; the numbers are what matter.
+
+**What holds.** Plain text that the user reads and fixes by hand; writes with a lock; a superseded
+fact stays in the file and can come back (the same principle as invalidating instead of deleting in
+temporal memory graphs, such as Zep/Graphiti); every fact carries its origin (conversation or brain);
+the secret filter; two scopes; the rules block first; the whole memory while it is small, which
+answered 28 of 28 against 22 of 28 for the search.
+
+**What the real memory shows.**
+
+| Finding | Evidence | Why it matters |
+|---|---|---|
+| The brain's review sees a slice of a large memory | The review reads `contextFor(..., { peek: true })`: above 6,000 characters, that is the rules block, up to 3 facts found by the last message and the 5 latest user facts. The largest bot has 185 facts (41,144 characters with the user's) | The sleep review is told to check notes against the exchanges and merge duplicates, but it cannot see most of the memory where that work is needed |
+| Contradictory states stay active | One subject had 10 active facts written on the same day, two of them stating opposite states of the same thing; a search on that subject brought up the older one | Knowledge updates are one of the five abilities LongMemEval measures, and the one a fact list fails silently |
+| `assunto` is not an axis in practice | 184 subjects for 185 facts in the largest bot, with near twins that differ by one short word | Supersession by the same subject (the brain's changed-fact rule, phase 2 here) almost never fires; the similar-fact check needs two shared words and missed the two opposite states above |
+| A topic file is about to refuse writes | One topic at 29,372 of 30,000 characters; superseded lines count toward the limit | The next writes to that topic, by the bot or the brain, fail with "o tema passaria de 30000 caracteres" |
+| Most rules are outside the rules topic | In the largest bot, 6 facts in `regras` and 33 that read as rules or lessons elsewhere (opening as a rule of the person or as a mistake of the bot), 11 of them in the user's layer. The rules block holds 1,500 characters, about 7 rules | Above the whole-memory size, a rule outside `regras`, or past the 1,500 characters, reaches the turn only when the person happens to use its words |
+| The persona guidance sends a rule to two places | One line sends a fixed rule of conduct to the persona (`bot_profile_update`), another sends how the person wants to be treated to the `regras` topic, and a rule for every bot goes to the user's scope under any topic | The writer picks, and the plugin treats each place differently |
+| The user's layer eats the whole-memory budget | 21 user facts with 5,054 characters of text, out of 6,000: a bot with 6 facts of its own (1,170 characters) is already on search | The mode that answered 28 of 28 is off for every bot that is actually used |
+| One bucket for three kinds of memory | Facts (a preference), episodes (what was done on a given day, with which settings) and procedures (the steps of a recurring job, in parts) share the same topics | The research separates semantic, episodic and procedural memory (CoALA); a procedure fits a skill, which the bot already supports in `bots/<id>/skills/`. LongMemEval found that compressing conversations into facts alone loses information, and that indexing the original exchanges by their facts recalls better |
+| Topic names differ by an accent | Two topic files of the same bot whose names differ only by an accent | `topicName` lowercases but keeps accents |
+| The persona is near its cut | 3,932 of 4,000 characters in the largest bot | The next rule added to the persona cuts its end |
+
+**Research used.** LongMemEval (Wu et al., ICLR 2025): five abilities (information extraction,
+multi-session reasoning, temporal reasoning, knowledge updates, abstention), and time-aware query
+expansion improving temporal recall by about 7 to 11%. Mem0 (Chhikara et al., 2025): for each new
+fact, the similar memories are retrieved and the model decides add, update, delete or nothing. Zep
+and Graphiti (2025): facts with a validity window, invalidated instead of deleted. Letta's
+sleep-time compute and Anthropic's memory consolidation, as in [the brain's direction](brain.md):
+the reorganization happens while the conversation rests, over the stored memory, not only the
+latest exchanges.
+
+**Directions.** The maintainer left the choices to the plugin's author (2026-11-12). In order:
+(1) in sleep time, the brain consolidates a whole topic of the bot that grew: contradictions and
+duplicates superseded, a day's log turned into the current state, the file kept under its limit
+([the brain's consolidation](brain.md#consolidation-of-a-topic)); done in code, measured in its
+trial (30 facts to 20 with nothing lost, in six runs on two models), not yet installed. (5) With it, the size limit counts only the active facts, the superseded
+facts of a consolidated topic move to an archive file, and a new topic whose name differs from an
+existing one only by accents or case goes to the existing file. (2), first part, done: the rules
+block puts the rules for the work at hand first (above), the consolidation moves a bot's rules and
+lessons to `regras`, and the persona says a rule for every bot goes there too. Next: the user's rules
+already outside `regras` (the brain does not rewrite the user's layer), and procedures as the bot's
+skills. (3) When a fact is written, show the subjects the
+topic already has, so the writer reuses one (Mem0's step). (4) The user's layer gets its own
+budget. Each one is measured in a trial with a large synthetic memory before it stays.
+
 ## Phases
 
 | Phase | Content | Status |
@@ -310,5 +369,6 @@ would show whether the bot saved.
 
 ## Out of scope
 
-A turn layer, session files with an expiry, automatic supersession, a `forcar` (force) option in
+A turn layer, session files with an expiry, automatic supersession (except the brain's, since
+2026-11-11, in [brain.md](brain.md)), a `forcar` (force) option in
 the secret filter, a memory panel before the bridge, and migration by script.

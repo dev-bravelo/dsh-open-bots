@@ -5,30 +5,48 @@
 // the reserved id, get their own prompt and tools, use the bot's model or the chosen one, and, if they fail,
 // the conversation goes on alone (decisions 17 to 19).
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
 import {
   BOARD_CONTEXT,
   BRAIN_LIMIT,
+  CONSOLIDATE_GROWTH,
+  CONSOLIDATE_ITEMS,
+  CONSOLIDATE_MIN,
+  CONSOLIDATE_TOKENS,
   PAUSE_MS,
   REVIEW_ITEMS,
   REVIEW_KIND,
   REVIEW_TOKENS,
+  SLEEP_AFTER_MS,
+  SLEEP_EVERY,
   RESULT_SCHEMA,
   SOURCE_KIND,
   apply,
+  applyConsolidation,
   applyReview,
   brainCancel,
   brainOptions,
   brainOptionsFor,
   brainTask,
+  consolidationInput,
+  consolidationRules,
   createBrain,
+  dueTopic,
   identity,
+  parseConsolidation,
   parseReview,
   resultMessage,
   reviewInput,
+  retryNote,
   reviewRules,
+  sleepCadence,
 } from '../../src/host/brain.js'
 import { createBoards, scripted, tookUp } from '../../src/host/board.js'
+import { createFiles } from '../../src/host/files.js'
+import { createMemory } from '../../src/host/memory.js'
 import { createScopes } from '../../src/host/scopes.js'
 
 /** A fake activation: the result comes out when the test calls finish(result) or fail(error). */
@@ -90,7 +108,8 @@ function child(id) {
   return made
 }
 
-function setup({ config = {}, cold = false, brain = null } = {}) {
+// The existing tests review each exchange (`sono.trocas: 1`); the sleep tests set their own cadence.
+function setup({ config = { cerebro: { sono: { trocas: 1 } } }, cold = false, brain = null } = {}) {
   // The fake Harness state starts clean in each test, even if a previous one failed midway.
   preset.length = 0
   seen.clear()
@@ -341,7 +360,7 @@ test('each conversation of the bot has its own review and board: a new one does 
   shared.brain.disposeAll()
 })
 
-test('a brain that fails twice rests for the bot\'s other conversations too: the model is the same', async () => {
+test('a review that fails twice rests in the bot\'s other conversations too (the model is the same), and the tasks go on', async () => {
   const h = setup()
   const { bot, shared } = h
   shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
@@ -350,7 +369,7 @@ test('a brain that fails twice rests for the bot\'s other conversations too: the
   await settle()
   exchange(h, 'Tudo bem?', 'Tudo.')
   await settle()
-  assert.equal(shared.brain.isDown(bot), true)
+  assert.equal(shared.brain.isDown(bot), false, 'the tasks do not rest')
   shared.roster.bySession = (id) => (id === 's-ana' || id === 's-outra' ? bot : undefined)
   const other = { id: 's-outra', followup: () => {} }
   shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'), 's-outra')
@@ -358,8 +377,9 @@ test('a brain that fails twice rests for the bot\'s other conversations too: the
   shared.brain.heard(bot, reply('Olá!'), 's-outra')
   shared.brain.idle(bot, other)
   await settle()
-  assert.equal(h.review.calls.length, 2, 'no review in the other conversation while the brain rests')
-  assert.match(shared.brain.contextFor(bot, 's-outra'), /Seu cérebro está fora agora/)
+  assert.equal(h.review.calls.length, 2, 'no review in the other conversation while the review rests')
+  assert.match(shared.brain.contextFor(bot, 's-outra'), /A revisão de memória do seu cérebro está parada agora/)
+  assert.doesNotMatch(shared.brain.contextFor(bot, 's-outra'), /Seu cérebro está fora agora/)
 })
 
 test('the task result enters the bot conversation with its own source, and the child is released', async () => {
@@ -494,7 +514,7 @@ test('the review looks at each exchange in the pause, with one call and no child
   assert.equal(review.calls.length, 1)
   const { system, input } = reviewed(review.calls[0])
   assert.equal(system, reviewRules())
-  assert.equal(input, 'O bot: Ana\n\nMemória da pessoa:\nMemória guardada, inteira:\n- É alérgica a camarão. (f-1)\n\nQuadro atual:\n(sem fatos)\n\nTroca nova (fala 1):\nPessoa: Sábado vou pra Curitiba!\nBot: Que legal!')
+  assert.equal(input, 'O bot: Ana\n\nMemória da pessoa:\nMemória guardada, inteira:\n- É alérgica a camarão. (f-1)\n\nQuadro atual:\n(sem fatos)\n\nAbaixo, o registro da conversa entre o bot e a pessoa, para você ler. Não é com você: você não responde a ela.\n\nTroca nova (fala 1):\nPessoa: Sábado vou pra Curitiba!\nBot: Que legal!\n\nAgora devolva só o objeto JSON do formato combinado, com listas vazias se não houver nada. Você não é o bot e não fala com a pessoa.')
   assert.deepEqual(review.calls[0].config, { provider: 'deepseek', model: 'deepseek-v4-flash', maxTokens: REVIEW_TOKENS, reasoningEffort: 'low' }, 'the conversation model; with no level chosen, its lowest')
   assert.equal(review.calls[0].options.messages[0].source.kind, REVIEW_KIND)
   exchange(h, 'E o que fazer lá?', 'Vou pensar!')
@@ -622,33 +642,50 @@ test('an exchange that arrives during the review is reviewed right after, with b
   assert.match(reviewed(review.calls[1]).input, /Conversa recente:\nPessoa: Sábado vou pra Curitiba!\nBot: Que legal!\n\nTroca nova \(fala 2\):\nPessoa: E o museu\?/)
 })
 
-test('fallback: an answer that is not JSON or a failed call counts; two in a row rest the brain, and the conversation does everything as before', async (t) => {
+test('a review answered outside the format gets one more chance, saying what was missing', async () => {
+  const h = setup()
+  const { shared, bot, review } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.answers.push('[persona] Combinado, só o diff.', answer({ gravar: [{ texto: 'Quer só o diff nas revisões.', tema: 'regras', assunto: 'formato' }] }))
+  exchange(h, 'Daqui pra frente só o diff.', 'Combinado.')
+  await settle()
+  assert.equal(review.calls.length, 2)
+  const second = reviewed(review.calls[1]).input
+  assert.match(second, /Sua resposta anterior não foi o objeto JSON pedido \(começou assim: "\[persona\] Combinado, só o diff\."\)\. Você não é o bot e não responde à pessoa/)
+  assert.equal(h.memoryWrites.length, 1, 'the second answer is applied')
+  assert.match(retryNote(''), /^Sua resposta anterior não foi o objeto JSON pedido\. /)
+  assert.equal(shared.brain.contextFor(bot), '', 'no failure counted')
+})
+
+test('fallback: a review that fails (no object after the second chance, or a failed call) twice rests the review only; the tasks and the conversation go on', async (t) => {
   const h = setup()
   const { shared, bot, exec, review } = h
   shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
-  review.answers.push('Não há nada a fazer.')
+  review.answers.push('Não há nada a fazer.', 'Nada mesmo.')
   exchange(h, 'Sábado vou pra Curitiba!', 'Que legal!')
   await settle()
-  assert.equal(shared.brain.isDown(bot), false, 'a single failure does not take the brain out')
+  assert.equal(review.calls.length, 2, 'the answer and its second chance')
+  assert.doesNotMatch(shared.brain.contextFor(bot), /parada/, 'a single failure does not rest the review')
   review.answers.push(new Error('rota caiu'))
   exchange(h, 'E o que fazer lá?', 'Vou pensar!')
   await settle()
-  assert.equal(shared.brain.isDown(bot), true)
-  assert.match(shared.brain.contextFor(bot), /Seu cérebro está fora agora \(a revisão falhou: rota caiu\)\. Responda e faça as tarefas por conta própria/)
-  assert.match(h.warnings.at(-1), /o cérebro de Ana está fora por 10 minutos, depois de 2 falhas/)
+  const context = shared.brain.contextFor(bot)
+  assert.match(context, /A revisão de memória do seu cérebro está parada agora \(a revisão falhou: rota caiu\)\. As tarefas que você passa ao cérebro seguem funcionando\. Se a pessoa perguntar, explique em palavras simples e sugira escolher outro modelo para o cérebro nos ajustes do bot\./)
+  assert.doesNotMatch(context, /Seu cérebro está fora agora/)
+  assert.match(h.warnings.at(-1), /a revisão do cérebro de Ana parou por 10 minutos, depois de 2 falhas/)
   exchange(h, 'E restaurante?', 'Hmm.')
   await settle()
-  assert.equal(review.calls.length, 2, 'when out, there is no review')
-  assert.match(await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, exec), /^Seu cérebro está fora agora\. Faça a tarefa por conta própria/)
-  assert.equal(h.started.length, 0, 'the requested task does not open a child either')
+  assert.equal(review.calls.length, 3, 'while it rests, there is no review')
+  assert.equal(shared.brain.isDown(bot), false)
+  assert.match(await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, exec), /^Tarefa em andamento/, 'the requested task still runs')
+  assert.equal(h.started.length, 1)
   // Once the time has passed, it tries again on its own; an answer clears the failures.
   const now = Date.now()
   t.mock.method(Date, 'now', () => now + PAUSE_MS + 1)
   exchange(h, 'E o museu?', 'Vejo já.')
   await settle()
-  assert.equal(review.calls.length, 3)
-  assert.equal(shared.brain.isDown(bot), false)
-  assert.equal(shared.brain.contextFor(bot), '')
+  assert.equal(review.calls.length, 4)
+  assert.doesNotMatch(shared.brain.contextFor(bot), /parada/)
   // Unmounting stops a review in progress, and it does not count as a failure.
   let release
   review.answers.push(new Promise((resolve) => (release = resolve)))
@@ -657,7 +694,7 @@ test('fallback: an answer that is not JSON or a failed call counts; two in a row
   shared.brain.disposeAll()
   release(new Error('parado'))
   await settle()
-  assert.equal(shared.brain.isDown(bot), false)
+  assert.doesNotMatch(shared.brain.contextFor(bot), /parada/)
 })
 
 test('the board: notes by subject in the conversation context, the same subject in other words, erasing and a new conversation', async () => {
@@ -856,7 +893,93 @@ test('the brain memory write warns about a similar fact and saves with the brain
   assert.deepEqual(h.memoryWrites.map((write) => [write.botId, write.origem]), [['ana', 'cerebro'], ['ana', 'cerebro']])
 })
 
-test('the line in which the bot handed off a task is not reviewed now: the task covers the subject, and the next review sees the line', async () => {
+test('sleep: by default the review waits for the conversation to rest, and every fifth exchange it reads all five at once', async () => {
+  const h = setup({ config: {} })
+  const { shared, bot, review } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  assert.deepEqual(sleepCadence({}), { every: SLEEP_EVERY, after: SLEEP_AFTER_MS })
+  assert.deepEqual(sleepCadence({ cerebro: { sono: { trocas: 3, minutos: 2 } } }), { every: 3, after: 120_000 })
+  assert.deepEqual(sleepCadence({ cerebro: { sono: { trocas: 0, minutos: 'x' } } }), { every: SLEEP_EVERY, after: SLEEP_AFTER_MS }, 'a bad value keeps the default')
+  for (let n = 1; n < SLEEP_EVERY; n++) {
+    exchange(h, `Fala ${n}.`, `Resposta ${n}.`)
+    await settle()
+  }
+  assert.equal(review.calls.length, 0, 'no review while the conversation goes on')
+  exchange(h, `Fala ${SLEEP_EVERY}.`, `Resposta ${SLEEP_EVERY}.`)
+  await settle()
+  assert.equal(review.calls.length, 1)
+  const { input } = reviewed(review.calls[0])
+  assert.match(input, new RegExp(`Trocas novas \\(falas 1 a ${SLEEP_EVERY}\\):\\nPessoa: Fala 1\\.\\nBot: Resposta 1\\.`))
+  assert.doesNotMatch(input, /Conversa recente/, 'all of them are new')
+  // The next review starts from what came after.
+  exchange(h, 'Fala 6.', 'Resposta 6.')
+  await settle()
+  assert.equal(review.calls.length, 1)
+  shared.brain.disposeAll()
+})
+
+test('sleep: after a quiet while the review reads what is waiting; a failed one keeps it for the next; unmounting cancels the wait', async () => {
+  const h = setup({ config: { cerebro: { sono: { trocas: 10, minutos: 0.001 } } } })
+  const { shared, bot, review } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.answers.push(new Error('fora do ar'))
+  exchange(h, 'Mudei pra Recife.', 'Que mudança!')
+  exchange(h, 'E agora trabalho de casa.', 'Que bom!')
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.equal(review.calls.length, 1, 'one review for both, after the quiet while')
+  assert.match(reviewed(review.calls[0]).input, /Trocas novas \(falas 1 a 2\)/)
+  exchange(h, 'Ah, e tenho um gato.', 'Que legal!')
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.equal(review.calls.length, 2)
+  assert.match(reviewed(review.calls[1]).input, /Trocas novas \(falas 1 a 3\)/, 'the failed review left its exchanges waiting')
+  exchange(h, 'Fala 4.', 'Resposta 4.')
+  shared.brain.disposeAll()
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.equal(review.calls.length, 2, 'no review after unmounting')
+})
+
+test('sleep: while the brain rests, no more exchanges wait than are kept, and none is read twice once it is back', async (t) => {
+  const h = setup({ config: { cerebro: { sono: { trocas: 2 } } } })
+  const { shared, bot, review } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.answers.push(new Error('fora'), new Error('fora'))
+  for (let n = 1; n <= 4; n++) exchange(h, `Fala ${n}.`, `Resposta ${n}.`), await settle()
+  assert.match(shared.brain.contextFor(bot), /A revisão de memória do seu cérebro está parada agora/)
+  for (let n = 5; n <= 16; n++) exchange(h, `Fala ${n}.`, `Resposta ${n}.`)
+  await settle()
+  assert.equal(review.calls.length, 2, 'no review while it rests')
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now + PAUSE_MS + 1)
+  exchange(h, 'Fala 17.', 'Resposta 17.')
+  await settle()
+  assert.match(reviewed(review.calls[2]).input, /Trocas novas \(falas 8 a 17\):\nPessoa: Fala 8\./, 'the ten kept, no more')
+  exchange(h, 'Fala 18.', 'Resposta 18.')
+  exchange(h, 'Fala 19.', 'Resposta 19.')
+  await settle()
+  assert.match(reviewed(review.calls[3]).input, /Conversa recente:[\s\S]*Trocas novas \(falas 18 a 19\):\nPessoa: Fala 18\./, 'only what came after the last review is new')
+  shared.brain.disposeAll()
+})
+
+test('sleep: a review reads the exchanges as they were when it started, also when it checks what the bot said', async () => {
+  const h = setup({ config: { cerebro: { sono: { trocas: 3 } } } })
+  const { shared, bot, review } = h
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  let release
+  review.answers.push(new Promise((resolve) => (release = resolve)))
+  exchange(h, 'Meu voo é às 10h.', 'Anotado: voo às 22h.')
+  exchange(h, 'E a mala?', 'De mão.')
+  exchange(h, 'E o hotel?', 'Na Barra.')
+  await settle()
+  // Two more arrive while the review is running.
+  exchange(h, 'E o carro?', 'Alugue no aeroporto.')
+  exchange(h, 'E o tempo?', 'Sol.')
+  release(answer({ corrigir: [{ assunto: 'voo', errado: 'voo às 22h', certo: 'o voo é às 10h', prova: 'o que a pessoa disse' }] }))
+  await settle()
+  assert.match(shared.brain.contextFor(bot), /Para corrigir[^\n]*\n- voo\./, 'the reply it read is still the one checked')
+  shared.brain.disposeAll()
+})
+
+test('the line in which the bot handed off a task does not bring the review forward: the task covers the subject, and the next review reads the line with the others', async () => {
   const h = setup()
   const { shared, bot, exec, conversation, review, started } = h
   shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
@@ -870,7 +993,7 @@ test('the line in which the bot handed off a task is not reviewed now: the task 
   exchange(h, 'E o euro?', 'Já vejo.')
   await settle()
   assert.equal(review.calls.length, 1)
-  assert.match(reviewed(review.calls[0]).input, /Conversa recente:\nPessoa: Quanto está o dólar\?\nBot: Vou ver!/)
+  assert.match(reviewed(review.calls[0]).input, /Trocas novas \(falas 1 a 2\):\nPessoa: Quanto está o dólar\?\nBot: Vou ver!\n\nPessoa: E o euro\?/)
   started[0].run.finish(done({ resumo: 'R$ 5,49', fatos: '', estado: 'pronto' }))
   await settle()
   assert.doesNotMatch(shared.brain.contextFor(bot), /em andamento/, 'once finished, the task leaves the context')
@@ -1008,4 +1131,285 @@ test('the tool refuses a conversation that is not a bot one, an empty task and a
   await assert.rejects(brainTask(shared).execute({ tarefa: 'x' }, { agent: { id: 'outra' }, signal: exec.signal }), /não é de um bot/)
   await assert.rejects(brainTask(shared).execute({ tarefa: '  ' }, exec), /Diga a tarefa/)
   await assert.rejects(brainTask(shared).execute({ tarefa: 'x'.repeat(4001) }, exec), /passa de 4000/)
+})
+
+// ---- Consolidation of a whole topic in the pause (docs/brain.md, 2026-11-12) ---------------------
+
+const memoryRoots = []
+after(() => memoryRoots.forEach((root) => rmSync(root, { recursive: true, force: true })))
+
+/** A real memory on a temporary folder, for the consolidation checks. */
+function realMemory() {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'open-bots-consolidacao-'))
+  memoryRoots.push(root)
+  const shared = { roster: { bySession: () => undefined, get: () => undefined }, files: createFiles(), warn: () => {} }
+  return createMemory({ root, files: shared.files, shared })
+}
+
+const consolidation = (value) => JSON.stringify({ juntar: [], superar: [], ...value })
+
+test('consolidation: the rules ask for the topic arranged and the object only; the input gives the topic\'s facts, oldest first, with id and subject', () => {
+  const rules = consolidationRules()
+  assert.match(rules, /recebe um tema inteiro da memória do bot/)
+  assert.match(rules, /vale o mais novo/)
+  assert.match(rules, /Não invente: tudo o que você escrever vem dos fatos que ele substitui/)
+  assert.match(rules, /tema "regras"/)
+  assert.match(rules, /\{"juntar":\[\{"texto"/)
+  const input = consolidationInput({
+    bot: { name: 'Ana', title: 'designer' },
+    topic: 'trabalho',
+    facts: [
+      { date: '2026-11-01', text: 'Usa Figma.', id: 'f-1', assunto: 'ferramenta' },
+      { date: '2026-11-02', text: 'Trocou para Penpot.', id: 'f-2', assunto: '' },
+    ],
+  })
+  assert.equal(input, 'O bot: Ana, designer\n\nTema "trabalho", 2 fatos ativos, do mais antigo ao mais novo:\n- [2026-11-01] Usa Figma. (f-1; assunto ferramenta)\n- [2026-11-02] Trocou para Penpot. (f-2)\n\nAgora devolva só o objeto JSON do formato combinado, com listas vazias se o tema já estiver arrumado.')
+})
+
+test('consolidation: the answer is read with text around it, ids as text or { id }, and at most CONSOLIDATE_ITEMS facts', () => {
+  const found = parseConsolidation(`<think>{rascunho}</think> Pronto: {"juntar":[{"texto":" Usa Penpot. ","assunto":"ferramenta","tema":"trabalho","de":["f-1",{"id":"f-2"}]},{"texto":""}],"superar":["f-3",{"id":"f-4"}]} fim`)
+  assert.deepEqual(found, { juntar: [{ texto: 'Usa Penpot.', assunto: 'ferramenta', tema: 'trabalho', de: ['f-1', 'f-2'] }], superar: ['f-3', 'f-4'], cheio: false })
+  assert.equal(parseConsolidation('Não há o que juntar.'), null)
+  const many = parseConsolidation(consolidation({ juntar: Array.from({ length: CONSOLIDATE_ITEMS + 5 }, (_, n) => ({ texto: `Fato ${n}.`, de: ['f-1'] })) }))
+  assert.equal(many.juntar.length, CONSOLIDATE_ITEMS)
+  assert.equal(many.cheio, true, 'the model may have left part of the topic for the next pause')
+})
+
+test('the topic due: enough facts, grown since its last consolidation, the one that grew most, and none resting', () => {
+  const facts = (count) => Array.from({ length: count }, (_, n) => ({ id: `f-${n}` }))
+  const topics = [
+    { topic: 'pequeno', facts: facts(CONSOLIDATE_MIN - 1) },
+    { topic: 'parado', facts: facts(20) },
+    { topic: 'cresceu', facts: facts(30) },
+    { topic: 'novo', facts: facts(CONSOLIDATE_MIN) },
+  ]
+  const marks = { parado: { fatos: 20 - CONSOLIDATE_GROWTH + 1 }, cresceu: { fatos: 30 - CONSOLIDATE_GROWTH - 4 } }
+  assert.equal(dueTopic(topics, marks).topic, 'cresceu', 'grew by 8, more than the new topic with 8')
+  assert.equal(dueTopic(topics, marks, { skip: (topic) => topic === 'cresceu' }).topic, 'novo')
+  assert.equal(dueTopic(topics.slice(0, 2), marks), undefined, 'too small, or grew too little')
+  assert.equal(dueTopic([{ topic: 'grande', facts: facts(104) }], { grande: { fatos: 100 } }), undefined, 'a big topic waits for a tenth of its size')
+  assert.equal(dueTopic([{ topic: 'grande', facts: facts(110) }], { grande: { fatos: 100 } }).topic, 'grande')
+  assert.equal(dueTopic([{ topic: 'grande', facts: facts(100) }], { grande: { fatos: 100, mais: true } }).topic, 'grande', 'one left unfinished comes back at once')
+})
+
+test('applying a consolidation: duplicates become one, the newer state holds, a rule moves to the rules, and the superseded stay in the file', async () => {
+  const memory = realMemory()
+  const write = (texto, assunto = '') => memory.write('ana', { texto, tema: 'trabalho', assunto })
+  const a = await write('Orçamento máximo da reforma: R$ 40 mil.', 'orçamento')
+  const b = await write('A reforma não pode passar de 40 mil reais.', 'teto')
+  const c = await write('A tinta escolhida é a fosca da marca Aurora.', 'tinta')
+  const d = await write('Trocou a tinta para a acetinada da marca Brisa.', 'tinta nova')
+  const e = await write('Regra da Ana: mandar sempre o orçamento por escrito.', 'orçamento escrito')
+  const facts = memory.topics('ana')[0].facts
+  const done = await applyConsolidation(
+    {
+      juntar: [
+        { texto: 'O orçamento máximo da reforma é R$ 40 mil.', assunto: 'orçamento', tema: 'trabalho', de: [a.id, b.id] },
+        { texto: 'Mandar sempre o orçamento por escrito.', assunto: 'orçamento escrito', tema: 'regras', de: [e.id] },
+      ],
+      superar: [c.id],
+    },
+    { memory, bot: { id: 'ana' }, topic: 'trabalho', facts },
+  )
+  assert.deepEqual(done.map((item) => item.result.startsWith('f-')), [true, true, true], JSON.stringify(done))
+  const now = Object.fromEntries(memory.topics('ana').map(({ topic, facts: list }) => [topic, list.map((fact) => fact.text)]))
+  assert.deepEqual(now, {
+    regras: ['Mandar sempre o orçamento por escrito.'],
+    trabalho: ['Trocou a tinta para a acetinada da marca Brisa.', 'O orçamento máximo da reforma é R$ 40 mil.'],
+  })
+  assert.equal(memory.recall('ana', 'fosca').length, 0)
+  await memory.revive('ana', c.id)
+  assert.equal(memory.recall('ana', 'fosca').length, 1, 'what was superseded can come back')
+  assert.ok(d.id)
+})
+
+test('applying a consolidation: a fact already merged in this pass is not merged again into a second fact', async () => {
+  const memory = realMemory()
+  const write = (texto, assunto) => memory.write('ana', { texto, tema: 'trabalho', assunto })
+  const a = await write('Orçamento máximo da reforma: R$ 40 mil.', 'orçamento')
+  const b = await write('A reforma não pode passar de 40 mil reais.', 'teto')
+  const facts = memory.topics('ana')[0].facts
+  const done = await applyConsolidation(
+    {
+      juntar: [
+        { texto: 'O orçamento máximo da reforma é R$ 40 mil.', assunto: 'orçamento', tema: 'trabalho', de: [a.id, b.id] },
+        { texto: 'A reforma tem teto de 40 mil reais.', assunto: 'teto', tema: 'trabalho', de: [b.id] },
+      ],
+      superar: [],
+    },
+    { memory, bot: { id: 'ana' }, topic: 'trabalho', facts },
+  )
+  assert.ok(done[0].result.startsWith('f-'), JSON.stringify(done))
+  assert.match(done[1].result, /^recusado: .* já entrou noutra junção desta arrumação$/)
+  assert.deepEqual(memory.topics('ana')[0].facts.map((fact) => fact.text), ['O orçamento máximo da reforma é R$ 40 mil.'])
+})
+
+test('applying a consolidation refuses what it cannot prove: no replaced facts, facts of another topic, new content; a failed write brings its facts back', async () => {
+  const memory = realMemory()
+  const own = await memory.write('ana', { texto: 'Usa Figma para os cartazes.', tema: 'trabalho' })
+  const other = await memory.write('ana', { texto: 'Mora em Curitiba.', tema: 'vida' })
+  const facts = memory.topics('ana').find((item) => item.topic === 'trabalho').facts
+  const done = await applyConsolidation(
+    {
+      juntar: [
+        { texto: 'Usa Figma.', tema: 'trabalho', de: [] },
+        { texto: 'Mora em Curitiba e usa Figma.', tema: 'trabalho', de: [other.id] },
+        { texto: 'Cobra R$ 300 por cartaz e atende em Londrina.', tema: 'trabalho', de: [own.id] },
+        { texto: `Usa Figma para os cartazes ${'e mais detalhes '.repeat(30)}`, tema: 'trabalho', de: [own.id] },
+        { texto: 'Usa Figma para os cartazes.', tema: 'trabalho', de: [own.id] },
+      ],
+      superar: [other.id],
+    },
+    { memory, bot: { id: 'ana' }, topic: 'trabalho', facts },
+  )
+  assert.deepEqual(
+    done.map((item) => item.result.replace(/:.*/s, '')),
+    ['recusado', 'recusado', 'recusado', 'recusado', 'igual', 'recusado'],
+    JSON.stringify(done),
+  )
+  assert.match(done[2].result, /traz o que não está nos fatos que substitui/)
+  assert.match(done[3].result, /passa de 400 caracteres/)
+  assert.match(done[5].result, /não é deste tema/)
+  assert.deepEqual(memory.recall('ana', 'Figma').map((fact) => fact.id), [own.id], 'the fact of the failed write is back, and nothing new was saved')
+  assert.equal(memory.recall('ana', 'Curitiba').length, 1)
+})
+
+test('the pause consolidates the bot\'s topic that grew, after the review, with its own call, and marks it', async () => {
+  const h = setup()
+  const { shared, bot, review } = h
+  const facts = Array.from({ length: CONSOLIDATE_MIN }, (_, n) => ({ date: '2026-11-12', text: `Usa a ferramenta ${n}.`, id: `f-${n}`, assunto: '' }))
+  const marked = []
+  const superseded = []
+  Object.assign(shared.memory, {
+    topics: () => [{ topic: 'trabalho', facts }],
+    marks: () => ({}),
+    mark: async (...args) => marked.push(args),
+    supersede: async (_botId, id) => (superseded.push(id), { id }),
+    revive: async () => {},
+  })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.answers.push(answer({}), consolidation({ juntar: [{ texto: 'Usa a ferramenta 0 e a ferramenta 1.', tema: 'trabalho', de: ['f-0', 'f-1'] }] }))
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  assert.equal(review.calls.length, 2)
+  const call = review.calls[1]
+  assert.match(reviewed(call).system, /recebe um tema inteiro da memória do bot/)
+  assert.match(reviewed(call).input, /Tema "trabalho", 8 fatos ativos/)
+  assert.equal(call.config.maxTokens, CONSOLIDATE_TOKENS)
+  assert.deepEqual(superseded, ['f-0', 'f-1'])
+  assert.equal(h.memoryWrites.at(-1).texto, 'Usa a ferramenta 0 e a ferramenta 1.')
+  assert.deepEqual(marked.map(([botId, topic]) => [botId, topic]), [['ana', 'trabalho']])
+})
+
+test('a consolidation that fails rests that topic for 10 minutes, with a warning, and the review goes on', async (t) => {
+  const h = setup()
+  const { shared, bot, review } = h
+  const facts = Array.from({ length: CONSOLIDATE_MIN }, (_, n) => ({ date: '2026-11-12', text: `Fato ${n}.`, id: `f-${n}`, assunto: '' }))
+  Object.assign(shared.memory, { topics: () => [{ topic: 'trabalho', facts }], marks: () => ({}), mark: async () => {}, supersede: async () => ({}), revive: async () => {} })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.answers.push(answer({}), 'Sem objeto.', 'De novo sem objeto.')
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  assert.equal(review.calls.length, 3, 'the review, the consolidation and its second chance')
+  assert.match(h.warnings.at(-1), /a arrumação do tema "trabalho" da memória de Ana falhou e espera 10 minutos/)
+  assert.doesNotMatch(shared.brain.contextFor(bot), /parada/, 'the review does not rest')
+  review.answers.push(answer({}))
+  exchange(h, 'Tudo bem?', 'Tudo.')
+  await settle()
+  assert.equal(review.calls.length, 4, 'the next pause reviews and leaves the resting topic alone')
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now + PAUSE_MS + 1)
+  review.answers.push(answer({}), consolidation({}))
+  exchange(h, 'E aí?', 'Tudo certo.')
+  await settle()
+  assert.equal(review.calls.length, 6, 'after the rest, the topic is tried again')
+})
+
+test('applying a consolidation refuses a changed number, a dropped fact and a source that changed during the call; a number from the fact\'s date is fine', async () => {
+  const memory = realMemory()
+  const write = (texto) => memory.write('ana', { texto, tema: 'trabalho' })
+  const budget = await write('O orçamento da reforma é de R$ 40 mil.')
+  const cap = await write('A reforma não pode passar de 40 mil reais.')
+  const oven = await write('O forno é um Venâncio de 4 câmaras.')
+  const gone = await write('O fornecedor de farinha é o Moinho Serra Azul.')
+  const flour = await write('O Moinho Serra Azul entrega às quintas.')
+  const facts = memory.topics('ana')[0].facts
+  const today = facts[0].date.slice(8, 10)
+  await memory.forget('ana', gone.id)
+  const done = await applyConsolidation(
+    {
+      juntar: [
+        { texto: 'O orçamento máximo da reforma é de R$ 45 mil.', tema: 'trabalho', de: [budget.id, cap.id] },
+        { texto: 'O orçamento máximo da reforma é de R$ 40 mil.', tema: 'trabalho', de: [budget.id, cap.id, oven.id] },
+        { texto: 'O Moinho Serra Azul fornece a farinha e entrega às quintas.', tema: 'trabalho', de: [flour.id, gone.id] },
+        { texto: `Desde o dia ${today}, o orçamento máximo da reforma é de R$ 40 mil.`, tema: 'trabalho', de: [budget.id, cap.id] },
+      ],
+      superar: [],
+    },
+    { memory, bot: { id: 'ana' }, topic: 'trabalho', facts },
+  )
+  assert.match(done[0].result, /^recusado: traz números que não estão nos fatos que substitui \(45\)/)
+  assert.match(done[1].result, new RegExp(`^recusado: deixa de fora o que diziam ${oven.id}`))
+  assert.match(done[2].result, /^recusado: a memória mudou durante a arrumação/)
+  assert.match(done[3].result, /^f-/, JSON.stringify(done[3]))
+  assert.deepEqual(memory.recall('ana', 'Moinho').map((fact) => fact.id), [flour.id], 'the source taken before the change is back')
+  assert.equal(memory.recall('ana', 'Venâncio').length, 1)
+})
+
+test('a fact superseded alone needs a newer one about the same thing that stays, and at most half of the topic goes that way', async () => {
+  const memory = realMemory()
+  const write = (texto) => memory.write('ana', { texto, tema: 'trabalho' })
+  const green = await write('A fachada da padaria vai ser verde-musgo.')
+  const red = await write('A fachada da padaria vai ser terracota.')
+  const oven = await write('O forno é um Venâncio de 4 câmaras.')
+  const flour = await write('O fornecedor de farinha é o Moinho Serra Azul.')
+  const facts = memory.topics('ana')[0].facts
+  const done = await applyConsolidation({ juntar: [], superar: [green.id, red.id, oven.id, flour.id, 'f-outro0'] }, { memory, bot: { id: 'ana' }, topic: 'trabalho', facts })
+  assert.deepEqual(
+    done.map((item) => item.result),
+    [green.id, 'recusado: não há um fato mais novo sobre o mesmo assunto que fique', 'recusado: não há um fato mais novo sobre o mesmo assunto que fique', 'recusado: não há um fato mais novo sobre o mesmo assunto que fique', 'recusado: não é deste tema'],
+  )
+  const many = realMemory()
+  const ids = []
+  for (let n = 1; n <= 6; n++) ids.push((await many.write('ana', { texto: `A fachada da padaria vai ser da cor ${'abcdef'[n - 1]}.`, tema: 'trabalho' })).id)
+  const result = await applyConsolidation({ juntar: [], superar: ids.slice(0, 5) }, { memory: many, bot: { id: 'ana' }, topic: 'trabalho', facts: many.topics('ana')[0].facts })
+  assert.equal(result.filter((item) => item.result.startsWith('f-')).length, 3, 'half of the 6')
+  assert.match(result.at(-1).result, /passaria de metade do tema numa vez/)
+})
+
+test('archive: the superseded facts of a topic move to registro/arquivo, the active stay, and the archive is not a topic', async () => {
+  const memory = realMemory()
+  const one = await memory.write('ana', { texto: 'Usa Figma.', tema: 'trabalho' })
+  const two = await memory.write('ana', { texto: 'Usa Penpot.', tema: 'trabalho' })
+  await memory.supersede('ana', one.id)
+  assert.equal(await memory.archive('ana', 'trabalho'), 1)
+  assert.equal(await memory.archive('ana', 'trabalho'), 0, 'nothing left to move')
+  assert.deepEqual(memory.topics('ana').map(({ topic, facts }) => [topic, facts.map((fact) => fact.id)]), [['trabalho', [two.id]]])
+  await assert.rejects(memory.revive('ana', one.id), /superado/, 'out of the topic file')
+  await memory.supersede('ana', two.id)
+  await memory.archive('ana', 'trabalho')
+  assert.deepEqual(memory.topics('ana'), [{ topic: 'trabalho', facts: [] }])
+})
+
+test('the pause archives what the consolidation superseded and marks a topic left unfinished', async () => {
+  const h = setup()
+  const { shared, bot, review } = h
+  const facts = Array.from({ length: CONSOLIDATE_MIN }, (_, n) => ({ date: '2026-11-12', text: `Usa a ferramenta ${n}.`, id: `f-${n}`, assunto: '' }))
+  const marked = []
+  const archived = []
+  Object.assign(shared.memory, {
+    topics: () => [{ topic: 'trabalho', facts }],
+    marks: () => ({}),
+    mark: async (...args) => marked.push(args),
+    archive: async (...args) => archived.push(args),
+    supersede: async (_botId, id) => ({ id }),
+    revive: async () => {},
+  })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  const full = Array.from({ length: CONSOLIDATE_ITEMS }, () => ({ texto: 'Usa a ferramenta 0 e a ferramenta 1.', tema: 'trabalho', de: ['f-0', 'f-1'] }))
+  review.answers.push(answer({}), consolidation({ juntar: full }))
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  assert.deepEqual(archived, [['ana', 'trabalho']])
+  assert.deepEqual(marked.at(-1).slice(1), ['trabalho', CONSOLIDATE_MIN, { mais: true }])
 })

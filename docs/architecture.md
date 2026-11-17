@@ -141,7 +141,7 @@ One line per fact, with a short id, a date and the fields judgment needs, so tha
 | `assunto` ("subject") | The axis of the fact, one or two words, used to compare similar facts |
 | `ativo` or `superado` | Active or superseded; superseded facts are neither delivered nor searched |
 
-- **Limits:** a fact up to 400 characters; a topic file up to 30,000; the bot's persona up to 4,000 and the user's up to 2,000 (they go on every step). A persona above its limit is clipped in the prompt with a note, and `bot_profile_update` refuses to grow past 4,000.
+- **Limits:** a fact up to 400 characters; a topic up to 30,000 of active facts (superseded lines do not count); the bot's persona up to 4,000 and the user's up to 2,000 (they go on every step). A persona above its limit is clipped in the prompt with a note, and `bot_profile_update` refuses to grow past 4,000.
 - **Identity field limits:** name 60, title 80, description 500, role 80, method 300.
 - **Repeats.** A fact with exactly the same text as an active one in the same file is never saved twice; the tool returns the existing id. A *similar* fact (the same subject, or at least two meaningful words in common and 60% of the smaller fact's words) is returned as a warning instead of being saved, and calling again with the same text skips the warning and saves it. The rule is to inform, not to lock.
 - **Secret filter.** The text is refused if it has a known key format (`sk-`, `nvapi-`, `hf_`, `gh*_` tokens, AWS key ids), a private key header, a label such as `senha:` ("password:"), `token:` or `api key:` followed by `:` or `=`, a long run of 32 or more characters mixing upper case, lower case and digits (links are left out first), or a 15 to 19 digit number that passes the Luhn check.

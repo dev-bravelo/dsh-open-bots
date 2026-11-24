@@ -2881,7 +2881,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
     // photo shrinks before the name, the state or the controls leave the screen, also with the phone
     // keyboard open.
     const LIVE_CSS = `
-.dob-live{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;height:100%;min-height:0;padding:24px 16px max(20px,env(safe-area-inset-bottom));color:var(--dsw-alias-label-primary);overflow:auto}
+.dob-live-view{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;height:100%;min-height:0;padding:24px 16px max(20px,env(safe-area-inset-bottom));color:var(--dsw-alias-label-primary);overflow:auto}
 .dob-live-stage{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:100%;max-width:560px;text-align:center}
 .dob-live-note{max-width:420px;margin:0 0 8px;color:var(--dsw-alias-label-secondary);font-size:15px;line-height:22px;text-align:center}
 .dob-call{--fg:#fff;--fg2:rgba(255,255,255,.76);--fg3:rgba(255,255,255,.58);--glass:rgba(255,255,255,.14);--glass-line:rgba(255,255,255,.24);--room:260px;position:relative;isolation:isolate;container-type:size;width:100%;overflow-x:hidden;overflow-y:auto;padding:20px 16px max(18px,env(safe-area-inset-bottom));background:#101114;color:var(--fg)}
@@ -3023,7 +3023,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         if (engine?.write(draft)) setDraft('')
       }
       const back = h('button', { type: 'button', className: 'dob-secondary', onClick: () => openView?.('chat') }, 'Voltar ao chat')
-      const note = (text) => h('div', { className: 'dob-live' }, h('div', { className: 'dob-live-stage' }, h('p', { className: 'dob-live-note' }, text), back))
+      const note = (text) => h('div', { className: 'dob-live-view' }, h('div', { className: 'dob-live-stage' }, h('p', { className: 'dob-live-note' }, text), back))
       if (!bot) return note('A conversa por voz é com um bot. Abra um bot no painel Bots e escolha a aba "Voz" na conversa dele.')
       if (!speaks) return note('Para conversar por voz, cole a chave de um serviço de voz na seção "Voz" do plugin, no painel de Plugins.')
       const phase = state?.phase ?? 'iniciando'
@@ -3041,7 +3041,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
       const tint = bot.appearance?.color || ''
       return h(
         'div',
-        { className: 'dob-live dob-call', 'data-typing': writing ? 'true' : undefined, style: tint ? { '--tint': tint } : undefined },
+        { className: 'dob-live-view dob-call', 'data-typing': writing ? 'true' : undefined, style: tint ? { '--tint': tint } : undefined },
         h('div', { className: 'dob-call-backdrop', 'aria-hidden': true }, shown ? h('img', { src: apiUrl(shown), alt: '', decoding: 'async' }) : null),
         h(
           'div',

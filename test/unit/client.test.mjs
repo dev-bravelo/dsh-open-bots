@@ -1739,3 +1739,21 @@ test('media viewer: a named close button, a click on the backdrop or Esc closes 
   for (const listener of keyListeners) listener({ key: 'Escape', target: {} })
   assert.equal(closes, 4)
 })
+
+test('no two style blocks give the same class its own top-level look', () => {
+  // All the blocks share one page: the voice screen once named its frame like the "working" line of a bot,
+  // and the line in the column took the frame's full-height centred column (maintainer, 2026-11-17).
+  const owners = new Map()
+  for (const [, name, css] of source.matchAll(/const (\w*CSS) = `([\s\S]*?)`/g)) {
+    const rules = css.replace(/@keyframes[^{]*\{(?:[^{}]*\{[^}]*\})*[^}]*\}/g, '').replace(/@media[^{]*\{/g, '').match(/[^{}]+\{/g) ?? []
+    for (const rule of rules) {
+      for (const selector of rule.slice(0, -1).split(',').map((part) => part.trim())) {
+        if (!/^\.[\w-]+$/.test(selector)) continue
+        const owner = owners.get(selector)
+        assert.ok(!owner || owner === name, `${selector} tem visual próprio em ${owner} e em ${name}`)
+        owners.set(selector, name)
+      }
+    }
+  }
+  assert.ok(owners.has('.dob-live') && owners.has('.dob-live-view'))
+})

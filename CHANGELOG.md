@@ -6,6 +6,19 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-11-17
+
+Checked by unit tests against DeepSeek Harness 0.2.2-rc.1 and the real column drawn in the browser.
+
+### Bots only
+
+- **Fixed, a bot at work tall and out of line in the column:** its "Trabalhando…" status had the same
+  style name as the frame of the voice screen, and every style block shares the page, so the status took
+  the frame's full-height centred column: the dot on one line, the words centred on the next, the row
+  97 px against 52 for the others, in the column and in the Bots page. The voice frame has a name of its
+  own (`dob-live-view`), and a test fails if two style blocks give the same class a look of its own.
+  Seen in the Desktop by the maintainer, 2026-11-17; drawn before and after in the browser.
+
 ## [0.2.1] - 2026-11-16
 
 Checked by unit tests against DeepSeek Harness 0.2.2-rc.1; the column on `dsh web`; the brain in the

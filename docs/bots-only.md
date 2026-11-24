@@ -192,6 +192,7 @@ The column the plugin draws speaks plain Portuguese and never shows the Harness'
 - **Drafts closed without a message leave the bot's list** (`agent/disposed`): the Harness drops blank drafts, and a closed one can no longer be told apart from a real conversation.
 - **The leader sorted first only when every bot carries the flag:** the comparison read a missing flag as `NaN`, which a sort takes as "equal". It now reads it as false, in the column and in the Bots page.
 - **What stays in English is the Harness's:** "New Session", "Plugins", "Automation tasks" and "More" sit above the column, outside the seat. Only the whole column would change them.
+- **Every style block shares the page** (seen in the Desktop, 2026-11-17): a bot at work stood 97 px tall because its "Trabalhando…" status and the frame of the voice screen had the same class name, and the frame's centred full-height column won. Each block names its own classes; a unit test checks it.
 
 ## Scope of the change
 

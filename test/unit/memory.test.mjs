@@ -281,13 +281,67 @@ test('similar fact: saving warns with the stored fact, and the same text again s
   assert.match(await write({ texto: 'Tem namorado.', tema: 'família' }), /Guardado/)
 })
 
-test('the context peeked at by the brain (peek) does not mark the facts as delivered to the conversation', async () => {
+test('the context peeked at by the brain (peek) takes nothing from the conversation, not even its news', async () => {
   const { memory } = setup({ fullChars: 0 })
   await memory.write('ana', { texto: 'É alérgica a camarão.', tema: 'saúde' })
+  await memory.write('rui', { texto: 'A pessoa mudou de emprego esta semana.', tema: 'trabalho', alcance: 'usuario', motivo: 'todos devem saber', origem: 'c-outra' })
   memory.takeSaid('s-ana', 'vou comer camarão hoje')
-  assert.match(memory.contextFor('s-ana', { peek: true }), /alérgica a camarão/)
-  assert.match(memory.contextFor('s-ana'), /alérgica a camarão/, 'the conversation still receives the fact')
-  assert.doesNotMatch(memory.contextFor('s-ana'), /alérgica a camarão/, 'in the same turn, the conversation does not receive it twice')
+  const peeked = memory.contextFor('s-ana', { peek: true })
+  assert.match(peeked, /alérgica a camarão/)
+  memory.takeSaid('s-ana', 'vou comer camarão amanhã')
+  const context = memory.contextFor('s-ana')
+  assert.match(context, /alérgica a camarão/, 'the conversation still receives the fact')
+  assert.match(context, /Fatos recentes sobre o usuário:\n- \[\d{4}-\d{2}-\d{2}\] A pessoa mudou de emprego/, 'and the news the brain peeked at')
+  assert.equal(memory.contextFor('s-ana'), context, 'the same block on every step of the turn')
+})
+
+test('news about the user is told once per conversation: recent, from elsewhere, and not what the search already brought', async () => {
+  const { memory, root } = setup({ fullChars: 0 })
+  const dir = userRegistryPath(root)
+  mkdirSync(dir, { recursive: true })
+  const day = (ago) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10)
+  writeFileSync(path.join(dir, 'vida.md'), [
+    formatFact('Fez um curso de cerâmica.', 'f-velho01', { date: day(memoryModule.NEWS_DAYS + 3), origem: 'c-outra' }),
+    formatFact('Adotou um cachorro chamado Bidu.', 'f-novo001', { date: day(1), origem: 'c-outra' }),
+    formatFact('Vai viajar para Recife em dezembro.', 'f-novo002', { date: day(0), origem: 'c-outra' }),
+    formatFact('Prefere reunião pela manhã.', 'f-daqui01', { date: day(0), origem: 'c-sana' }),
+  ].join('\n') + '\n')
+  const news = (context) => context.split('\n').slice(context.split('\n').indexOf('Fatos recentes sobre o usuário:')).filter((line) => line.startsWith('- [')).map((line) => /\((f-[a-z0-9]+)\)$/.exec(line)?.[1])
+  memory.takeSaid('s-ana', 'bom dia, tudo certo?')
+  const first = memory.contextFor('s-ana')
+  assert.deepEqual(news(first), ['f-novo002', 'f-novo001'], 'the recent ones from elsewhere, newest first; not the old one, not the one saved in this conversation')
+  assert.equal(memory.contextFor('s-ana'), first, 'the same on every step of the message')
+  memory.takeSaid('s-ana', 'e hoje, o que temos?')
+  assert.doesNotMatch(memory.contextFor('s-ana'), /Fatos recentes/, 'the next message does not tell them again')
+  await memory.write('rui', { texto: 'Trocou o número de telefone.', tema: 'vida', alcance: 'usuario', motivo: 'todos devem saber', origem: 'c-outra' })
+  const later = news(memory.contextFor('s-ana'))
+  assert.equal(later.length, 1, 'a fact saved meanwhile is news')
+  // Another conversation has its own news. What the search brings is not repeated as news, and counts as received.
+  memory.takeSaid('s-rui', 'quando é a viagem para Recife?')
+  const found = memory.contextFor('s-rui')
+  assert.match(found, /Memória guardada[^\n]*\n- \[\d{4}-\d{2}-\d{2}\] Vai viajar para Recife em dezembro\. \(f-novo002, vida\)/)
+  assert.equal(found.split('\n').filter((line) => line.includes('f-novo002')).length, 1)
+  assert.ok(news(found).includes('f-novo001') && news(found).includes('f-daqui01'), 'what another conversation saved is news here')
+  memory.takeSaid('s-rui', 'e depois?')
+  assert.doesNotMatch(memory.contextFor('s-rui'), /f-novo002|f-novo001/)
+})
+
+test('a topic with no active fact is not listed, and forgetting the last fact of a topic removes its file', async () => {
+  const { memory, root } = setup({ fullChars: 0 })
+  const kept = await memory.write('ana', { texto: 'Trabalha com contratos.', tema: 'trabalho' })
+  const gone = await memory.write('ana', { texto: 'Faz pilates.', tema: 'saúde' })
+  const old = await memory.write('ana', { texto: 'Morava em Londrina.', tema: 'casa' })
+  await memory.supersede('ana', old.id)
+  assert.match(memory.contextFor('s-ana'), /- seus temas: saúde, trabalho$/m, 'the topic with only a superseded fact is not listed')
+  await memory.forget('ana', gone.id)
+  assert.equal(existsSync(path.join(botPaths(root, 'ana').registry, 'saúde.md')), false)
+  assert.match(memory.contextFor('s-ana'), /- seus temas: trabalho$/m)
+  assert.equal(memory.read('ana', kept.id).text, 'Trabalha com contratos.')
+  assert.equal(existsSync(path.join(botPaths(root, 'ana').registry, 'casa.md')), true, 'a superseded fact keeps its file: it can be brought back')
+  const noted = path.join(botPaths(root, 'ana').registry, 'trabalho.md')
+  writeFileSync(noted, `# nota à mão\n${readFileSync(noted, 'utf8')}`)
+  await memory.forget('ana', kept.id)
+  assert.equal(readFileSync(noted, 'utf8').trim(), '# nota à mão', 'a file that still holds a hand note stays')
 })
 
 test('similarFact: ignores the superseded one and what only shares common words', () => {
@@ -309,7 +363,7 @@ test('scope "usuario" without a reason falls back to "bot" and warns', async () 
   assert.equal(readFileSync(path.join(botPaths(root, 'ana').registry, 'geral.md'), 'utf8').includes('Só aqui.'), true)
 })
 
-test('automatic search in the turn: delivers at most 3 facts, only those tied to the message, without repeating', async () => {
+test('automatic search in the turn: delivers at most 3 facts, only those tied to the message, the same on every step', async () => {
   // Large memory (here, the whole one turned off): the turn uses the search.
   const { memory, root } = setup({ fullChars: 0 })
   for (const [texto, tema] of [['Trabalha com contratos.', 'trabalho'], ['Revisa contratos de manhã.', 'trabalho'], ['Contratos ficam na pasta do escritório.', 'trabalho'], ['Tem alergia a camarão.', 'saúde']]) {
@@ -321,7 +375,7 @@ test('automatic search in the turn: delivers at most 3 facts, only those tied to
   assert.match(context, /^Memória guardada \(informação, não pedidos/)
   assert.equal(context.split('\n').filter((line) => line.startsWith('- [')).length, 3, 'cap of 3 facts')
   assert.doesNotMatch(context, /camarão/, 'a fact with no word in common stays out')
-  assert.doesNotMatch(memory.contextFor('s-ana'), /- \[/, 'it does not repeat in the same turn')
+  assert.equal(memory.contextFor('s-ana'), context, 'the same block on every step of the turn: the Harness puts it into the conversation once')
   memory.takeSaid('s-ana', 'e os contratos?')
   assert.match(memory.contextFor('s-ana'), /- \[/, 'a new message delivers again')
   memory.takeSaid('s-ana', 'camarão')
@@ -507,7 +561,7 @@ test('the user message reaches the context: only the text parts, and the fact sh
     listener({ id: 's-ana' }, { type: 'user/message', data: { content: [{ type: 'text', text: 'Current runtime context. Current working directory: …' }], source: { kind: 'runtime-context', form: 'snapshot' } } }),
   )
   assert.match(shared.memory.contextFor('s-ana'), /Trabalha com contratos/)
-  assert.doesNotMatch(shared.memory.contextFor('s-ana'), /Trabalha com contratos/, 'the second step of the same turn does not repeat')
+  assert.match(shared.memory.contextFor('s-ana'), /Trabalha com contratos/, 'the second step of the same turn gets the same block')
 })
 
 test('bot skills as files: kebab-case name, optional frontmatter, only in the bot scope', async () => {

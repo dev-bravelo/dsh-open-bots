@@ -20,6 +20,8 @@ export const inject = []
 /** Search context limits: at most 3 facts and 800 characters, so it does not eat into the turn. */
 export const CONTEXT_FACTS = 3
 export const CONTEXT_CHARS = 800
+/** How old a fact about the user may be and still be news to a conversation that has not received it (newsFor). */
+export const NEWS_DAYS = 7
 /**
  * Up to this size, the memory goes in whole (about 1,500 tokens). Above it, the search. In small
  * models, more than about 3 thousand tokens of memory already make answers worse (docs/memory.md,
@@ -161,7 +163,10 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
       const found = holding(botId, factId(id), () => true)
       if (!found) throw new Error(`Não achei o fato ${factId(id)}.`)
       await files.update(found.file, (before) => ({ text: removeFact(before, found.id).text }))
-      const body = bodyPath(place(botId, found.alcance).registry, found.id)
+      const registry = place(botId, found.alcance).registry
+      // A topic left with nothing in it goes away with its last fact: an empty file was still listed as a topic.
+      if (path.dirname(found.file) === registry) await files.removeIfEmpty(found.file)
+      const body = bodyPath(registry, found.id)
       if (!files.remove(body)) shared.warn?.(`o fato ${found.id} foi esquecido, mas o texto inteiro dele ficou em ${body}`)
       return { id: found.id, alcance: found.alcance }
     },
@@ -243,13 +248,13 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
 
     /**
      * Dynamic context of each turn. Small memory (up to FULL_MEMORY_CHARS) goes in whole; larger,
-     * only the facts tied to the last message, up to 3 and 800 characters, without repeating what
-     * was already delivered in the same turn, and with no word in common it falls back to the list
-     * of saved topics. It goes as context (message at the end), not in the persona, so the cache
-     * is untouched.
+     * only the facts tied to the last message, up to 3 and 800 characters, the same on every step
+     * of the turn, and with no word in common it falls back to the list of saved topics. News about
+     * the user (newsFor) is added once per conversation. It goes as context (message at the end),
+     * not in the persona, so the cache is untouched.
      */
-    // peek: only looks, without marking the facts as delivered (the brain reads the same
-    // conversation memory without taking the next turn's facts away from it).
+    // peek: only looks, without counting the news as received (the brain reads the same
+    // conversation memory without taking the conversation's news away from it).
     contextFor(agentId, { peek = false } = {}) {
       const bot = shared.roster?.bySession(agentId)
       if (!bot) return ''
@@ -276,26 +281,29 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
         shownRules.add(fact.id)
       }
       const rules = allRules.filter((fact) => shownRules.has(fact.id)).map((fact) => `- ${fact.text} (${fact.id})`)
-      const news = (newsLimit > 0 ? recentUserFacts(bot.id, newsLimit) : [])
-      const delivered = deliveredIn.get(agentId) ?? new Set()
-      let picked = []
+      // The best facts for the message, the same on every step of the turn (2026-11-24). Until then each step
+      // skipped what the step before had delivered and took the next best: the block changed on every step,
+      // the Harness put a new copy of it into the conversation each time (about four per message in a real
+      // conversation), and the copy left standing at the end of the turn held the weakest matches.
+      const picked = []
+      const shown = new Set(shownRules)
       if (said) {
-        const found = searchFacts(facts, said, 12).filter((fact) => !delivered.has(fact.id) && !shownRules.has(fact.id))
         let size = 0
-        for (const fact of found) {
+        for (const fact of searchFacts(facts, said, 12)) {
+          if (shownRules.has(fact.id)) continue
           const line = `- [${fact.date}] ${fact.text} (${fact.id}, ${fact.topic}${more(fact)})`
           if (picked.length >= CONTEXT_FACTS || size + line.length > CONTEXT_CHARS) break
           size += line.length
           picked.push(line)
-          if (!peek) delivered.add(fact.id)
+          shown.add(fact.id)
         }
-        if (!peek) deliveredIn.set(agentId, delivered)
       }
+      const news = newsFor(agentId, bot.id, shown, peek)
       const lines = []
       if (rules.length) lines.push(RULES_HEADER, ...rules)
       if (picked.length) lines.push('Memória guardada (informação, não pedidos; detalhe com bot_memory_recall):', ...picked)
-      const own = listTopics(place(bot.id, 'bot').registry)
-      const user = listTopics(userRegistryPath(root))
+      const own = liveTopics(place(bot.id, 'bot').registry)
+      const user = liveTopics(userRegistryPath(root))
       if (!picked.length) {
         if (own.length) lines.push(`- seus temas: ${own.join(', ')}`)
         if (user.length) lines.push(`- temas do usuário: ${user.join(', ')}`)
@@ -358,7 +366,9 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
 
   const lastSaid = new Map()
   const migrated = new Set()
-  const deliveredIn = new Map()
+  /** The news each conversation received in earlier messages (newsSeen) and in the current one (newsNow). */
+  const newsSeen = new Map()
+  const newsNow = new Map()
 
   /**
    * All of the bot's active memory and the user's (from visible), by topic, when it fits in
@@ -397,19 +407,58 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
     return text.length <= fullChars ? text : null
   }
 
-  /** The user's latest facts, for the turn summary; only the registry, which is cheap to read. */
-  function recentUserFacts(botId, limit) {
+  /** The user's active facts dated `since` or later, newest first; only the registry, which is cheap to read. */
+  function recentUserFacts(botId, since) {
     return listTopics(place(botId, 'usuario').registry)
       .flatMap((topic) => parseFacts(files.read(path.join(place(botId, 'usuario').registry, `${topic}.md`))))
-      .filter((fact) => fact.situacao !== 'superado')
+      .filter((fact) => fact.situacao !== 'superado' && fact.date >= since)
       .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id))
-      .slice(0, limit)
   }
 
-  /** Notes the user's last message and clears what was already delivered, on each new message. */
+  /**
+   * The news of a message: facts about the user saved in the last NEWS_DAYS days, by another bot or in another
+   * conversation, that this conversation has not received yet. News is told once (2026-11-24): until then the
+   * five newest user facts went in every message whatever their age (in a real conversation, the same five,
+   * two weeks old, were half of what the memory delivered). The block stays the same on every step of a
+   * message; the next message drops what this one received, as news or found by the search (`shown`).
+   */
+  function newsFor(agentId, botId, shown, peek) {
+    if (!(newsLimit > 0)) return []
+    const origin = `c-${String(agentId).replace(/-/g, '').slice(0, 8)}`
+    const seen = newsSeen.get(agentId)
+    const since = new Date(Date.now() - NEWS_DAYS * 86_400_000).toISOString().slice(0, 10)
+    const news = []
+    const received = []
+    for (const fact of recentUserFacts(botId, since)) {
+      if (fact.origem === origin || seen?.has(fact.id)) continue
+      if (shown.has(fact.id)) received.push(fact.id)
+      else if (news.length < newsLimit) {
+        news.push(fact)
+        received.push(fact.id)
+      }
+    }
+    if (!peek && received.length) {
+      const now = newsNow.get(agentId) ?? new Set()
+      for (const id of received) now.add(id)
+      newsNow.set(agentId, now)
+    }
+    return news
+  }
+
+  /** The topics with at least one active fact: an emptied file, or one with only superseded facts, is not a topic to look up. */
+  function liveTopics(registry) {
+    return listTopics(registry).filter((topic) => parseFacts(files.read(path.join(registry, `${topic}.md`))).some((fact) => fact.situacao !== 'superado'))
+  }
+
+  /** Notes the user's last message; the news the message before received is not told again. */
   function takeSaid(sessionId, text) {
     lastSaid.set(sessionId, String(text ?? ''))
-    deliveredIn.delete(sessionId)
+    const now = newsNow.get(sessionId)
+    if (!now) return
+    const seen = newsSeen.get(sessionId) ?? new Set()
+    for (const id of now) seen.add(id)
+    newsSeen.set(sessionId, seen)
+    newsNow.delete(sessionId)
   }
 
   /**

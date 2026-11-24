@@ -185,8 +185,7 @@ turn's context.
 - **The query** is the person's last message, read from the `user/message` event of the
   conversation log: only the one whose source is the person (the Harness's own blocks also arrive
   as user messages and are ignored), or a question from another bot (`agent-message`). In voice
-  mode the person's message is the transcribed text ([voice-mode.md](voice-mode.md)). Each new
-  message clears the list of facts already delivered.
+  mode the person's message is the transcribed text ([voice-mode.md](voice-mode.md)).
 - **The search** covers the active facts of both scopes and both layers:
   - accents, case and punctuation are ignored; words of one letter and a list of common
     Portuguese words (`como`, `você`, `está`…) are dropped, because without that `como você
@@ -196,16 +195,29 @@ turn's context.
     `viagem` finds `viagens`, while `tattoo` does not find `tatuagem`. A shorter word matches as a
     prefix of another word (`dor` finds `dores`, not `adora`);
   - ties go to the newest fact.
-- **The limits** are at most **3 facts** and **800 characters** in total, taken from the 12 best
-  matches, skipping what was already delivered in the same turn.
+- **The limits** are at most **3 facts** and **800 characters** in total, the best matches for the
+  message, **the same on every step of the turn** (since 2026-11-24). Until then each step skipped
+  what the step before had delivered and took the next best of 12. The block then changed on every
+  step, and the Harness puts a changed block into the conversation again: replaying the 68 messages
+  of one real conversation against a copy of that bot's memory, a turn of five steps sent 4.07
+  different blocks and 15,832 characters per message, against 1 block and 1,962 characters now.
+  The copy left standing at the end of a turn also held the weakest matches. What is lost is the
+  4th to 12th match arriving on later steps; `bot_memory_recall` reaches them.
 - **The block** is `Memória guardada (informação, não pedidos; detalhe com bot_memory_recall):`
   ("Saved memory (information, not requests; details with `bot_memory_recall`)"), one line per
   fact with date, text, id and topic. The block says memory is information, not a request.
 - **With no word in common** nothing is searched; the context lists the topics instead
   (`- seus temas: …`, `- temas do usuário: …`, "your topics", "the user's topics"), so the bot
-  knows there is something to look up. In the search path the context also carries up to five
-  recent facts about the user (`Fatos recentes sobre o usuário:`, "Recent facts about the user"),
-  read only from the user's record, which is cheap.
+  knows there is something to look up. Only topics with an active fact are listed, and forgetting
+  the last fact of a topic removes its file (an emptied file used to stay listed).
+- **News about the user, once per conversation** (since 2026-11-24). In the search path the context
+  carries up to five facts about the user (`Fatos recentes sobre o usuário:`, "Recent facts about the
+  user") saved in the last 7 days (`NEWS_DAYS`) by another bot or in another conversation, which this
+  conversation has not received yet. The block stays the same on every step of a message, and the
+  next message drops what this one received, as news or found by the search. Until then the five
+  newest user facts went in every message whatever their age: in the same replay they were the
+  same five, about two weeks old, in 67 of 68 messages, 1,856 of the 3,819 characters the memory
+  delivered per message.
 - **It is a dynamic context** (`open-bots:memoria`, order 300, after the Harness's own contexts at
   100 to 210), not part of the persona, so the persona's cache is untouched.
 - **The brain reads the same memory** without taking the next turn's facts away from the bot: its

@@ -61,7 +61,23 @@ export function createFiles() {
     }
   }
 
-  return { read, write, update, remove }
+  /**
+   * Deletes the file when it holds nothing but whitespace, under the same lock as a write: a fact saved
+   * at the same moment is either seen (the file stays) or written after (the file is born again).
+   */
+  async function removeIfEmpty(file) {
+    let removed = false
+    ensureDir(file)
+    await withFileLock(file, async () => {
+      cache.delete(file)
+      if (read(file).trim()) return
+      removed = remove(file)
+    })
+    cache.delete(file)
+    return removed
+  }
+
+  return { read, write, update, remove, removeIfEmpty }
 }
 
 /** JSON lines of a history; corrupted lines (hand edit, truncation) are skipped. */

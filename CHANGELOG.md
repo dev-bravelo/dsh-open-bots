@@ -6,6 +6,26 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-11-24
+
+Checked by unit tests (392), by the runtime tests (398) against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2, and by replaying the 68 messages of one real conversation against a copy of that
+bot's memory: 15,832 characters of memory per five-step turn became 1,962.
+
+### Memory
+
+- **The same facts on every step of a turn.** Above the whole-memory size, each step of a turn
+  delivered the next best matches instead of the best ones, so the memory block changed on every
+  step and went into the conversation again each time. A turn now gets its best three facts once.
+- **News about the user is told once.** The five newest facts about the user went in every message
+  whatever their age. Now a conversation receives, once, the ones saved in the last 7 days by
+  another bot or in another conversation, and never the one the search already brought.
+
+### Fixed
+
+- **A topic with nothing in it is no longer listed.** Forgetting the last fact of a topic left an
+  empty file that stayed in the bot's list of topics; the file now goes with its last fact, and a
+  topic with only superseded facts is not listed.
 ## [0.2.3] - 2026-11-24
 
 Checked by unit tests (390), by the runtime tests (396) against DeepSeek Harness 0.2.1-rc.3 and

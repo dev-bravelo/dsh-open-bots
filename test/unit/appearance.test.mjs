@@ -90,7 +90,8 @@ test('photo from a file and from a data URL: thumbnail up to 256 px and 120 KB, 
   const name = await photos.save('b1', { foto: file })
   assert.match(name, /^foto-[a-z0-9]+\.webp$/)
   assert.ok(existsSync(path.join(photosDir(root, 'b1'), name)))
-  assert.deepEqual(attachments.lastTarget, { width: 256, height: 128, maxBytes: PHOTO_MAX_BYTES })
+  // The byte limit goes under both names: maxBytes up to Harness 0.2.2, maxImageBytes and imageTargetBytes from 0.2.3 on.
+  assert.deepEqual(attachments.lastTarget, { width: 256, height: 128, maxBytes: PHOTO_MAX_BYTES, maxImageBytes: PHOTO_MAX_BYTES, imageTargetBytes: PHOTO_MAX_BYTES })
   assert.equal(attachments.saved[0].mediaType, 'image/png')
   assert.equal(attachments.saved[0].name, 'eu.png')
   const fromDataUrl = await photos.save('b1', { foto: `data:image/png;base64,${PNG.toString('base64')}` })
@@ -105,7 +106,7 @@ test('the large photo: the Harness copy at its normalized size, next to the thum
   writeFileSync(file, PNG)
   const name = await photos.save('b1', { foto: file })
   // Asked at the size of the normalized copy, the Harness gives it back as it is.
-  assert.deepEqual(attachments.targets[0], { width: 1024, height: 512, maxBytes: LARGE_MAX_BYTES })
+  assert.deepEqual(attachments.targets[0], { width: 1024, height: 512, maxBytes: LARGE_MAX_BYTES, maxImageBytes: LARGE_MAX_BYTES, imageTargetBytes: LARGE_MAX_BYTES })
   const large = name.replace(/\.webp$/, '-grande.webp')
   assert.ok(existsSync(path.join(photosDir(root, 'b1'), large)))
   assert.equal(largePhoto(root, 'b1', name), large)

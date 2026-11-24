@@ -24,6 +24,13 @@ export const LARGE_MAX_BYTES = 4 * 1024 * 1024
 /** Read limit for a source file; the Harness accepts up to 20 MiB per image. */
 export const SOURCE_MAX_BYTES = 20 * 1024 * 1024
 
+/**
+ * The byte limit of an image request, under both names the attachments service has had: `maxBytes` up to
+ * Harness 0.2.2, and `maxImageBytes` with the required `imageTargetBytes` from 0.2.3-alpha.2 on, which
+ * refuses a request without them. Each version reads its own and ignores the other.
+ */
+const byteLimit = (bytes) => ({ maxBytes: bytes, maxImageBytes: bytes, imageTargetBytes: bytes })
+
 const EXTENSION = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif' }
 
 /** Image type from the first bytes (PNG, JPEG, WebP or GIF), or undefined. */
@@ -130,7 +137,7 @@ export function createPhotos({ root, attachments, files }) {
       // The large one first, at the normalized size, so the Harness gives its copy back unchanged. A
       // failure here never blocks the photo: the voice screen falls back to the thumbnail.
       try {
-        const large = await attachments.readImageRequest(ref, { width: ref.width ?? 2048, height: ref.height ?? 2048, maxBytes: LARGE_MAX_BYTES })
+        const large = await attachments.readImageRequest(ref, { width: ref.width ?? 2048, height: ref.height ?? 2048, ...byteLimit(LARGE_MAX_BYTES) })
         const largeExt = EXTENSION[large.mediaType]
         if (largeExt && large.data.byteLength <= LARGE_MAX_BYTES) await files.write(path.join(photosDir(root, botId), `${stem}-grande.${largeExt}`), large.data)
       } catch {}
@@ -138,7 +145,7 @@ export function createPhotos({ root, attachments, files }) {
       const target = {
         width: Math.max(1, Math.round((ref.width ?? PHOTO_EDGE) * scale)),
         height: Math.max(1, Math.round((ref.height ?? PHOTO_EDGE) * scale)),
-        maxBytes: PHOTO_MAX_BYTES,
+        ...byteLimit(PHOTO_MAX_BYTES),
       }
       const version = await attachments.readImageRequest(ref, target)
       if (version.data.byteLength > PHOTO_MAX_BYTES) throw new Error('Não consegui deixar a foto pequena o bastante. Tente outra imagem.')

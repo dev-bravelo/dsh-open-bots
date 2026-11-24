@@ -107,9 +107,27 @@ One line per fact:
 
 - The parser reads a line without the new fields as `ativo`, origin `migrado`, empty subject.
   `;` and `)` are removed from field values.
-- **Limits:** 400 characters per fact; 30,000 of active facts per topic, `registro/perfil.md`
-  included (superseded lines do not count, since 2026-11-12). A save that would pass the topic limit
-  is refused with a message to forget old facts or use another topic.
+- **Sizes, and no refusal for size** (since 2026-11-24). A fact's line holds up to 400 characters, and
+  a topic about 30,000 of active facts, `registro/perfil.md` included (superseded lines do not count,
+  since 2026-11-12). Neither refuses a save any more. In the session logs of one installation, the two
+  refusals appeared 33 times against 375 successful saves, and each one was a fact cut short or lost,
+  the brain's included: its review dropped a refused item without telling anyone.
+  - **A text longer than a line is kept whole.** The whole text goes to `registro/corpo/<id>.md`,
+    as it came, and the line holds its beginning, cut at a sentence or a word and closed with `…`,
+    with the marker `corpo` among its fields. The search reads the whole text; the turn receives the
+    line, with a note that the whole text comes with `bot_memory_recall` and the id; forgetting the
+    fact deletes both. The body file comes first on a save, so a stop in the middle leaves a body
+    without a line, never a line without its text; a body deleted by hand leaves the line.
+  - **A topic past its size takes the fact** and is left due for the brain's consolidation at the
+    bot's next rest (`mais` in `consolidacao.json`). Only the save that crosses the size does that:
+    a topic the consolidation could not shrink is not sent back to it at every save. The user's
+    layer has no consolidation yet: there, crossing the size only logs a warning.
+  - **What a consolidation does with them.** A fact with a body is not offered to it (it rewrites
+    lines from what it reads, and would drop the body), and a merge longer than a line is refused.
+  - **The similar-fact check** compares a text longer than a line by subject only: against a long
+    text, almost any short fact shares enough words.
+  - The only refusals left are an empty text, a wrong layer or scope, and anything that looks like
+    a secret.
 - **One file per topic name:** a topic whose name differs from an existing one only by accents or
   case goes to the existing file (2026-11-12; a bot had two files for the same topic).
 - **The archive:** after a consolidation by the brain, the superseded facts of that topic move to
@@ -202,7 +220,7 @@ scope and topic.
 |---|---|
 | `bot_memory_write` | Saves a fact. Parameters: `texto`, `assunto`, `camada` (`registro` default, or `perfil`), `alcance` (`bot` default, or `usuario`), `tema`, `motivo` (required for `usuario`) |
 | `bot_memory_forget` | Deletes one fact by id, from any scope or layer; only that line |
-| `bot_memory_recall` | Searches by words; returns facts as information, not requests |
+| `bot_memory_recall` | Searches by words; returns facts as information, not requests. With a fact's id in place of the words, returns that fact's whole text |
 
 **When to save** is a rule in the persona (`src/host/persona.js`), because an earlier rule, "save
 whatever is useful and search before answering", led to nothing being saved on its own: in a test
@@ -316,7 +334,7 @@ answered 28 of 28 against 22 of 28 for the search.
 | The brain's review sees a slice of a large memory | The review reads `contextFor(..., { peek: true })`: above 6,000 characters, that is the rules block, up to 3 facts found by the last message and the 5 latest user facts. The largest bot has 185 facts (41,144 characters with the user's) | The sleep review is told to check notes against the exchanges and merge duplicates, but it cannot see most of the memory where that work is needed |
 | Contradictory states stay active | One subject had 10 active facts written on the same day, two of them stating opposite states of the same thing; a search on that subject brought up the older one | Knowledge updates are one of the five abilities LongMemEval measures, and the one a fact list fails silently |
 | `assunto` is not an axis in practice | 184 subjects for 185 facts in the largest bot, with near twins that differ by one short word | Supersession by the same subject (the brain's changed-fact rule, phase 2 here) almost never fires; the similar-fact check needs two shared words and missed the two opposite states above |
-| A topic file is about to refuse writes | One topic at 29,372 of 30,000 characters; superseded lines count toward the limit | The next writes to that topic, by the bot or the brain, fail with "o tema passaria de 30000 caracteres" |
+| A topic file is about to refuse writes | One topic at 29,372 of 30,000 characters; superseded lines count toward the limit | The next writes to that topic, by the bot or the brain, fail with "o tema passaria de 30000 caracteres". Closed on 2026-11-24: a topic past its size takes the fact and is left due for consolidation |
 | Most rules are outside the rules topic | In the largest bot, 6 facts in `regras` and 33 that read as rules or lessons elsewhere (opening as a rule of the person or as a mistake of the bot), 11 of them in the user's layer. The rules block holds 1,500 characters, about 7 rules | Above the whole-memory size, a rule outside `regras`, or past the 1,500 characters, reaches the turn only when the person happens to use its words |
 | The persona guidance sends a rule to two places | One line sends a fixed rule of conduct to the persona (`bot_profile_update`), another sends how the person wants to be treated to the `regras` topic, and a rule for every bot goes to the user's scope under any topic | The writer picks, and the plugin treats each place differently |
 | The user's layer eats the whole-memory budget | 21 user facts with 5,054 characters of text, out of 6,000: a bot with 6 facts of its own (1,170 characters) is already on search | The mode that answered 28 of 28 is off for every bot that is actually used |

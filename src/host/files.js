@@ -3,7 +3,7 @@
 // each other, even across processes. Reading checks only the modification date and the size,
 // and rereads when they changed: so a hand edit counts from the next step, without reading the
 // file from disk on every model step.
-import { mkdirSync, readFileSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 
@@ -50,7 +50,18 @@ export function createFiles() {
     return result
   }
 
-  return { read, write, update }
+  /** Deletes a file that may not exist. Returns false when it is still there (on Windows, open elsewhere). */
+  function remove(file) {
+    cache.delete(file)
+    try {
+      rmSync(file, { force: true })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  return { read, write, update, remove }
 }
 
 /** JSON lines of a history; corrupted lines (hand edit, truncation) are skipped. */

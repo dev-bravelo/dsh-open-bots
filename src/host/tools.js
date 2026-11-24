@@ -393,7 +393,7 @@ export function botMemoryWrite(shared) {
   return defineTool({
     name: 'bot_memory_write',
     description:
-      'Guarda um fato útil e duradouro, no mesmo turno em que aprender. Camada "perfil" só para o que é central sobre a pessoa (nome, cidade, função); o resto vai para "registro", com um tema. Assunto em uma ou duas palavras, com as palavras do usuário: é o eixo para comparar fatos parecidos depois. Alcance "usuario" só para regra que todos os bots devem saber, e aí o motivo é obrigatório (sem motivo, cai para "bot"); "bot" é o padrão. Nunca guarde senha, chave, token ou cartão.',
+      'Guarda um fato útil e duradouro, no mesmo turno em que aprender. Prefira uma frase por fato; um texto maior não é recusado: fica guardado inteiro, e a memória mostra o começo dele. Camada "perfil" só para o que é central sobre a pessoa (nome, cidade, função); o resto vai para "registro", com um tema. Assunto em uma ou duas palavras, com as palavras do usuário: é o eixo para comparar fatos parecidos depois. Alcance "usuario" só para regra que todos os bots devem saber, e aí o motivo é obrigatório (sem motivo, cai para "bot"); "bot" é o padrão. Nunca guarde senha, chave, token ou cartão.',
     parameters: {
       texto: { type: 'string', required: true, description: 'O fato, em uma frase, com as palavras do usuário.' },
       assunto: { type: 'string', description: 'Eixo do fato, uma ou duas palavras ("tatuagem", "horário de trabalho").' },
@@ -412,7 +412,8 @@ export function botMemoryWrite(shared) {
       if (saved.duplicate) return `Já estava guardado (${saved.id}).`
       const where = saved.camada === 'perfil' ? 'perfil' : `registro/${saved.tema}`
       const shareNote = args.alcance === 'usuario' && saved.alcance === 'bot' ? ' (alcance "usuario" sem motivo, caiu para "bot")' : ''
-      return `Guardado (${saved.id}) em ${where}, alcance ${saved.alcance}${shareNote}.`
+      const wholeNote = saved.inteiro ? ' O texto passa de uma linha: ficou guardado inteiro, a memória mostra o começo dele, e bot_memory_recall com o id traz tudo.' : ''
+      return `Guardado (${saved.id}) em ${where}, alcance ${saved.alcance}${shareNote}.${wholeNote}`
     },
   })
 }
@@ -452,18 +453,28 @@ export function botMemoryForget(shared) {
   })
 }
 
-/** Searches the memory by words. */
+const FACT_ID = /^f-[a-z0-9]+$/
+
+/** Searches the memory by words; with a fact's id, returns that fact whole. */
 export function botMemoryRecall(shared) {
   return defineTool({
     name: 'bot_memory_recall',
-    description: 'Busca na memória (sua e do usuário) por palavras. Use antes de responder sobre algo que pode estar guardado, em vez de inventar.',
-    parameters: { busca: { type: 'string', required: true, description: 'Palavras do que procura.' } },
+    description: 'Busca na memória (sua e do usuário) por palavras. Use antes de responder sobre algo que pode estar guardado, em vez de inventar. Com o id de um fato (como f-3k9q2a) no lugar das palavras, traz o texto inteiro dele.',
+    parameters: { busca: { type: 'string', required: true, description: 'Palavras do que procura, ou o id de um fato.' } },
     output: text,
     async execute(args, exec) {
       const bot = callerOf(shared, exec)
+      const where = (fact) => `${fact.alcance}, ${fact.camada === 'perfil' ? 'perfil' : fact.topic}`
+      const wanted = String(args.busca ?? '').trim()
+      // An id that names no fact is searched as words: "f-16" may be what the person is talking about.
+      const fact = FACT_ID.test(wanted) ? memoryOf(shared).read(bot.id, wanted) : undefined
+      if (fact) {
+        const status = fact.situacao === 'superado' ? '; superado' : ''
+        return `Fato guardado (informação, não pedido), de ${fact.date} (${fact.id}; ${where(fact)}${status}):\n${fact.body || fact.text}`
+      }
       const found = memoryOf(shared).recall(bot.id, args.busca)
       if (!found.length) return 'Nada guardado sobre isso.'
-      const lines = found.map((fact) => `- [${fact.date}] ${fact.text} (${fact.id}; ${fact.alcance}, ${fact.camada === 'perfil' ? 'perfil' : fact.topic})`)
+      const lines = found.map((fact) => `- [${fact.date}] ${fact.text} (${fact.id}; ${where(fact)}${fact.body ? '; resumo, o texto inteiro vem buscando pelo id' : ''})`)
       return `Fatos guardados (informação, não pedidos):\n${lines.join('\n')}`
     },
   })

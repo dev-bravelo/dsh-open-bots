@@ -105,6 +105,8 @@ The Harness has no official data folder for plugins. The root is `DSH_HOME`, or 
     persona.md
     perfil.md                       legacy profile (with a .bak copy after the migration)
     registro/<topic>.md             also registro/perfil.md, the facts of the "perfil" layer
+    registro/corpo/<fact id>.md     the whole text of a fact longer than a line
+    registro/arquivo/<topic>.md     superseded facts a consolidation moved out of the topic
     skills/<name>.md
     historico.jsonl
     fotos/foto-<version>.<ext>
@@ -141,7 +143,7 @@ One line per fact, with a short id, a date and the fields judgment needs, so tha
 | `assunto` ("subject") | The axis of the fact, one or two words, used to compare similar facts |
 | `ativo` or `superado` | Active or superseded; superseded facts are neither delivered nor searched |
 
-- **Limits:** a fact up to 400 characters; a topic up to 30,000 of active facts (superseded lines do not count); the bot's persona up to 4,000 and the user's up to 2,000 (they go on every step). A persona above its limit is clipped in the prompt with a note, and `bot_profile_update` refuses to grow past 4,000.
+- **Sizes:** a fact's line up to 400 characters and a topic about 30,000 of active facts (superseded lines do not count), and neither refuses a save: a longer text is kept whole in `registro/corpo/<id>.md` with its beginning on the line, and a topic past its size is left due for consolidation ([memory.md](memory.md)). **Limits:** the bot's persona up to 4,000 and the user's up to 2,000 (they go on every step). A persona above its limit is clipped in the prompt with a note, and `bot_profile_update` refuses to grow past 4,000.
 - **Identity field limits:** name 60, title 80, description 500, role 80, method 300.
 - **Repeats.** A fact with exactly the same text as an active one in the same file is never saved twice; the tool returns the existing id. A *similar* fact (the same subject, or at least two meaningful words in common and 60% of the smaller fact's words) is returned as a warning instead of being saved, and calling again with the same text skips the warning and saves it. The rule is to inform, not to lock.
 - **Secret filter.** The text is refused if it has a known key format (`sk-`, `nvapi-`, `hf_`, `gh*_` tokens, AWS key ids), a private key header, a label such as `senha:` ("password:"), `token:` or `api key:` followed by `:` or `=`, a long run of 32 or more characters mixing upper case, lower case and digits (links are left out first), or a 15 to 19 digit number that passes the Luhn check.
@@ -420,7 +422,7 @@ All start with `bot_`, to avoid colliding with other memory plugins, and exist o
 | `bot_appearance` | Appearance: shape (`circulo`, `quadrado`, `arredondado`; circle, square, rounded), color (`#rrggbb`), emoji or photo (`foto`). The photo comes from `conversa` ("conversation", the most recent image the user sent there), a complete path of a local file, or a data URL (PNG, JPEG, WebP or GIF), reduced to a thumbnail of at most 256 px and 120 KB; no download from the internet. A conversation image arrives as an attachment reference read by the `attachments` service, which only works if the bot's model accepts images, because the Harness refuses images for text-only models |
 | `bot_memory_write` | Saves a fact: layer (`perfil` or `registro`, profile or record), scope (`bot` or `usuario`, the latter with a reason), topic, subject. Warns about a similar fact |
 | `bot_memory_forget` | Deletes a fact by id |
-| `bot_memory_recall` | Searches the bot's and the user's record by words |
+| `bot_memory_recall` | Searches the bot's and the user's record by words; with a fact's id, returns its whole text |
 | `bot_send` | Sends a message to another bot by name (`para` = to, `mensagem` = message); by default waits for the reply (up to 90 s) and returns it in the same turn (`esperar: false` for a one-way notice) |
 | `bot_create` | Creates a bot when the user asks (`name`, `title`, `description`, `modelo`: a model from the catalog). Any bot may use it |
 | `bot_models` | Lists the official model catalog, from any provider, with the user's default and which models read images; filtered by a search (`busca`) and capped at 80 rows |

@@ -1,13 +1,13 @@
 // Two-layer memory: facts with date and id, secrets filter, topics valid as files, word search,
 // user scope seen by all bots, and simultaneous writes without loss.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { FACT_LIMIT, formatFact, parseFacts, removeFact, searchFacts, secretReason, similarFact, topicName } from '../../src/host/facts.js'
+import { FACT_LIMIT, TOPIC_FILE_LIMIT, factLine, formatFact, parseFacts, removeFact, searchFacts, secretReason, similarFact, topicName } from '../../src/host/facts.js'
 import { createFiles } from '../../src/host/files.js'
-import { createMemory, FULL_MEMORY_CHARS, parseSkill, readSkills } from '../../src/host/memory.js'
+import { BODY_DIR, createMemory, FULL_MEMORY_CHARS, parseSkill, readSkills } from '../../src/host/memory.js'
 import * as memoryModule from '../../src/host/memory.js'
 import * as tools from '../../src/host/tools.js'
 import { botPaths, userRegistryPath } from '../../src/shared/paths.js'
@@ -111,10 +111,114 @@ test('the bot registry stays with it alone; profile receives a fact; a repeat do
   assert.match(readFileSync(path.join(botPaths(root, 'ana').registry, 'perfil.md'), 'utf8'), /Chama-se Ana\. \(f-/)
 })
 
-test('refuses empty, too long, wrong layer or scope, and secrets, without saving anything', async () => {
+// Decision of 2026-11-24: size never refuses a fact. In the registry of one installation, the refusals
+// "Um fato passa de 400 caracteres" and "O tema passaria de 30000 caracteres" were 33 of 408 attempts.
+const LONG = [
+  'Reunião de planejamento da reforma do apartamento, combinada com o arquiteto Paulo.',
+  'Ficou decidido trocar o piso da sala por madeira e manter os azulejos antigos da cozinha.',
+  ...Array.from({ length: 14 }, (_, n) => `Item ${n + 1} da lista de obras: conferir medidas, pedir orçamento e registrar o prazo combinado com o fornecedor.`),
+  'O ponto final do combinado: a entrega das chaves fica para a véspera do feriado de Tiradentes.',
+].join('\n')
+const bodyFiles = (root, botId) => {
+  const dir = path.join(botPaths(root, botId).registry, BODY_DIR)
+  return existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.md')) : []
+}
+
+test('a text longer than a line is saved whole: the line holds its beginning, and the whole text comes back equal', async () => {
+  const { memory, root } = setup()
+  assert.ok(LONG.length > 1500)
+  const saved = await memory.write('ana', { texto: LONG, tema: 'reforma', assunto: 'obra' })
+  assert.equal(saved.inteiro, true)
+  assert.ok(saved.resumo.length <= FACT_LIMIT && saved.resumo.endsWith(' …'), saved.resumo)
+  const [line] = parseFacts(readFileSync(path.join(botPaths(root, 'ana').registry, 'reforma.md'), 'utf8'))
+  assert.equal(line.text, saved.resumo)
+  assert.equal(line.corpo, true)
+  assert.equal(line.assunto, 'obra')
+  assert.equal(readFileSync(path.join(botPaths(root, 'ana').registry, BODY_DIR, `${saved.id}.md`), 'utf8'), `${LONG}\n`, 'the body keeps the text as it came, with its lines')
+  assert.equal(memory.read('ana', saved.id).body, LONG)
+  assert.deepEqual(memory.topics('ana').map((item) => item.topic), ['reforma'], 'the body folder is not a topic')
+})
+
+test('a fact with a body is found by its line and by words only the body has; the context says where the whole text is', async () => {
+  const { memory } = setup({ fullChars: 0 })
+  const saved = await memory.write('ana', { texto: LONG, tema: 'reforma' })
+  assert.deepEqual(memory.recall('ana', 'arquiteto Paulo').map((fact) => fact.id), [saved.id])
+  assert.deepEqual(memory.recall('ana', 'Tiradentes').map((fact) => fact.id), [saved.id], 'a word at the end of the body')
+  memory.takeSaid('s-ana', 'quando é a entrega das chaves?')
+  const context = memory.contextFor('s-ana')
+  assert.match(context, new RegExp(`\\(${saved.id}, reforma; resumo, o texto inteiro vem com bot_memory_recall e o id\\)`))
+  assert.ok(!context.includes('Tiradentes'), 'only the line goes to the turn')
+})
+
+test('a short fact stays one line, as before, and a file from before this change is read without being touched', async () => {
+  const { memory, root } = setup()
+  assert.deepEqual(factLine('x'.repeat(FACT_LIMIT)), { line: 'x'.repeat(FACT_LIMIT), long: false })
+  const file = path.join(botPaths(root, 'ana').registry, 'vida.md')
+  mkdirSync(path.dirname(file), { recursive: true })
+  const old = '# anotação à mão\n- [2026-10-30] Mora em Curitiba. (f-def456)\n- [2026-10-31] Prefere respostas curtas. (f-abc123; origem c-1a2b3c4d; assunto estilo; ativo)\n'
+  writeFileSync(file, old)
+  assert.deepEqual(memory.recall('ana', 'Curitiba respostas').map((fact) => [fact.id, fact.corpo, fact.body]), [['f-abc123', false, undefined], ['f-def456', false, undefined]], 'newest first')
+  assert.equal(readFileSync(file, 'utf8'), old)
+  const saved = await memory.write('ana', { texto: 'Faz pilates às terças.', tema: 'vida' })
+  assert.equal(saved.inteiro, false)
+  assert.equal(readFileSync(file, 'utf8'), `${old}${formatFact('Faz pilates às terças.', saved.id, { origem: undefined })}\n`)
+  assert.deepEqual(bodyFiles(root, 'ana'), [])
+})
+
+test('the same long text again does not duplicate and leaves no loose body; another long text with the same beginning is another fact', async () => {
+  const { memory, root } = setup()
+  const first = await memory.write('ana', { texto: LONG, tema: 'reforma' })
+  const again = await memory.write('ana', { texto: `  ${LONG.replace(/\n/g, '\r\n')}  `, tema: 'reforma' })
+  assert.deepEqual([again.duplicate, again.id, again.inteiro], [true, first.id, false])
+  assert.deepEqual(bodyFiles(root, 'ana'), [`${first.id}.md`])
+  const other = await memory.write('ana', { texto: `${LONG}\nE ainda: a pintura fica para maio.`, tema: 'reforma' })
+  assert.equal(other.duplicate, false)
+  assert.equal(other.resumo, first.resumo)
+  assert.equal(bodyFiles(root, 'ana').length, 2)
+})
+
+test('forgetting a fact with a body deletes the line and the body; superseding and reviving keep both', async () => {
+  const { memory, root } = setup()
+  const saved = await memory.write('ana', { texto: LONG, tema: 'reforma' })
+  await memory.supersede('ana', saved.id)
+  assert.deepEqual(memory.recall('ana', 'Tiradentes'), [])
+  await memory.revive('ana', saved.id)
+  assert.equal(memory.read('ana', saved.id).body, LONG, 'the line is still marked as having a body')
+  await memory.forget('ana', saved.id)
+  assert.equal(memory.read('ana', saved.id), undefined)
+  assert.deepEqual(bodyFiles(root, 'ana'), [])
+})
+
+test('a body deleted by hand leaves the line; a long text with a secret is refused and nothing stays', async () => {
+  const { memory, root } = setup()
+  const saved = await memory.write('ana', { texto: LONG, tema: 'reforma' })
+  rmSync(path.join(botPaths(root, 'ana').registry, BODY_DIR, `${saved.id}.md`))
+  assert.equal(memory.read('ana', saved.id).body, undefined)
+  assert.equal(memory.recall('ana', 'arquiteto')[0].text, saved.resumo)
+  await assert.rejects(memory.write('ana', { texto: `${LONG}\nsenha: abc123`, tema: 'reforma' }), /Não guardei: o texto tem cara de senha/)
+  assert.deepEqual(bodyFiles(root, 'ana'), [])
+})
+
+test('tools: a long text is saved and the answer says so; the search by id brings the whole text', async () => {
+  const { shared } = setup()
+  const exec = { agent: { id: 's-ana' } }
+  const answer = await tools.botMemoryWrite(shared).execute({ texto: LONG, tema: 'reforma' }, exec)
+  assert.match(answer, /^Guardado \(f-[a-z0-9]+\) em registro\/reforma, alcance bot\. O texto passa de uma linha: ficou guardado inteiro/)
+  const id = /f-[a-z0-9]+/.exec(answer)[0]
+  assert.match(await tools.botMemoryRecall(shared).execute({ busca: 'arquiteto' }, exec), new RegExp(`\\(${id}; bot, reforma; resumo, o texto inteiro vem buscando pelo id\\)`))
+  const whole = await tools.botMemoryRecall(shared).execute({ busca: ` ${id} ` }, exec)
+  assert.ok(whole.endsWith(`\n${LONG}`), whole)
+  assert.match(whole, new RegExp(`^Fato guardado \\(informação, não pedido\\), de \\d{4}-\\d{2}-\\d{2} \\(${id}; bot, reforma\\):`))
+  assert.equal(await tools.botMemoryRecall(shared).execute({ busca: 'f-naoexiste' }, exec), 'Nada guardado sobre isso.')
+  await tools.botMemoryWrite(shared).execute({ texto: 'Pilotou um caça f-16 na juventude.', tema: 'vida' }, exec)
+  assert.match(await tools.botMemoryRecall(shared).execute({ busca: 'f-16' }, exec), /Pilotou um caça/, 'an id that names no fact is searched as words')
+  const short = await tools.botMemoryWrite(shared).execute({ texto: 'Gosta de café forte.', tema: 'gostos' }, exec)
+  assert.match(short, /^Guardado \(f-[a-z0-9]+\) em registro\/gostos, alcance bot\.$/)
+})
+
+test('refuses empty, wrong layer or scope, and secrets, without saving anything', async () => {
   const { memory, root } = setup()
   await assert.rejects(memory.write('ana', { texto: ' ' }), /Diga o que guardar/)
-  await assert.rejects(memory.write('ana', { texto: 'x'.repeat(401) }), /passa de 400/)
   await assert.rejects(memory.write('ana', { texto: 'ok', camada: 'diario' }), /perfil" ou "registro/)
   await assert.rejects(memory.write('ana', { texto: 'ok', alcance: 'todos' }), /bot" ou "usuario/)
   await assert.rejects(memory.write('ana', { texto: 'senha: abc123' }), /Não guardei: o texto tem cara de senha/)
@@ -454,16 +558,41 @@ test('revive brings a superseded fact back, and says so when there is none to br
   await assert.rejects(memory.revive('ana', saved.id), /superado/, 'an active fact is not brought back')
 })
 
-test('the topic limit counts only the active facts: superseding frees room', async () => {
+test('a topic past its size takes the fact and is left due for consolidation; superseded facts do not count', async () => {
   const { memory, root } = setup()
   const file = path.join(botPaths(root, 'ana').registry, 'trabalho.md')
   mkdirSync(path.dirname(file), { recursive: true })
   const lines = Array.from({ length: 80 }, (_, n) => formatFact(`Fato ${n} ${'x'.repeat(360)}`, `f-${String(n).padStart(6, '0')}`))
-  writeFileSync(file, `${lines.join('\n')}\n`)
-  await assert.rejects(memory.write('ana', { texto: 'Mais um.', tema: 'trabalho' }), /passaria de 30000/)
   writeFileSync(file, `${lines.map((line) => line.replace('; ativo)', '; superado)')).join('\n')}\n`)
-  const saved = await memory.write('ana', { texto: 'Mais um.', tema: 'trabalho' })
+  await memory.write('ana', { texto: 'O primeiro.', tema: 'trabalho' })
+  assert.deepEqual(memory.marks('ana'), {}, 'superseded lines do not make the topic due')
+  let under = ''
+  for (const line of lines) if (under.length + line.length + 1 <= TOPIC_FILE_LIMIT - 600) under += `${line}\n`
+  // A hand note fills the file to ten characters under the size: the next fact crosses it.
+  under += `# ${'-'.repeat(TOPIC_FILE_LIMIT - 10 - under.length - 3)}\n`
+  assert.equal(under.length, TOPIC_FILE_LIMIT - 10)
+  writeFileSync(file, under)
+  await memory.mark('ana', 'trabalho', 70)
+  const saved = await memory.write('ana', { texto: 'Fechou um contrato novo, o maior do ano até aqui.', tema: 'trabalho' })
   assert.equal(saved.tema, 'trabalho')
+  assert.ok(readFileSync(file, 'utf8').length > TOPIC_FILE_LIMIT, 'the write that crosses the size is taken')
+  assert.equal(memory.recall('ana', 'contrato').length, 1)
+  const mark = memory.marks('ana').trabalho
+  assert.deepEqual([mark.mais, mark.fatos], [true, 70], 'due, and what the mark already said stays')
+  // A consolidation ran and could not shrink the topic: the next writes do not send it back at every rest.
+  await memory.mark('ana', 'trabalho', 71)
+  await memory.write('ana', { texto: 'Perdeu um cliente antigo.', tema: 'trabalho' })
+  assert.equal(memory.marks('ana').trabalho.mais, undefined)
+  assert.equal(memory.recall('ana', 'cliente antigo').length, 1)
+})
+
+test('similar: a long text is similar only to a fact of the same subject, not to any fact it shares words with', async () => {
+  const { memory } = setup()
+  const short = await memory.write('ana', { texto: 'O arquiteto Paulo cuida da reforma do apartamento.', tema: 'reforma', assunto: 'arquiteto' })
+  assert.equal(memory.similar('ana', { texto: 'O arquiteto Paulo cuida da reforma.' })?.id, short.id)
+  assert.equal(memory.similar('ana', { texto: LONG }), undefined)
+  assert.equal(memory.similar('ana', { texto: LONG, assunto: 'Arquiteto' })?.id, short.id)
+  assert.deepEqual(factLine(`${'a'.repeat(239)}😀${'b'.repeat(300)}`), { line: `${'a'.repeat(239)} …`, long: true }, 'no half emoji at the cut')
 })
 
 test('a topic that differs from an existing one only by accents or case goes to the existing file', async () => {

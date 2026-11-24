@@ -1148,6 +1148,21 @@ function realMemory() {
 
 const consolidation = (value) => JSON.stringify({ juntar: [], superar: [], ...value })
 
+test('applying a consolidation brings the replaced facts back when the write fails, and leaves a fact with a body alone', async () => {
+  const memory = realMemory()
+  const own = await memory.write('ana', { texto: 'Usa Figma para os cartazes.', tema: 'trabalho' })
+  const long = await memory.write('ana', { texto: `Roteiro do trabalho com cartazes. ${'Cada cartaz passa por rascunho, cor e revisão com o cliente. '.repeat(12)}`, tema: 'trabalho' })
+  assert.equal(long.inteiro, true)
+  const facts = memory.topics('ana').find((item) => item.topic === 'trabalho').facts
+  assert.deepEqual(facts.map((fact) => fact.id), [own.id], 'a consolidation rewrites lines: the fact with a body is not offered to it')
+  const failing = { ...memory, write: async () => { throw new Error('disco cheio') } }
+  const done = await applyConsolidation({ juntar: [{ texto: 'Usa Figma nos cartazes.', tema: 'trabalho', de: [own.id] }], superar: [long.id] }, { memory: failing, bot: { id: 'ana' }, topic: 'trabalho', facts })
+  assert.match(done[0].result, /^recusado: disco cheio/)
+  assert.match(done[1].result, /não é deste tema/)
+  assert.deepEqual(memory.recall('ana', 'Figma').map((fact) => fact.id), [own.id], 'the fact of the failed write is back')
+  assert.equal(memory.read('ana', long.id).situacao, 'ativo')
+})
+
 test('consolidation: the rules ask for the topic arranged and the object only; the input gives the topic\'s facts, oldest first, with id and subject', () => {
   const rules = consolidationRules()
   assert.match(rules, /recebe um tema inteiro da memória do bot/)
@@ -1244,7 +1259,7 @@ test('applying a consolidation: a fact already merged in this pass is not merged
   assert.deepEqual(memory.topics('ana')[0].facts.map((fact) => fact.text), ['O orçamento máximo da reforma é R$ 40 mil.'])
 })
 
-test('applying a consolidation refuses what it cannot prove: no replaced facts, facts of another topic, new content; a failed write brings its facts back', async () => {
+test('applying a consolidation refuses what it cannot prove: no replaced facts, facts of another topic, new content, a merge longer than a line', async () => {
   const memory = realMemory()
   const own = await memory.write('ana', { texto: 'Usa Figma para os cartazes.', tema: 'trabalho' })
   const other = await memory.write('ana', { texto: 'Mora em Curitiba.', tema: 'vida' })
@@ -1270,7 +1285,7 @@ test('applying a consolidation refuses what it cannot prove: no replaced facts, 
   assert.match(done[2].result, /traz o que não está nos fatos que substitui/)
   assert.match(done[3].result, /passa de 400 caracteres/)
   assert.match(done[5].result, /não é deste tema/)
-  assert.deepEqual(memory.recall('ana', 'Figma').map((fact) => fact.id), [own.id], 'the fact of the failed write is back, and nothing new was saved')
+  assert.deepEqual(memory.recall('ana', 'Figma').map((fact) => fact.id), [own.id], 'the fact is still there, and nothing new was saved')
   assert.equal(memory.recall('ana', 'Curitiba').length, 1)
 })
 

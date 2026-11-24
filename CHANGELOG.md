@@ -6,6 +6,24 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+Checked by unit tests (390) and by the runtime tests (396) against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2.
+
+### Memory
+
+- **Saving never fails for size.** `bot_memory_write` refused a fact over 400 characters ("Guarde em
+  partes menores") and any fact for a topic over 30,000 ("Apague fatos antigos"), and the brain's
+  review dropped an item refused that way without a trace. Now a text longer than a line is kept
+  whole in `registro/corpo/<id>.md`, with its beginning on the fact's line, and a topic past its size
+  takes the fact and is left due for the brain's consolidation. The search reads the whole text,
+  `bot_memory_recall` with the fact's id returns it, and forgetting the fact deletes both. Files
+  written by earlier versions are read as they are. Details in [docs/memory.md](docs/memory.md).
+
+### Fixed
+
+- **The bot's photo on Harness 0.2.3.** The attachments service renamed the byte limit of an image
+  request (`maxBytes` became `maxImageBytes`, with a required `imageTargetBytes`) and refused the
+  plugin's request: a photo could not be set. The request now carries the limit under both names.
 ## [0.2.2] - 2026-11-17
 
 Checked by unit tests against DeepSeek Harness 0.2.2-rc.1 and the real column drawn in the browser.

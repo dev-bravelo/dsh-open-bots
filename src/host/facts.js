@@ -2,32 +2,63 @@
 // and status), which the user reads and corrects by hand and which bot_memory_forget finds by
 // id. This holds the pure rules: format, secret filter, topic name valid on Windows and Mac,
 // and word search, with simple variation and only what is active.
+//
+// Size never refuses a fact (decision of 2026-11-24): a text longer than a line is kept whole as
+// the fact's body, in its own file, and the line holds a short summary marked "corpo".
 import { randomUUID } from 'node:crypto'
 
+/** The size of a fact's line. A longer text is not refused: it becomes the fact's body (factLine). */
 export const FACT_LIMIT = 400
+/**
+ * The size of a topic's active facts from which the topic is due for the brain's consolidation. It
+ * does not refuse a write: until 2026-11-24 it did, and the bot was told to forget facts to make room.
+ */
 export const TOPIC_FILE_LIMIT = 30000
+/** How much of a long text goes on the fact's line, before the cut at a sentence or word. */
+const SUMMARY_CHARS = 240
+const SUMMARY_MIN = 80
 /** A fact line from before 0.0.20, without the new fields, is read this way. */
 export const ORIGEM_MIGRADA = 'migrado'
 
 const FACT_LINE = /^- \[(\d{4}-\d{2}-\d{2})\] (.*) \((f-[a-z0-9]+)(?:; ([^)]*))?\)\s*$/
 const CARRIED = /^\s*(origem|assunto)\s+(.+?)\s*$/
 
-/** "- [2026-10-31] Prefers short answers. (f-3k9q2a; origem c-1a2b3c4d; assunto estilo; ativo)" */
-export function formatFact(text, id, { date = new Date().toISOString().slice(0, 10), origem = ORIGEM_MIGRADA, assunto = '', situacao = 'ativo' } = {}) {
+/**
+ * "- [2026-10-31] Prefers short answers. (f-3k9q2a; origem c-1a2b3c4d; assunto estilo; ativo)"
+ * `corpo`: the line is the summary of a longer text, kept whole in the fact's body file.
+ */
+export function formatFact(text, id, { date = new Date().toISOString().slice(0, 10), origem = ORIGEM_MIGRADA, assunto = '', situacao = 'ativo', corpo = false } = {}) {
   // The fields go inside the parentheses, separated by semicolons: both characters are removed from the value.
   const clean = (value) => String(value ?? '').replace(/[;)]/g, ' ').replace(/\s+/g, ' ').trim()
-  const carried = [clean(origem) && `origem ${clean(origem)}`, clean(assunto) && `assunto ${clean(assunto)}`, situacao === 'superado' ? 'superado' : 'ativo']
+  const carried = [clean(origem) && `origem ${clean(origem)}`, clean(assunto) && `assunto ${clean(assunto)}`, corpo && 'corpo', situacao === 'superado' ? 'superado' : 'ativo']
   return `- [${date}] ${text} (${id}; ${carried.filter(Boolean).join('; ')})`
+}
+
+/**
+ * The line of a fact for a text of any size: the text itself when it fits in FACT_LIMIT, otherwise its
+ * beginning, cut at the end of a sentence (or at a word) and closed with "…". `long` says the text
+ * needs a body. The text arrives with its whitespace already collapsed.
+ */
+export function factLine(text) {
+  if (text.length <= FACT_LIMIT) return { line: text, long: false }
+  const head = text.slice(0, SUMMARY_CHARS)
+  const sentence = Math.max(head.lastIndexOf('. '), head.lastIndexOf('! '), head.lastIndexOf('? '))
+  const word = head.lastIndexOf(' ')
+  let cut = sentence >= SUMMARY_MIN ? sentence + 1 : word >= SUMMARY_MIN ? word : SUMMARY_CHARS
+  // Never half of a character written in two units (an emoji), which a text with no space could leave.
+  if (/[\uD800-\uDBFF]/.test(head[cut - 1] ?? '')) cut--
+  return { line: `${head.slice(0, cut).trimEnd()} …`, long: true }
 }
 
 export const newFactId = () => `f-${randomUUID().replace(/-/g, '').slice(0, 8)}`
 
 function carriedOf(raw = '') {
-  const carried = { origem: '', assunto: '', situacao: 'ativo' }
+  const carried = { origem: '', assunto: '', situacao: 'ativo', corpo: false }
   for (const part of raw.split(';')) {
     const pair = CARRIED.exec(part)
     if (pair) carried[pair[1]] = pair[2]
     else if (/^\s*superado\s*$/.test(part)) carried.situacao = 'superado'
+    else if (/^\s*corpo\s*$/.test(part)) carried.corpo = true
   }
   return carried
 }
@@ -47,6 +78,7 @@ export function parseFacts(text) {
       origem: carried.origem || ORIGEM_MIGRADA,
       assunto: carried.assunto,
       situacao: carried.situacao,
+      corpo: carried.corpo,
     })
   }
   return facts
@@ -69,7 +101,7 @@ function withStatus(text, id, situacao) {
     if (match?.[3] !== id) return line
     found = true
     const carried = carriedOf(match[4])
-    return formatFact(match[2], id, { date: match[1], origem: carried.origem, assunto: carried.assunto, situacao })
+    return formatFact(match[2], id, { date: match[1], origem: carried.origem, assunto: carried.assunto, situacao, corpo: carried.corpo })
   })
   return { text: lines.join('\n'), found }
 }
@@ -243,8 +275,8 @@ export function similarFact(entries, text, assunto = '') {
 /**
  * Word search, without accents or case, with simple variation by stem and only what is
  * active. Common words in the query are dropped; each fact gets two points per query word
- * that appears whole and one when only the stem matches ("viagem" and "viagens"). Returns the
- * best ones, newest first on a tie.
+ * that appears whole and one when only the stem matches ("viagem" and "viagens"). A fact with a
+ * body is searched in the whole text, not only in its line. Returns the best ones, newest first on a tie.
  */
 export function searchFacts(entries, query, limit = 20) {
   const wanted = [...new Set(words(query))].filter((word) => !STOPWORDS.has(word))
@@ -252,7 +284,7 @@ export function searchFacts(entries, query, limit = 20) {
   return entries
     .filter((entry) => entry.situacao !== 'superado')
     .map((entry) => {
-      const hayWords = new Set(words(`${entry.assunto ?? ''} ${entry.topic ?? ''} ${entry.text}`))
+      const hayWords = new Set(words(`${entry.assunto ?? ''} ${entry.topic ?? ''} ${entry.body || entry.text}`))
       let score = 0
       for (const word of wanted) {
         if (hayWords.has(word)) score += 2

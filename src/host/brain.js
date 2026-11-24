@@ -26,7 +26,7 @@ import { randomUUID } from 'node:crypto'
 import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createBoards, renderNotes, tookUp } from './board.js'
-import { covered, newNumbers, sharedWords } from './facts.js'
+import { FACT_LIMIT, covered, newNumbers, sharedWords } from './facts.js'
 import { liveAgent } from './live.js'
 import { RULES_TOPIC } from './memory.js'
 import { personSaid, textOf } from './said.js'
@@ -73,8 +73,9 @@ export function sleepCadence(config) {
  * The same pause consolidates one of the bot's topics, whole (docs/brain.md, 2026-11-12): a topic is due
  * with at least CONSOLIDATE_MIN active facts that grew since its last consolidation by CONSOLIDATE_GROWTH,
  * or by CONSOLIDATE_SHARE of its size when larger (a big topic is not sent whole for every few facts), or
- * that the model left unfinished; or one that never had one. A larger call than the review's: a topic may
- * hold up to 30,000 characters, and at most CONSOLIDATE_ITEMS facts are written per pass.
+ * that the model left unfinished, or that a write took past its size (TOPIC_FILE_LIMIT, memory.write); or one
+ * that never had one. A larger call than the review's: a topic holds about 30,000 characters, more until its
+ * consolidation runs, and at most CONSOLIDATE_ITEMS facts are written per pass.
  */
 export const CONSOLIDATE_MIN = 8
 export const CONSOLIDATE_GROWTH = 4
@@ -265,7 +266,7 @@ export function consolidationRules() {
     'Registro de trabalho: os passos de um trabalho (o que foi tentado, em que ordem) viram o estado em que ele ficou e o que se aprendeu; o passo a passo sai.',
     `Regras e lições: um fato que diz como a pessoa quer que o bot faça, ou o que o bot aprendeu com um erro, vai com tema "${RULES_TOPIC}", escrito como regra para o bot.`,
     'Não invente: tudo o que você escrever vem dos fatos que ele substitui. Fato que já está bom e não repete outro fica como está; não o reescreva. Se o tema já está arrumado, devolva listas vazias.',
-    `Cada fato numa ou duas frases, até 400 caracteres; o assunto em uma ou duas palavras, de preferência um que o tema já usa. No máximo ${CONSOLIDATE_ITEMS} fatos novos por resposta: com mais a arrumar, comece pelo que mais se repete ou se contradiz, e o resto fica para a próxima vez.`,
+    `Cada fato numa ou duas frases, até ${FACT_LIMIT} caracteres; o assunto em uma ou duas palavras, de preferência um que o tema já usa. No máximo ${CONSOLIDATE_ITEMS} fatos novos por resposta: com mais a arrumar, comece pelo que mais se repete ou se contradiz, e o resto fica para a próxima vez.`,
     'Responda só com um objeto JSON, sem texto antes nem depois, neste formato:',
     `{"juntar":[{"texto":"o fato, como está agora","assunto":"o eixo","tema":"o tema recebido, ou ${RULES_TOPIC}","de":["f-..."]}],"superar":[{"id":"f-..."}]}`,
   ].join('\n\n')
@@ -350,6 +351,11 @@ export async function applyConsolidation(found, { memory, bot, topic, facts }) {
     const added = newNumbers(item.texto, sources.flatMap((fact) => [fact.text, fact.date]))
     if (added.length) {
       refuse(`traz números que não estão nos fatos que substitui (${added.join(', ')})`)
+      continue
+    }
+    // The memory keeps a longer text whole, as a body; a merge exists to leave the topic in lines.
+    if (clean(item.texto).length > FACT_LIMIT) {
+      refuse(`passa de ${FACT_LIMIT} caracteres: uma junção cabe numa linha`)
       continue
     }
     const dropped = sources.filter((fact) => !sharedWords(fact.text, item.texto))

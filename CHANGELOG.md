@@ -6,8 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-Checked by unit tests (390) and by the runtime tests (396) against DeepSeek Harness 0.2.1-rc.3 and
-0.2.3-alpha.2.
+## [0.2.3] - 2026-11-24
+
+Checked by unit tests (390), by the runtime tests (396) against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2, and by one trial with a real model: a bot saved a 973-character text in one call and, in
+a new conversation, answered from its end by asking for the whole text by id.
 
 ### Memory
 

@@ -83,6 +83,7 @@ test('apply registers the icon, the panel, the bots column, the header badge and
       ['sidebar.workspaces', undefined, 'BotsColumn'],
       ['conversation.session.header.actions', 'dsh-open-bots-bot', 'HeaderBadge'],
       ['conversation.session.header.actions', 'dsh-open-bots-nova-conversa', 'HeaderNewChat'],
+      ['conversation.input.left', 'dsh-open-bots-pasta', 'FolderControl'],
       ['conversation.chat.assistant-actions', 'dsh-open-bots-ouvir', 'ListenAction'],
       ['conversation.chat.turnTail', 'dsh-open-bots-midia', 'MediaStrip'],
       ['conversation.view', 'dsh-open-bots-voz', 'VoiceView'],
@@ -402,6 +403,155 @@ test('bot settings: the persona has one field for each part, the free text only 
   assert.equal(typeof BotSettings, 'function')
 })
 
+test('folder control: shows where the conversation works and, before the first message, starts it in a chosen folder', async () => {
+  const { react, render } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  const listeners = {}
+  const document = { baseURI: 'dsh-app://app/', addEventListener: (name, fn) => (listeners[name] = fn), removeEventListener: (name) => delete listeners[name] }
+  const saved = new Map()
+  vm.runInNewContext(source, { window, document, localStorage: { getItem: () => null, setItem: (key, value) => saved.set(key, value) }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise }, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { FolderControl, folderName } = exports.internals
+  assert.equal(folderName('C:\\Projetos\\loja\\'), 'loja')
+  assert.equal(folderName('/srv/projetos/site'), 'site')
+  assert.equal(folderName(''), '')
+
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+  const nodes = (tree, found = []) => {
+    if (Array.isArray(tree)) tree.forEach((child) => nodes(child, found))
+    else if (tree && typeof tree === 'object') (found.push(tree), nodes(tree.children, found))
+    return found
+  }
+  const textOf = (node) => nodes(node).flatMap((one) => one.children.filter((child) => typeof child === 'string')).join('')
+  /** One conversation on screen: its own hooks, as each seat of the slot has. */
+  function screen({ sessionId = 's1', info, bot = { id: 'lia', sessionId: 's1' }, pick, startIn }) {
+    const acts = []
+    const opened = []
+    const state = { info }
+    const store = {
+      subscribe: () => () => {},
+      botForSession: (id) => (bot && id === sessionId ? bot : undefined),
+      act: async (action, fields) => {
+        acts.push([action, fields])
+        if (action === 'conversationFolder') return state.info
+        return startIn(fields)
+      },
+    }
+    const one = hookedReactFor(react)
+    let tree
+    const draw = async () => {
+      await one.render((props) => (tree = FolderControl(props)), { store, sessionId, pickDirectory: pick, openSession: (id) => opened.push(id) })
+      return nodes(tree)
+    }
+    return { acts, opened, state, draw }
+  }
+  const button = (all) => all.find((node) => node.props.className === 'dob-folder')
+  const menu = (all) => all.find((node) => node.props.className === 'dob-folder-menu')
+  const items = (all) => all.filter((node) => node.props.className === 'dob-folder-item')
+  const alert = (all) => all.find((node) => node.props.role === 'alert')
+
+  // An ordinary conversation: nothing, and the plugin is not even asked.
+  const ordinary = screen({ bot: null, info: null })
+  assert.deepEqual(await ordinary.draw(), [])
+  assert.deepEqual(ordinary.acts, [])
+
+  // A bot's conversation with no folder, before the first message.
+  const own = 'C:\\dados\\bots\\lia\\trabalho'
+  let fail = ''
+  const fresh = screen({
+    info: { botId: 'lia', folder: null, known: true, own, canChoose: true, recent: ['C:\\Projetos\\loja', 'C:\\Projetos\\site'] },
+    pick: async () => 'C:\\Projetos\\novo',
+    startIn: async (fields) => {
+      if (fail) throw new Error(fail)
+      return { id: 'lia', sessionId: 's2' }
+    },
+  })
+  let all = await fresh.draw()
+  assert.deepEqual(plain(fresh.acts), [['conversationFolder', { sessionId: 's1' }]])
+  assert.equal(textOf(button(all)), 'Sem pasta')
+  assert.equal(button(all).props['data-empty'], true)
+  assert.equal(button(all).props['aria-expanded'], false)
+  assert.equal(button(all).props['aria-label'], 'Pasta da conversa: Sem pasta')
+  assert.equal(menu(all), undefined, 'closed until asked')
+
+  button(all).props.onClick()
+  all = await fresh.draw()
+  assert.equal(button(all).props['aria-expanded'], true)
+  assert.equal(menu(all).props.role, 'dialog')
+  assert.match(textOf(menu(all)), /Sem pasta: o bot trabalha na pasta própria dele\./)
+  assert.match(textOf(menu(all)), /Vale para esta conversa\. Uma conversa nova começa sem pasta\./)
+  assert.deepEqual(items(all).map((node) => textOf(node)), ['Escolher pasta…', 'lojaC:\\Projetos\\loja', 'siteC:\\Projetos\\site'], 'no "Sem pasta" action when there is no folder')
+
+  // A refusal from the plugin stays in the menu, with what was typed.
+  fail = 'A pasta não existe ou não é uma pasta: C:\\nada'
+  const input = () => all.find((node) => node.type === 'input')
+  input().props.onChange({ currentTarget: { value: '  C:\\nada ' } })
+  all = await fresh.draw()
+  await all.find((node) => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  all = await fresh.draw()
+  assert.deepEqual(plain(fresh.acts.at(-1)), ['startIn', { id: 'lia', sessionId: 's1', folder: 'C:\\nada' }])
+  assert.equal(textOf(alert(all)), fail)
+  assert.equal(input().props.value, '  C:\\nada ')
+  assert.deepEqual(fresh.opened, [])
+
+  // The native picker: the chosen folder starts the conversation there, and the screen goes to it.
+  fail = ''
+  await items(all)[0].props.onClick()
+  all = await fresh.draw()
+  assert.deepEqual(plain(fresh.acts.at(-1)), ['startIn', { id: 'lia', sessionId: 's1', folder: 'C:\\Projetos\\novo' }])
+  assert.deepEqual(fresh.opened, ['s2'])
+  assert.equal(menu(all), undefined, 'closed after choosing')
+  assert.ok([...saved.values()].includes('lia'), 'the bot stays the one opened last')
+
+  // A recent folder costs one press.
+  button(all).props.onClick()
+  all = await fresh.draw()
+  await items(all)[1].props.onClick()
+  assert.deepEqual(plain(fresh.acts.at(-1)), ['startIn', { id: 'lia', sessionId: 's1', folder: 'C:\\Projetos\\loja' }])
+
+  // Esc closes the menu.
+  all = await fresh.draw()
+  button(all).props.onClick()
+  all = await fresh.draw()
+  assert.ok(menu(all))
+  listeners.keydown({ key: 'Escape', preventDefault() {} })
+  all = await fresh.draw()
+  assert.equal(menu(all), undefined)
+
+  // In a folder, still before the first message: "Sem pasta" goes back to the bot's own; no picker on this host.
+  const chosen = screen({ info: { botId: 'lia', folder: 'C:\\Projetos\\loja', known: true, own, canChoose: true, recent: ['C:\\Projetos\\loja'] }, startIn: async () => ({ id: 'lia', sessionId: 's1' }) })
+  all = await chosen.draw()
+  assert.equal(textOf(button(all)), 'loja')
+  assert.equal(button(all).props.title, 'C:\\Projetos\\loja')
+  assert.equal(button(all).props['data-empty'], undefined)
+  button(all).props.onClick()
+  all = await chosen.draw()
+  assert.deepEqual(items(all).map((node) => textOf(node)), ['Sem pasta'], 'no picker without the host\'s, and the current folder is not offered again')
+  assert.ok(all.some((node) => node.type === 'input'), 'the typed path is always there')
+  await items(all)[0].props.onClick()
+  assert.deepEqual(plain(chosen.acts.filter(([action]) => action === 'startIn')), [['startIn', { id: 'lia', sessionId: 's1', folder: null }]])
+  assert.equal(chosen.acts.at(-1)[0], 'conversationFolder', 'and the control reads the folder again')
+  assert.deepEqual(chosen.opened, [], 'the same conversation came back: nowhere to go')
+
+  // After the first message the control only shows.
+  const started = screen({ info: { botId: 'lia', folder: 'C:\\Projetos\\loja', known: true, own, canChoose: false, recent: ['C:\\Projetos\\site'] }, startIn: async () => ({}) })
+  all = await started.draw()
+  button(all).props.onClick()
+  all = await started.draw()
+  assert.deepEqual(items(all), [])
+  assert.equal(all.some((node) => node.type === 'input'), false)
+  assert.match(textOf(menu(all)), /C:\\Projetos\\loja.*Esta conversa já começou, e a pasta de uma conversa não muda\./)
+
+  // A conversation the plugin cannot read yet claims nothing about its folder.
+  const cold = screen({ info: { botId: 'lia', folder: null, known: false, own, canChoose: false, recent: [] }, startIn: async () => ({}) })
+  all = await cold.draw()
+  assert.equal(textOf(button(all)), 'Pasta')
+})
 test('the header of a bot conversation shows the same small brain while it works, and nothing otherwise', () => {
   const { react } = hookedReact()
   react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
@@ -444,6 +594,22 @@ test('voice section: where the key comes from and the sentence for each result, 
   assert.deepEqual(keyResultMessage(undefined), { tone: 'error', text: 'O plugin não respondeu. Tente de novo.' })
 })
 
+/** A separate set of hooks on a react already given to the client: one per component on screen. */
+function hookedReactFor(react) {
+  const fresh = hookedReact()
+  const hooks = ['useState', 'useRef', 'useCallback', 'useMemo', 'useEffect']
+  return {
+    async render(component, props, rounds) {
+      const before = Object.fromEntries(hooks.map((name) => [name, react[name]]))
+      for (const name of hooks) react[name] = fresh.react[name]
+      try {
+        await fresh.render(component, props, rounds)
+      } finally {
+        Object.assign(react, before)
+      }
+    },
+  }
+}
 /** Minimal React with hooks, to render a component and run the effects as the screen would. */
 function hookedReact() {
   let hooks = []

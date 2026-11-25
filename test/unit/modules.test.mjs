@@ -21,7 +21,7 @@ function applyFake(definition, extra = {}) {
 
 test('each module has a unique name, inject and apply', () => {
   const names = MODULES.map((module) => module.name)
-  assert.deepEqual(names, ['roster', 'archive', 'model', 'prompt', 'memory', 'tools', 'messages', 'failures', 'streamErrors', 'permission', 'appearance', 'preview', 'voice', 'speech', 'voiceMode', 'brain', 'media', 'api'])
+  assert.deepEqual(names, ['roster', 'archive', 'sessionLog', 'model', 'prompt', 'memory', 'tools', 'messages', 'failures', 'streamErrors', 'permission', 'appearance', 'preview', 'voice', 'speech', 'voiceMode', 'brain', 'media', 'api'])
   assert.equal(new Set(names).size, names.length)
   for (const module of MODULES) {
     assert.ok(Array.isArray(module.inject), module.name)

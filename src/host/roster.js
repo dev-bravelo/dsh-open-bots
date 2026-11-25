@@ -224,23 +224,34 @@ export function apply(ctx, config, shared) {
 
   /** The bot's own folder: where its conversations are born when the person chooses no folder. */
   const ownFolder = (botId) => botPaths(root, botId).work
-  /** The folder a conversation was born in (the Harness never moves it), when its agent is loaded. */
-  const folderOf = (sessionId) => {
-    const cwd = ctx.agents.get(sessionId)?.session?.header?.cwd
-    return typeof cwd === 'string' && cwd ? cwd : undefined
+  /**
+   * The folder a conversation was born in (the Harness never moves it) and its history: from its
+   * agent when it is loaded, otherwise from the stored log. After the app starts, a conversation
+   * shown on screen has no agent until its next turn.
+   */
+  async function conversationOf(sessionId) {
+    const session = ctx.agents.get(sessionId)?.session
+    let events
+    try {
+      events = session?.snapshotEvents?.()
+    } catch {
+      // Unreadable: the stored log answers, below.
+    }
+    let cwd = session?.header?.cwd
+    if (!Array.isArray(events) || !cwd) {
+      const stored = await shared.sessionLog?.read(sessionId)
+      if (!Array.isArray(events)) events = stored?.events
+      // The snapshot carries the conversation's header as session.
+      cwd ||= stored?.session?.cwd
+    }
+    return { events: Array.isArray(events) ? events : undefined, folder: typeof cwd === 'string' && cwd ? cwd : undefined }
   }
   /**
    * A conversation the person has not written in yet: only then can its folder still be chosen
    * (docs/bots-only.md). The opening the roster itself sends is not the person's line, even when it
    * went through the ordinary prompt. Unknown history counts as started.
    */
-  function untouched(sessionId, bot) {
-    let events
-    try {
-      events = ctx.agents.get(sessionId)?.session?.snapshotEvents?.()
-    } catch {
-      return false
-    }
+  function untouched(events, bot) {
     if (!Array.isArray(events)) return false
     const openings = bot ? [freshStart(bot), introduction(bot)] : []
     return !events.some((event) => {
@@ -289,7 +300,7 @@ export function apply(ctx, config, shared) {
     // leaves the bot. If it cannot be archived, it stays among the bot's earlier conversations. Checked
     // again here: a line the person wrote while this one was being created keeps the old conversation,
     // with its history, instead of archiving what they said.
-    if (replaces && untouched(replaces, bot)) {
+    if (replaces && untouched((await conversationOf(replaces)).events, bot)) {
       const missed = shared.archive ? await shared.archive.sessions([replaces]) : [replaces]
       if (missed.length) {
         warn(`a conversa que ${bot.name} abriu antes de escolher a pasta não foi arquivada e ficou entre as anteriores`)
@@ -518,21 +529,21 @@ export function apply(ctx, config, shared) {
       }),
     /**
      * Where a conversation of a bot works, for the folder control: the folder it was born in (null
-     * when that is the bot's own, or when the conversation is not loaded), the bot's own folder,
+     * when that is the bot's own, or when it cannot be read), the bot's own folder,
      * whether the folder can still be chosen (the bot's current conversation, before the person's
      * first message) and the folders chosen before.
      */
-    conversationFolder(sessionId) {
+    async conversationFolder(sessionId) {
       const bot = ownerOf(sessionId)
       if (!bot) throw new Error('Esta conversa não é de um bot.')
       const own = ownFolder(bot.id)
-      const cwd = folderOf(sessionId)
+      const { events, folder: cwd } = await conversationOf(sessionId)
       return {
         botId: bot.id,
         folder: cwd && !samePath(cwd, own) ? cwd : null,
         known: Boolean(cwd),
         own,
-        canChoose: bot.sessionId === sessionId && untouched(sessionId, bot),
+        canChoose: bot.sessionId === sessionId && untouched(events, bot),
         recent: bot.recentFolders ?? [],
       }
     },
@@ -547,9 +558,9 @@ export function apply(ctx, config, shared) {
       serial(async () => {
         const bot = find(id)
         if (!sessionId || bot.sessionId !== sessionId) throw new Error('A pasta se escolhe na conversa atual do bot, antes da primeira mensagem.')
-        if (!untouched(sessionId, bot)) throw new Error('Esta conversa já começou, e a pasta de uma conversa não muda. Abra uma conversa nova para trabalhar em outra pasta.')
+        const { events, folder: now } = await conversationOf(sessionId)
+        if (!untouched(events, bot)) throw new Error('Esta conversa já começou, e a pasta de uma conversa não muda. Abra uma conversa nova para trabalhar em outra pasta.')
         const target = folder === null || folder === undefined || folder === '' ? null : checkFolder(folder)
-        const now = folderOf(sessionId)
         if (now && samePath(now, target ?? ownFolder(bot.id))) return bot
         return openConversation(bot, { introduce: true, opening: freshStart(bot), folder: target ?? undefined, replaces: sessionId })
       }),

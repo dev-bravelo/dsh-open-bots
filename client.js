@@ -428,6 +428,33 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 .dob-brain svg{display:block}
 @keyframes dob-think{50%{opacity:.4}}
 @media (prefers-reduced-motion:reduce){.dob-brain{animation:none}}
+.dob-folder{position:relative;display:inline-flex;flex:0 1 auto;align-items:center;gap:6px;min-width:44px;height:28px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;cursor:pointer}
+.dob-folder svg{flex:none}
+.dob-folder-name{flex:0 1 auto;min-width:0;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-folder[data-empty] .dob-folder-name{color:var(--dsw-alias-label-tertiary)}
+.dob-folder:hover,.dob-folder[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dob-folder:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+.dob-folder-caret{display:inline-flex;transform:rotate(90deg);opacity:.7}
+@media (max-width:600px){.dob-folder{width:44px;padding:0;justify-content:center}.dob-folder::after{content:"";position:absolute;inset:-8px 0}.dob-folder-name,.dob-folder-caret{display:none}}
+.dob-folder-menu{position:fixed;z-index:2147482000;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(340px,calc(100vw - 16px));max-height:min(420px,calc(100vh - 96px));overflow:auto;padding:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px;line-height:18px;box-shadow:0 8px 28px rgba(0,0,0,.18)}
+.dob-folder-menu h2{margin:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-tertiary)}
+.dob-folder-path{margin:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary)}
+.dob-folder-path[data-empty]{color:var(--dsw-alias-label-secondary)}
+.dob-folder-note{margin:0;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.dob-folder-note[role="alert"]{color:var(--dsw-alias-state-error-primary)}
+.dob-folder-list{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none}
+.dob-folder-item{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}
+.dob-folder-item:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-folder-item:focus-visible,.dob-folder-typed input:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+.dob-folder-item:disabled{opacity:.5;cursor:default}
+.dob-folder-item svg{flex:none;color:var(--dsw-alias-label-secondary)}
+.dob-folder-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-folder-item small{margin-left:auto;min-width:0;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.dob-folder-typed{display:flex;gap:6px}
+.dob-folder-typed input{flex:1;min-width:0;height:32px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:transparent;color:inherit;font:inherit}
+.dob-folder-typed button{flex:none;height:32px;padding:0 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.dob-folder-typed button:disabled{opacity:.5;cursor:default}
+@media (pointer:coarse){.dob-folder-item{min-height:44px}.dob-folder-typed input,.dob-folder-typed button{height:44px}}
 `
 
     /** Avatar: the photo, or the shape with color and emoji, or the initial of the name. */
@@ -1222,6 +1249,175 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           openSession(fresh.sessionId)
         },
       })
+    }
+
+    /** The last name of a path, whatever its slashes. */
+    const folderName = (folder) => String(folder ?? '').split(/[\\/]+/).filter(Boolean).pop() ?? ''
+    const FolderIcon = () => Icon({ path: h('path', { d: 'M2.5 4.5a1 1 0 0 1 1-1h2.6l1.4 1.5h5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z' }) })
+
+    /**
+     * The folder of a bot's conversation, in the composer's tool row, after the access mode
+     * (official slot conversation.input.left; docs/bots-only.md, "Folder"). It shows where the
+     * conversation works. Before the person's first message it also chooses: the Host part opens a
+     * conversation born in the chosen folder in place of this one, since the Harness never moves the
+     * folder of a conversation. Nothing in ordinary conversations.
+     */
+    function FolderControl({ store, sessionId, pickDirectory, openSession }) {
+      const botId = React.useSyncExternalStore(store.subscribe, () => store.botForSession(sessionId)?.id ?? '')
+      const [info, setInfo] = React.useState(null)
+      const [open, setOpen] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [failure, setFailure] = React.useState('')
+      const [typed, setTyped] = React.useState('')
+      const [place, setPlace] = React.useState(null)
+      const button = React.useRef(null)
+      const menu = React.useRef(null)
+      const read = React.useCallback(() => Promise.resolve(store.act('conversationFolder', { sessionId })).then((value) => value ?? null, () => null), [store, sessionId])
+
+      React.useEffect(() => {
+        if (!botId) return undefined
+        let live = true
+        read().then((value) => live && setInfo(value))
+        return () => {
+          live = false
+        }
+      }, [botId, read])
+      // Open: Esc and a press outside close it; Esc gives the focus back to the button.
+      React.useEffect(() => {
+        if (!open || typeof document?.addEventListener !== 'function') return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          event.preventDefault?.()
+          setOpen(false)
+          button.current?.focus?.()
+        }
+        const onPress = (event) => {
+          if (menu.current?.contains?.(event.target) || button.current?.contains?.(event.target)) return
+          setOpen(false)
+        }
+        // The menu is placed once, from the button: a window that changes size closes it.
+        const onResize = () => setOpen(false)
+        document.addEventListener('keydown', onKey, true)
+        document.addEventListener('pointerdown', onPress, true)
+        if (typeof window !== 'undefined') window.addEventListener?.('resize', onResize)
+        // It lives in the page body, away from the button in the tab order: the keyboard goes into it.
+        menu.current?.querySelector?.('button:not(:disabled), input')?.focus?.()
+        return () => {
+          document.removeEventListener('keydown', onKey, true)
+          document.removeEventListener('pointerdown', onPress, true)
+          if (typeof window !== 'undefined') window.removeEventListener?.('resize', onResize)
+        }
+      }, [open])
+
+      if (!botId) return null
+      const folder = info?.known ? info.folder : null
+      const label = !info?.known ? 'Pasta' : folder ? folderName(folder) || folder : 'Sem pasta'
+      const where = !info?.known ? 'Não consegui ler a pasta desta conversa.' : (folder ?? 'Sem pasta: o bot trabalha na pasta própria dele.')
+
+      function toggle() {
+        if (open) return setOpen(false)
+        // Above the button, inside the window: the composer sits at the bottom of the screen.
+        const box = button.current?.getBoundingClientRect?.()
+        const width = (typeof window !== 'undefined' && window.innerWidth) || 0
+        const height = (typeof window !== 'undefined' && window.innerHeight) || 0
+        setPlace(box ? { left: Math.max(8, Math.min(box.left, width - 348)), bottom: Math.max(8, height - box.top + 6) } : { left: 8, bottom: 56 })
+        setFailure('')
+        setOpen(true)
+        // Whether the folder can still be chosen changes with the person's first message.
+        read().then((value) => value && setInfo(value))
+      }
+      async function choose(target) {
+        if (busy) return
+        setBusy(true)
+        setFailure('')
+        try {
+          const fresh = await store.act('startIn', { id: botId, sessionId, folder: target })
+          setOpen(false)
+          setTyped('')
+          if (fresh?.sessionId && fresh.sessionId !== sessionId) {
+            writeLast(fresh.id)
+            openSession(fresh.sessionId)
+          } else {
+            setInfo(await read())
+          }
+        } catch (error) {
+          setFailure(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+      async function pick() {
+        let picked
+        try {
+          picked = await pickDirectory()
+        } catch (error) {
+          return setFailure(`O seletor de pastas não abriu (${error.message}). Cole o caminho da pasta abaixo.`)
+        }
+        if (picked) await choose(picked)
+      }
+
+      const recent = (info?.recent ?? []).filter((one) => one !== folder)
+      const item = (key, text, onClick, detail) =>
+        h('li', { key }, h('button', { type: 'button', className: 'dob-folder-item', disabled: busy, onClick, title: detail || undefined }, h(FolderIcon), h('span', null, text), detail ? h('small', null, detail) : null))
+      const view = open
+        ? h(
+            'div',
+            { key: 'menu', ref: menu, className: 'dob-folder-menu', role: 'dialog', 'aria-label': 'Pasta da conversa', style: place ?? undefined },
+            h('h2', null, 'Pasta desta conversa'),
+            h('p', { className: 'dob-folder-path', 'data-empty': folder ? undefined : true }, where),
+            info?.canChoose
+              ? [
+                  h(
+                    'ul',
+                    { key: 'list', className: 'dob-folder-list' },
+                    pickDirectory ? item('pick', busy ? 'Abrindo…' : 'Escolher pasta…', pick) : null,
+                    recent.map((one) => item(one, folderName(one) || one, () => choose(one), one)),
+                    folder ? item('none', 'Sem pasta', () => choose(null)) : null,
+                  ),
+                  h(
+                    'form',
+                    {
+                      key: 'typed',
+                      className: 'dob-folder-typed',
+                      onSubmit: (event) => {
+                        event.preventDefault()
+                        if (typed.trim()) choose(typed.trim())
+                      },
+                    },
+                    h('input', { type: 'text', value: typed, disabled: busy, placeholder: 'Colar o caminho da pasta', 'aria-label': 'Caminho da pasta', spellCheck: false, autoComplete: 'off', onChange: (event) => setTyped(event.currentTarget.value) }),
+                    h('button', { type: 'submit', disabled: busy || !typed.trim() }, 'Usar'),
+                  ),
+                  h('p', { key: 'note', className: 'dob-folder-note' }, 'Vale para esta conversa. Uma conversa nova começa sem pasta.'),
+                ]
+              : info?.known
+                ? h('p', { className: 'dob-folder-note' }, 'Esta conversa já começou, e a pasta de uma conversa não muda. Para outro projeto, abra uma conversa nova e escolha a pasta antes da primeira mensagem.')
+                : null,
+            failure ? h('p', { className: 'dob-folder-note', role: 'alert' }, failure) : null,
+          )
+        : null
+      // Two siblings with no wrapper: the button sits in the tool row as the Harness's own controls do.
+      return [
+        h(
+          'button',
+          {
+            key: 'button',
+            ref: button,
+            type: 'button',
+            className: 'dob-folder',
+            'data-empty': folder ? undefined : true,
+            'aria-haspopup': 'dialog',
+            'aria-expanded': open,
+            'aria-label': `Pasta da conversa: ${label}`,
+            title: where,
+            onClick: toggle,
+          },
+          h(FolderIcon),
+          h('span', { className: 'dob-folder-name' }, label),
+          h('span', { className: 'dob-folder-caret' }, h(ChevronIcon)),
+        ),
+        // Outside the docked composer, which would clip it: the slot's contract asks for the page body.
+        view && ReactDOM?.createPortal && typeof document !== 'undefined' ? ReactDOM.createPortal(view, document.body, 'menu') : view,
+      ]
     }
 
     /** The bytes of a text in base64. */
@@ -4228,6 +4424,24 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
           HeaderNewChat,
         ),
       )
+      // The folder of a bot's conversation, in the composer's tool row, after the access mode. The
+      // native picker is the Harness's; a host without one leaves the typed path.
+      ctx.slots.inject('conversation.input.left', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.input.left',
+            id: 'dsh-open-bots-pasta',
+            order: 10,
+            inject: (sessionId) => ({
+              store,
+              sessionId,
+              pickDirectory: typeof ctx.uiWorkspace.pickDirectory === 'function' ? () => ctx.uiWorkspace.pickDirectory() : undefined,
+              openSession: (id) => ctx.uiWorkspace.openSession(id),
+            }),
+          },
+          FolderControl,
+        ),
+      )
       // "Ouvir" on each reply of bot conversations; the slot hands the conversation to inject.
       ctx.slots.inject('conversation.chat.assistant-actions', () =>
         ctx.slots.register({ name: 'conversation.chat.assistant-actions', id: 'dsh-open-bots-ouvir', order: 20, inject: (sessionId) => ({ store, speaker, sessionId }) }, ListenAction),
@@ -4290,7 +4504,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

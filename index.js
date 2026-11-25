@@ -19,6 +19,7 @@ import * as preview from './src/host/preview.js'
 import * as prompt from './src/host/prompt.js'
 import { createPulse } from './src/host/pulse.js'
 import * as roster from './src/host/roster.js'
+import * as sessionLog from './src/host/sessionlog.js'
 import * as speech from './src/host/speech.js'
 import * as voiceMode from './src/host/voicemode.js'
 import { createScopes } from './src/host/scopes.js'
@@ -31,7 +32,7 @@ export const name = 'dsh-open-bots'
 export const inject = []
 
 /** Phase 1 modules, in the order they are mounted. */
-export const MODULES = [roster, archive, model, prompt, memory, tools, messages, failures, streamErrors, permission, appearance, preview, voice, speech, voiceMode, brain, media, api]
+export const MODULES = [roster, archive, sessionLog, model, prompt, memory, tools, messages, failures, streamErrors, permission, appearance, preview, voice, speech, voiceMode, brain, media, api]
 
 export function apply(ctx, config = {}) {
   mount(ctx, config)

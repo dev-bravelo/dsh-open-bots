@@ -7,6 +7,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { createModelService } from '../../src/host/model.js'
 import * as roster from '../../src/host/roster.js'
+import * as sessionLog from '../../src/host/sessionlog.js'
 import { parseBot } from '../../src/host/storage.js'
 import { isInside, samePath } from '../../src/shared/paths.js'
 import * as tools from '../../src/host/tools.js'
@@ -532,7 +533,7 @@ test('folder: a conversation is born in the bot\'s own folder, and a folder chos
   const own = path.join(home, 'bots', leader.id, 'trabalho')
   const first = leader.sessionId
   withLog(agents, first, [botLine('abertura')])
-  assert.deepEqual(shared.roster.conversationFolder(first), { botId: leader.id, folder: null, known: true, own, canChoose: true, recent: [] })
+  assert.deepEqual(await shared.roster.conversationFolder(first), { botId: leader.id, folder: null, known: true, own, canChoose: true, recent: [] })
 
   const moved = await shared.roster.startIn(leader.id, { sessionId: first, folder: `${project}${path.sep}` })
   assert.notEqual(moved.sessionId, first)
@@ -543,7 +544,7 @@ test('folder: a conversation is born in the bot\'s own folder, and a folder chos
   assert.equal(calls.prompt.at(-1).sessionId, moved.sessionId, 'the bot greets in the new conversation')
   assert.ok(existsSync(own), 'the bot keeps its own folder')
   withLog(agents, moved.sessionId, [botLine('abertura')])
-  assert.deepEqual(shared.roster.conversationFolder(moved.sessionId), { botId: leader.id, folder: project, known: true, own, canChoose: true, recent: [project] })
+  assert.deepEqual(await shared.roster.conversationFolder(moved.sessionId), { botId: leader.id, folder: project, known: true, own, canChoose: true, recent: [project] })
 
   // The same folder again changes nothing; "no folder" goes back to the bot's own.
   const creations = calls.create.length
@@ -572,9 +573,9 @@ test('folder: after the person\'s first message it no longer changes, and only t
   const first = leader.sessionId
   // The opening sent through the ordinary prompt (no messages module) is not the person's line.
   const events = withLog(agents, first, [personLine(roster.freshStart(leader))])
-  assert.equal(shared.roster.conversationFolder(first).canChoose, true)
+  assert.equal((await shared.roster.conversationFolder(first)).canChoose, true)
   events.push(personLine('vamos trabalhar'))
-  assert.equal(shared.roster.conversationFolder(first).canChoose, false)
+  assert.equal((await shared.roster.conversationFolder(first)).canChoose, false)
   const before = calls.create.length
   await assert.rejects(shared.roster.startIn(leader.id, { sessionId: first, folder: project }), /já começou, e a pasta de uma conversa não muda/)
   assert.equal(calls.create.length, before)
@@ -586,7 +587,7 @@ test('folder: after the person\'s first message it no longer changes, and only t
   // A conversation whose history cannot be read counts as started.
   delete agents.get(next.sessionId).session.snapshotEvents
   await assert.rejects(shared.roster.startIn(leader.id, { sessionId: next.sessionId, folder: project }), /já começou/)
-  assert.throws(() => shared.roster.conversationFolder('sem-dono'), /não é de um bot/)
+  await assert.rejects(shared.roster.conversationFolder('sem-dono'), /não é de um bot/)
   rmSync(project, { recursive: true, force: true })
   delete shared.archive
   dispose()
@@ -637,6 +638,56 @@ test('folder: a line the person writes while the folder is being chosen keeps th
   rmSync(project, { recursive: true, force: true })
   delete shared.archive
   dispose()
+})
+test('folder: a conversation that is not loaded is read from the stored log, for its folder and for whether it began', async () => {
+  const { shared, agents, calls, dispose } = await start()
+  shared.archive = { sessions: async () => [] }
+  const project = mkdtempSync(path.join(os.tmpdir(), 'open-bots-project-'))
+  const leader = shared.roster.leader()
+  const first = leader.sessionId
+  const own = path.join(home, 'bots', leader.id, 'trabalho')
+  // After the app starts: the conversation is on screen, and its agent only comes with the next turn.
+  agents.delete(first)
+  assert.deepEqual(await shared.roster.conversationFolder(first), { botId: leader.id, folder: null, known: false, own, canChoose: false, recent: [] }, 'with no log either, nothing is claimed')
+  const asked = []
+  let stored = { session: { cwd: own }, events: [botLine('abertura')] }
+  shared.sessionLog = { read: async (sessionId) => (asked.push(sessionId), stored) }
+  assert.deepEqual(await shared.roster.conversationFolder(first), { botId: leader.id, folder: null, known: true, own, canChoose: true, recent: [] })
+  stored = { session: { cwd: project }, events: [botLine('abertura'), personLine('oi')] }
+  assert.deepEqual(await shared.roster.conversationFolder(first), { botId: leader.id, folder: project, known: true, own, canChoose: false, recent: [] })
+  await assert.rejects(shared.roster.startIn(leader.id, { sessionId: first, folder: project }), /já começou/)
+  // Untouched in the log: the folder can be chosen without the conversation ever being loaded.
+  stored = { session: { cwd: own }, events: [] }
+  const moved = await shared.roster.startIn(leader.id, { sessionId: first, folder: project })
+  assert.equal(calls.create.at(-1).cwd, project)
+  assert.notEqual(moved.sessionId, first)
+  // A loaded conversation never asks the log.
+  asked.length = 0
+  withLog(agents, moved.sessionId, [])
+  assert.equal((await shared.roster.conversationFolder(moved.sessionId)).folder, project)
+  assert.deepEqual(asked, [])
+  rmSync(project, { recursive: true, force: true })
+  delete shared.archive
+  delete shared.sessionLog
+  dispose()
+})
+test('session log: reads through the Harness\'s query service, and a conversation that cannot be read is just unknown', async () => {
+  const shared = {}
+  const cleanups = []
+  const stored = { session: { cwd: '/projetos/site' }, events: [] }
+  const sessionQuery = {
+    readSession(sessionId) {
+      if (sessionId === 'quebrada') throw new Error('replay validation failed')
+      return sessionId === 'some' ? Promise.reject(new Error('missing')) : Promise.resolve(stored)
+    },
+  }
+  sessionLog.apply({ sessionQuery, effect: (execute) => cleanups.push(execute()) }, {}, shared)
+  assert.deepEqual(sessionLog.inject, ['sessionQuery'])
+  assert.equal(await shared.sessionLog.read('s1'), stored)
+  assert.equal(await shared.sessionLog.read('some'), undefined)
+  assert.equal(await shared.sessionLog.read('quebrada'), undefined, 'a throw before the promise is caught too')
+  cleanups.forEach((cleanup) => cleanup())
+  assert.equal(shared.sessionLog, undefined)
 })
 test('folder: no tool of the bot chooses it, and the stored list of recent folders is kept small and clean', async () => {
   const { shared, agents, dispose } = await start()

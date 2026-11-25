@@ -6,6 +6,35 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-11-25
+
+Checked by unit tests (409), by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2, by a trial in Electron 44.7.0 (Chromium 152, the Desktop's version) with a page on a
+scheme of its own and the Desktop's forwarding rule, and on `dsh web` 0.2.2-rc.1 through the
+Harness's own server (an open range from the start and from the middle, byte for byte the file; a
+15.9 MB video played to its end). In the Electron trial, on the scheme and over HTTP: a video played
+to its end, paused for 40 s and went on, jumped to 70% and went on, and played beside 15 covers
+nobody clicked. Not checked: the Desktop application itself, a video of several gigabytes, and a
+phone.
+
+### Fixed
+
+- **A video over 8 MiB stopped at its first 8 MiB in the Desktop window.** The file route answered a
+  long range with its first piece and expected the player to ask for the next. Over HTTP Chromium
+  does; in the Desktop window the page's scheme is not HTTP and `content-length` is withheld, so
+  Chromium took the end of that answer for the end of the file and failed with a decode error (a
+  20.1 s, 25.5 MB video stopped at 6.59 s in the trial). An open range (`bytes=N-`) now goes to the
+  end of the file.
+
+### Changed
+
+- **A long answer of the file route is a stream,** read 1 MiB at a time as the receiver asks for it,
+  with the file opened and closed at each step: a paused player or an idle cover keeps no file open,
+  and a file that changes mid-way fails the stream instead of being mixed. A whole file over 64 MiB
+  asked for with no range is no longer refused with `413`. In the trial, the cover of a 25.5 MB
+  video nobody clicked read about 6 MiB of the file on the scheme (8 MiB before) and about 21 MiB
+  over HTTP (64 MiB before).
+
 ## [0.2.7] - 2026-11-25
 
 Checked by unit tests (408), by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and

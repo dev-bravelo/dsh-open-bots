@@ -14,8 +14,9 @@ scheme of its own and the Desktop's forwarding rule, and on `dsh web` 0.2.2-rc.1
 Harness's own server (an open range from the start and from the middle, byte for byte the file; a
 15.9 MB video played to its end). In the Electron trial, on the scheme and over HTTP: a video played
 to its end, paused for 40 s and went on, jumped to 70% and went on, and played beside 15 covers
-nobody clicked. Not checked: the Desktop application itself, a video of several gigabytes, and a
-phone.
+nobody clicked. Checked after the release (2026-11-25, by the user on the Desktop 0.2.2-rc.1, with
+the 42 installed files compared to the source): videos no longer stop. Not checked: a video of
+several gigabytes, and a phone.
 
 ### Fixed
 

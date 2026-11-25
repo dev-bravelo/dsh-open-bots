@@ -120,7 +120,9 @@ Every phase ends with tests, a code review at the effort level of the working se
 
 With the 0.2.8 code, on the scheme and over HTTP alike, the same video also played to its end after a 40 s pause at 2 s, after a jump to 70% as soon as it began, and beside 15 covers nobody clicked (an ordinary request sent meanwhile was answered in 3 to 4 ms, and none of the 16 video requests was open at the end). The cover of a video nobody clicked read about 6 MiB of the file on the scheme (8 MiB with 0.2.7) and about 21 MiB over HTTP (64 MiB with 0.2.7). On the scheme, the request of a single cover was still open 45 s later, waiting, with no file open behind it; over HTTP the browser closes it by itself.
 
-Not seen in this trial: the Desktop application itself, a video of several gigabytes, and a phone.
+**In the Desktop application** (the maintainer's trial, 2026-11-25, Desktop 0.2.2-rc.1 on Windows, 0.2.8 installed and its 42 files compared to the source): videos no longer stop.
+
+Not seen: a video of several gigabytes, and a phone.
 
 ## Open points
 
@@ -130,5 +132,5 @@ Not seen in this trial: the Desktop application itself, a video of several gigab
 | The touch behavior of the official file menu (long press) on a real phone | A phone trial. The API was closed in phase 2: `ctx.contextMenus.open({ kind: 'file', value: { sessionId, path } }, { x, y })`, injected only when the screen has the service |
 | What the end-of-turn slot hands over | Closed in phase 2: `turn` is the whole turn (`turn`, `start`, `end`, `steps`, `status`), not a number; the strip asks once the turn is no longer running |
 | Whether `readImageRequest` makes a thumbnail from a file that was not saved with `saveImage` first | Before phase 2. If it does not, the grid uses the original file at a small display size, with `loading="lazy"` and `decoding="async"` |
-| Whether the Desktop window carries the binary body and `206` of a plugin route as `dsh web` does | Closed on 2026-11-09 for images and short videos: they showed and played in the Desktop window on Windows. A video over 8 MiB stopped at that point (the maintainer's report, 2026-11-25): fixed in 0.2.8, see the trial below the phases |
+| Whether the Desktop window carries the binary body and `206` of a plugin route as `dsh web` does | Closed on 2026-11-09 for images and short videos: they showed and played in the Desktop window on Windows. A video over 8 MiB stopped at that point (the maintainer's report, 2026-11-25): fixed in 0.2.8 and confirmed by the maintainer in the Desktop window the same day, see the trial below the phases |
 | The first video frame without a native library | Phase 2: the browser draws it from the loaded video; otherwise a neutral poster |

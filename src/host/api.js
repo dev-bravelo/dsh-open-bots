@@ -21,6 +21,7 @@ export const VOICES_PATH = '/api/open-bots/voices'
 export const LIVE_PATH = '/api/open-bots/live'
 export const MEDIA_PATH = '/api/open-bots/media'
 export const MEDIA_FILE_PATH = '/api/open-bots/media/file'
+export const BRAIN_PATH = '/api/open-bots/brain'
 /** Maximum deadline of the waiting response; the UI asks again right after. */
 export const MAX_WAIT_MS = 25_000
 
@@ -153,9 +154,10 @@ export function apply(ctx, config, shared) {
       // A voice service that speaks exists (with a key): the UI shows "Ouvir" on every conversation.
       speaks: shared.speech ? (await shared.speech.available().catch(() => [])).length > 0 : false,
       // Each bot's failure that has not been explained yet, for a discreet signal in the UI, and
-      // whether its brain is working right now (triaging, looking at an exchange or on a task).
+      // whether its brain is working right now (triaging, looking at an exchange or on a task), and
+      // when its brain's journal last grew (brainAt), for the "Cérebro" tab to read it again.
       bots: roster
-        ? roster.list().map((bot) => ({ ...bot, photoUrl: photoUrl(root, bot), photoLargeUrl: photoLargeUrl(root, bot), failure: shared.failures?.get(bot.id) ?? null, brainWorking: shared.brain?.working?.(bot.id) ?? false }))
+        ? roster.list().map((bot) => ({ ...bot, photoUrl: photoUrl(root, bot), photoLargeUrl: photoLargeUrl(root, bot), failure: shared.failures?.get(bot.id) ?? null, brainWorking: shared.brain?.working?.(bot.id) ?? false, brainAt: shared.journal?.lastAt(bot.id) ?? 0 }))
         : null,
     })
   })
@@ -245,6 +247,21 @@ export function apply(ctx, config, shared) {
     } catch (error) {
       return json({ error: error?.message ?? String(error) }, 400)
     }
+  })
+  // The brain's journal (docs/brain.md#the-journal): GET ?session=<id> gives what the brain of that
+  // conversation's bot is doing now and a page of what it did, newest first; before=<entry id> gives
+  // the page before that entry. Read-only, and only for a conversation that is a bot's.
+  route(BRAIN_PATH, 'dsh-open-bots: rota do diário do cérebro', async (request) => {
+    const params = new URL(request.url, 'http://local').searchParams
+    const session = params.get('session') ?? ''
+    const bot = shared.roster?.bySession?.(session)
+    if (!bot) return json({ error: 'esta conversa não é de um bot' }, 404)
+    if (!shared.journal) return json({ error: 'o diário do cérebro está indisponível' }, 503)
+    return json({
+      bot: { id: bot.id, name: bot.name },
+      status: shared.brain?.status?.(bot, session) ?? null,
+      ...shared.journal.read(bot.id, { before: params.get('before') ?? '', limit: Number(params.get('limit')) || undefined }),
+    })
   })
   // The bytes of one listed file, by id, with byte ranges (206) for the video player.
   route(MEDIA_FILE_PATH, 'dsh-open-bots: rota de arquivo de mídia', async (request) => {

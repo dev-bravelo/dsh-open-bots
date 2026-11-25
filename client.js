@@ -12,7 +12,9 @@
 // - the bot's photo next to the title of its conversation (conversation.session.header.actions);
 // - in every conversation, the media strip at the end of each turn: the local images (a gallery and a
 //   large view) and videos (one-click player) the turn mentioned or produced, with the official file
-//   menu on right click (docs/media.md).
+//   menu on right click (docs/media.md);
+// - in a bot's conversation, the "Cérebro" tab next to "Voz": what the bot's brain is doing and the journal
+//   of what it did, one line per piece of work, with its proof under it (docs/brain.md#the-journal).
 //
 // The data comes from the /api/open-bots/bots route, which waits for the next change (up to 25 s) and
 // is requested again right after. The last list is kept in the browser, so the panel opens instantly.
@@ -140,6 +142,13 @@ window.__ModuleLoader__.load({
         /** The voices a bot can use, with the current one (the first query already gives a voice to a bot without one). */
         async voices(botId) {
           const response = await fetchImpl(apiUrl(`api/open-bots/voices?bot=${encodeURIComponent(botId)}`), { cache: 'no-store' })
+          const body = await readJson(response)
+          if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+          return body
+        },
+        /** What the brain of a conversation's bot is doing and a page of what it did; `before` asks for the page before that entry. */
+        async brain(sessionId, before = '') {
+          const response = await fetchImpl(apiUrl(`api/open-bots/brain?session=${encodeURIComponent(sessionId)}${before ? `&before=${encodeURIComponent(before)}` : ''}`), { cache: 'no-store' })
           const body = await readJson(response)
           if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
           return body
@@ -1205,6 +1214,326 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       }
 
       return h('nav', { className: 'dob-col', 'aria-label': 'Bots' }, style, top, search, h('div', { className: 'dob-col-body' }, body))
+    }
+
+    // ---- The "Cérebro" tab (docs/brain.md#the-journal): what the bot's brain did, for the person to read.
+    // A calm log, not a dashboard: one line per piece of work, in words, grouped by day; the proof of each
+    // line opens under it. It only reads (/api/open-bots/brain): nothing here reaches a model. The tab does
+    // not scroll by itself: the Harness scrolls the whole view area and keeps the composer at its foot
+    // (seen on 2026-11-25, DeepSeek Harness 0.2.2-rc.1), so the end of the journal clears the composer.
+
+    const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`
+    /** "a", "a e b", "a, b e c". */
+    const listed = (parts) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} e ${parts.at(-1)}`)
+    const clockOf = (at) => new Date(at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    /** How long a piece of work took: "0,8 s", "41 s", "2 min 05 s". */
+    function brainTook(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return ''
+      if (ms < 10_000) return `${(Math.round(ms / 100) / 10).toLocaleString('pt-BR')} s`
+      const seconds = Math.round(ms / 1000)
+      return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')} s`
+    }
+    /** The day of an entry as a heading: "Hoje", "Ontem", "23 de novembro" (with the year when it is another one). */
+    function brainDay(at, now = Date.now()) {
+      const day = new Date(at)
+      const today = new Date(now)
+      const midnight = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+      const apart = Math.round((midnight(today) - midnight(day)) / 86_400_000)
+      if (apart === 0) return 'Hoje'
+      if (apart === 1) return 'Ontem'
+      return day.toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', ...(day.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) })
+    }
+
+    const TASK_ENDS = { ready: 'Tarefa pronta', partial: 'Tarefa pronta em parte', failed: 'Tarefa falhou', timeout: 'Tarefa passou do tempo', canceled: 'Tarefa cancelada', 'needs-authorization': 'Tarefa parou, precisa da sua autorização' }
+    const FAILED_PARTS = { review: 'A revisão das falas falhou', consolidation: 'A arrumação da memória falhou', task: 'Uma tarefa falhou' }
+
+    /**
+     * One piece of the brain's work in one sentence: what changed in what the bot knows or does. `quiet`
+     * marks a line where nothing changed, and `warn` one that went wrong.
+     */
+    function brainLine(entry) {
+      const items = entry.items ?? []
+      const count = (action, outcome = 'done') => items.filter((item) => item.action === action && item.outcome === outcome).length
+      const barred = items.filter((item) => item.outcome === 'refused').length
+      if (entry.kind === 'review') {
+        const parts = [
+          count('save') ? `guardou ${plural(count('save'), 'fato', 'fatos')}` : '',
+          count('supersede') ? `deu ${plural(count('supersede'), 'fato', 'fatos')} por ${count('supersede') === 1 ? 'superado' : 'superados'}` : '',
+          count('correct') ? `corrigiu ${plural(count('correct'), 'resposta', 'respostas')}` : '',
+          count('guide') ? `deixou ${plural(count('guide'), 'técnica', 'técnicas')} de condução` : '',
+          barred ? `teve ${plural(barred, 'sugestão barrada', 'sugestões barradas')}` : '',
+        ].filter(Boolean)
+        const read = `Revisou ${plural(entry.read ?? 0, 'fala', 'falas')}`
+        if (parts.length) return { text: `${read}: ${listed(parts)}.`, quiet: false, warn: false }
+        return { text: `${read}: ${items.length ? 'o que achou já estava guardado' : 'nada a guardar'}.`, quiet: true, warn: false }
+      }
+      if (entry.kind === 'consolidation') {
+        const changed = Number.isFinite(entry.before) && Number.isFinite(entry.after) && entry.before !== entry.after
+        const topic = `Arrumou o tema “${entry.topic ?? ''}”`
+        if (changed) return { text: `${topic}: de ${plural(entry.before, 'fato', 'fatos')} para ${entry.after}.`, quiet: false, warn: false }
+        return { text: `${topic}: ${barred ? plural(barred, 'junção barrada', 'junções barradas') : 'nada a juntar'}.`, quiet: true, warn: false }
+      }
+      if (entry.kind === 'task') {
+        const took = entry.state === 'canceled' ? '' : brainTook(entry.ms)
+        // The task as the bot wrote it, without its own final stop: the sentence ends once.
+        const asked = String(entry.task ?? '').replace(/[.\s]+$/u, '')
+        return { text: `${TASK_ENDS[entry.state] ?? 'Tarefa encerrada'}${took ? ` em ${took}` : ''}: “${asked}”.`, quiet: false, warn: ['failed', 'timeout', 'needs-authorization'].includes(entry.state) }
+      }
+      const rest = entry.restUntil ? ` e descansa até ${clockOf(entry.restUntil)}` : ''
+      return { text: `${FAILED_PARTS[entry.what] ?? 'O cérebro falhou'}${rest}.`, quiet: false, warn: true }
+    }
+
+    const ITEM_LABELS = {
+      save: { done: 'Guardou', kept: 'Já estava guardado', refused: 'Barrado: guardar' },
+      supersede: { done: 'Deu por superado', kept: 'Já estava superado', refused: 'Barrado: dar por superado' },
+      correct: { done: 'Corrigiu', kept: 'Já estava corrigido', refused: 'Barrado: corrigir' },
+      guide: { done: 'Técnica de condução', kept: 'Técnica já anotada', refused: 'Barrado: técnica de condução' },
+      merge: { done: 'Juntou em um', kept: 'Já estava assim', refused: 'Barrado: juntar' },
+    }
+
+    /** The proof of a line: each thing the work touched, with its label, its text and the facts around it. */
+    function brainDetails(entry) {
+      const pair = (label, value) => (value ? [[label, value]] : [])
+      if (entry.kind === 'task') {
+        return [{ outcome: 'done', label: '', text: '', pairs: [...pair('Pedido', entry.task), ...pair('Para', entry.for === 'use' ? 'uso do próprio bot, sem contar a você' : 'contar a você'), ...pair('Resumo', entry.summary), ...pair('Motivo', entry.reason)] }]
+      }
+      if (entry.kind === 'failure') return [{ outcome: 'refused', label: '', text: '', pairs: pair('Motivo', entry.reason) }]
+      return (entry.items ?? []).map((item) => ({
+        outcome: item.outcome,
+        label: ITEM_LABELS[item.action]?.[item.outcome] ?? item.action,
+        text: item.text || item.subject || (item.id ? `fato ${item.id}` : ''),
+        pairs: [
+          ...pair('Tema', item.action === 'save' || item.action === 'merge' ? [item.topic, item.subject].filter(Boolean).join(' · ') : ''),
+          ...pair('Estava', item.wrong),
+          ...pair('O certo', item.right),
+          ...pair('Prova', item.proof),
+          ...pair('Quando', item.when),
+          ...pair('Como', item.how),
+          ...pair('No lugar de', (item.from ?? []).map((fact) => fact.text || `fato ${fact.id}`).join(' · ')),
+          ...pair('Motivo', item.why),
+        ],
+      }))
+    }
+
+    /** What the brain is doing now, in one sentence; `warn` when a part of it rests after failing. */
+    function brainNow(status) {
+      if (!status) return { text: 'O cérebro deste bot não está ligado agora.', working: false, warn: false }
+      const tasks = status.tasks ?? []
+      if (tasks.length) return { text: `Trabalhando agora numa tarefa: “${tasks[0].task}”${tasks.length > 1 ? `, e em mais ${tasks.length - 1}` : ''}.`, working: true, warn: false }
+      if (status.reviewing || status.working) return { text: 'Trabalhando agora: revisando as últimas falas.', working: true, warn: false }
+      const waiting = status.pending > 0 ? ` ${plural(status.pending, 'fala desta conversa espera', 'falas desta conversa esperam')} a volta.` : ''
+      if (status.reviewRest) return { text: `A revisão das falas descansa até ${clockOf(status.reviewRest.until)}, depois de falhar duas vezes seguidas.${waiting}`, working: false, warn: true }
+      if (status.taskRest) return { text: `As tarefas descansam até ${clockOf(status.taskRest.until)}, depois de falhar duas vezes seguidas.`, working: false, warn: true }
+      if (status.pending > 0) return { text: `Parado. ${plural(status.pending, 'fala desta conversa espera', 'falas desta conversa esperam')} a próxima revisão.`, working: false, warn: false }
+      return { text: 'Parado. Nenhuma fala desta conversa espera revisão.', working: false, warn: false }
+    }
+
+    /** When the review runs, from its cadence: after a rest, or at every so many exchanges. */
+    function brainCadence(status) {
+      const minutes = Math.round((status?.cadence?.afterMs ?? 0) / 60_000)
+      const every = status?.cadence?.every ?? 0
+      if (!minutes || !every) return ''
+      return every === 1 ? 'A revisão roda depois de cada fala.' : `A revisão roda quando a conversa descansa ${plural(minutes, 'minuto', 'minutos')}, ou a cada ${every} falas.`
+    }
+
+    /** A fresh first page over what the screen already had: older pages the person opened stay under it. */
+    function brainMerge(before, fresh) {
+      // An empty journal is empty: nothing of what the screen had is kept under it.
+      if (!fresh.entries.length) return fresh
+      const known = new Set(fresh.entries.map((entry) => entry.id))
+      const oldest = fresh.entries.at(-1)?.at ?? Infinity
+      const tail = (before?.entries ?? []).filter((entry) => !known.has(entry.id) && entry.at <= oldest)
+      return { ...fresh, entries: [...fresh.entries, ...tail], more: tail.length ? before.more : fresh.more }
+    }
+
+    const BRAIN_CSS = `
+.dob-brainlog{box-sizing:border-box;min-height:100%;padding:24px 16px max(24px,env(safe-area-inset-bottom));color:var(--dsw-alias-label-primary);font-size:14px;line-height:20px}
+.dob-brainlog-in{max-width:720px;margin:0 auto}
+.dob-brainlog :focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+.dob-brainlog h2{margin:0;font-size:16px;line-height:24px;font-weight:600}
+.dob-brainlog-now{display:flex;align-items:flex-start;gap:8px;margin:4px 0 0;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.dob-brainlog-now[data-tone="warn"]{color:var(--dsw-alias-state-warn-label)}
+.dob-brainlog-now .dob-brain{flex:none;margin-top:3px}
+.dob-brainlog-hint{margin:2px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dob-brainlog-day{margin:28px 0 0;padding:0 4px 6px;border-bottom:1px solid var(--dsw-alias-border-l1);font-size:12px;line-height:18px;font-weight:500;color:var(--dsw-alias-label-tertiary)}
+.dob-brainlog-list{margin:0;padding:0;list-style:none}
+.dob-brainlog-list>li{border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dob-brainlog-row{box-sizing:border-box;display:grid;grid-template-columns:44px minmax(0,1fr) 16px;align-items:start;gap:8px;width:100%;min-height:40px;padding:10px 4px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left}
+button.dob-brainlog-row{cursor:pointer}
+button.dob-brainlog-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-brainlog-time{font-size:12px;line-height:20px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.dob-brainlog-what{min-width:0;overflow-wrap:anywhere}
+.dob-brainlog-what[data-tone="quiet"]{color:var(--dsw-alias-label-secondary)}
+.dob-brainlog-what[data-tone="warn"]{color:var(--dsw-alias-state-warn-label)}
+.dob-brainlog-what small{display:block;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dob-brainlog-chev{margin-top:2px;color:var(--dsw-alias-label-tertiary);transition:transform .12s ease-out}
+.dob-brainlog-row[aria-expanded="true"] .dob-brainlog-chev{transform:rotate(90deg)}
+.dob-brainlog-more{padding:2px 4px 14px 56px;font-size:13px;line-height:20px}
+.dob-brainlog-items{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px}
+.dob-brainlog-item{display:grid;grid-template-columns:16px minmax(0,1fr);gap:8px;overflow-wrap:anywhere}
+.dob-brainlog-item>svg{margin-top:3px;color:var(--dsw-alias-label-secondary)}
+.dob-brainlog-item[data-outcome="kept"],.dob-brainlog-item[data-outcome="refused"]{color:var(--dsw-alias-label-secondary)}
+.dob-brainlog-item b{font-weight:500}
+.dob-brainlog-item p{margin:0}
+.dob-brainlog-item dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0 8px;margin:2px 0 0;color:var(--dsw-alias-label-secondary)}
+.dob-brainlog-item dt{color:var(--dsw-alias-label-tertiary)}
+.dob-brainlog-item dd{margin:0}
+.dob-brainlog-meta{margin:10px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dob-brainlog-foot{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin:16px 4px 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.dob-brainlog-foot p{margin:0}
+.dob-brainlog-btn{height:32px;padding:0 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer}
+.dob-brainlog-btn:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-brainlog-btn:disabled{opacity:.6;cursor:default}
+.dob-brainlog-empty{max-width:520px;margin:28px 0 0;color:var(--dsw-alias-label-secondary)}
+.dob-brainlog-empty p{margin:0 0 8px}
+.dob-brainlog-skel{display:flex;flex-direction:column;gap:14px;margin-top:32px}
+.dob-brainlog-skel i{display:block;height:12px;border-radius:6px;background:var(--dsw-alias-bg-skeleton)}
+@media (pointer:coarse){.dob-brainlog-row{min-height:44px;padding-top:12px;padding-bottom:12px}.dob-brainlog-btn{height:44px}}
+@media (max-width:480px){.dob-brainlog{padding-left:12px;padding-right:12px}.dob-brainlog-more{padding-left:4px}}
+@media (prefers-reduced-motion:reduce){.dob-brainlog-chev{transition:none}}
+`
+
+    const BRAIN_MARKS = { done: 'M3.5 8.5l3 3 6-7', kept: 'M8 3.5a4.5 4.5 0 1 0 0 9a4.5 4.5 0 0 0 0-9', refused: 'M4.5 4.5l7 7M11.5 4.5l-7 7' }
+    const BrainItemMark = ({ outcome }) => Icon({ size: 14, path: h('path', { d: BRAIN_MARKS[outcome] ?? BRAIN_MARKS.done }) })
+    const BrainChevron = () => h('span', { className: 'dob-brainlog-chev', 'aria-hidden': true }, Icon({ size: 14, path: h('path', { d: 'M6 3.5L10.5 8 6 12.5' }) }))
+
+    /** What opens under a line: each thing the work touched, then the model and the time it took. */
+    function BrainDetails({ entry, id }) {
+      const meta = [entry.model, entry.kind === 'task' ? '' : brainTook(entry.ms)].filter(Boolean).join(' · ')
+      return h(
+        'div',
+        { className: 'dob-brainlog-more', id },
+        h(
+          'ul',
+          { className: 'dob-brainlog-items' },
+          brainDetails(entry).map((item, index) =>
+            h(
+              'li',
+              { key: index, className: 'dob-brainlog-item', 'data-outcome': item.outcome },
+              item.label ? h(BrainItemMark, { outcome: item.outcome }) : h('span', { 'aria-hidden': true }),
+              h(
+                'div',
+                null,
+                item.label ? h('p', null, h('b', null, item.label), item.text ? ` ${item.text}` : '') : null,
+                item.pairs.length ? h('dl', null, item.pairs.flatMap(([label, value]) => [h('dt', { key: `t-${label}` }, label), h('dd', { key: `d-${label}` }, value)])) : null,
+              ),
+            ),
+          ),
+        ),
+        meta ? h('p', { className: 'dob-brainlog-meta' }, meta) : null,
+      )
+    }
+
+    /** The "Cérebro" tab of a bot's conversation. */
+    function BrainView({ sessionId, store }) {
+      const bot = React.useSyncExternalStore(store.subscribe, () => store.botForSession(sessionId))
+      const [data, setData] = React.useState(null)
+      const [failure, setFailure] = React.useState('')
+      const [open, setOpen] = React.useState(() => new Set())
+      const [fetching, setFetching] = React.useState(false)
+      const botId = bot?.id
+      // The journal grew, or the brain started or stopped working: read again.
+      const stamp = `${bot?.brainAt ?? 0}:${bot?.brainWorking ? 1 : 0}`
+      // Another conversation in the same tab starts clean: one bot's lines never show under another's name.
+      React.useEffect(() => {
+        setData(null)
+        setFailure('')
+        setOpen(new Set())
+      }, [botId, sessionId])
+      React.useEffect(() => {
+        if (!botId) return undefined
+        let alive = true
+        const load = () =>
+          store.brain(sessionId).then(
+            (fresh) => {
+              if (!alive) return
+              setFailure('')
+              setData((before) => brainMerge(before, fresh))
+            },
+            (error) => alive && setFailure(error?.message ?? String(error)),
+          )
+        load()
+        // What waits for a review changes with no entry: a light read while the tab is in view.
+        const timer = setInterval(() => document.visibilityState === 'visible' && load(), 20_000)
+        return () => {
+          alive = false
+          clearInterval(timer)
+        }
+      }, [botId, sessionId, stamp, store])
+      const style = h('style', null, BRAIN_CSS)
+      const frame = (...children) => h('div', { className: 'dob-brainlog' }, style, h('div', { className: 'dob-brainlog-in' }, ...children))
+      if (!bot) return frame(h('div', { className: 'dob-brainlog-empty' }, h('p', null, 'Esta conversa não é de um bot: só um bot tem cérebro.')))
+      const title = h('h2', null, `Cérebro de ${bot.name}`)
+      if (!data) {
+        if (failure) return frame(title, h('div', { className: 'dob-brainlog-empty', role: 'alert' }, h('p', null, `Não deu para ler o diário do cérebro agora: ${failure}`)))
+        return frame(title, h('div', { className: 'dob-brainlog-skel', 'aria-busy': true, 'aria-label': 'Carregando o diário do cérebro' }, [70, 92, 58].map((width) => h('i', { key: width, style: { width: `${width}%` } }))))
+      }
+      const now = brainNow(data.status)
+      const cadence = brainCadence(data.status)
+      const toggle = (id) =>
+        setOpen((before) => {
+          const next = new Set(before)
+          if (!next.delete(id)) next.add(id)
+          return next
+        })
+      const older = () => {
+        const last = data.entries.at(-1)
+        if (!last || fetching) return
+        setFetching(true)
+        store
+          .brain(sessionId, last.id)
+          .then(
+            (page) => setData((before) => (before ? { ...before, entries: [...before.entries, ...page.entries.filter((entry) => !before.entries.some((kept) => kept.id === entry.id))], more: page.more } : before)),
+            (error) => setFailure(error?.message ?? String(error)),
+          )
+          .finally(() => setFetching(false))
+      }
+      const days = []
+      for (const entry of data.entries) {
+        const label = brainDay(entry.at)
+        if (days.at(-1)?.label !== label) days.push({ label, entries: [] })
+        days.at(-1).entries.push(entry)
+      }
+      const row = (entry) => {
+        const line = brainLine(entry)
+        const details = brainDetails(entry).some((item) => item.label || item.pairs.length)
+        const id = `dob-brain-${entry.id}`
+        const expanded = open.has(entry.id)
+        const elsewhere = entry.sessionId && entry.sessionId !== sessionId ? h('small', null, 'em outra conversa deste bot') : null
+        const cells = [
+          h('time', { key: 't', className: 'dob-brainlog-time', dateTime: new Date(entry.at).toISOString() }, clockOf(entry.at)),
+          h('span', { key: 'w', className: 'dob-brainlog-what', 'data-tone': line.warn ? 'warn' : line.quiet ? 'quiet' : undefined }, line.text, elsewhere),
+          details ? h(BrainChevron, { key: 'c' }) : h('span', { key: 'c', 'aria-hidden': true }),
+        ]
+        return h(
+          'li',
+          { key: entry.id },
+          details ? h('button', { type: 'button', className: 'dob-brainlog-row', 'aria-expanded': expanded, 'aria-controls': id, onClick: () => toggle(entry.id) }, cells) : h('div', { className: 'dob-brainlog-row' }, cells),
+          details && expanded ? h(BrainDetails, { entry, id }) : null,
+        )
+      }
+      return frame(
+        title,
+        h('p', { className: 'dob-brainlog-now', role: 'status', 'data-tone': now.warn ? 'warn' : undefined }, now.working ? h(BrainMark) : null, h('span', null, now.text)),
+        cadence ? h('p', { className: 'dob-brainlog-hint' }, cadence) : null,
+        failure ? h('p', { className: 'dob-brainlog-hint', role: 'alert' }, `Não deu para atualizar agora: ${failure}`) : null,
+        data.entries.length
+          ? days.map((day) => h('section', { key: day.label, 'aria-label': day.label }, h('h3', { className: 'dob-brainlog-day' }, day.label), h('ul', { className: 'dob-brainlog-list' }, day.entries.map(row))))
+          : h(
+              'div',
+              { className: 'dob-brainlog-empty' },
+              h('p', null, 'O diário do cérebro ainda está em branco.'),
+              h('p', null, 'Cada revisão das falas, arrumação da memória e tarefa que o cérebro fizer aparece aqui, com o que ele guardou, corrigiu ou deixou de fora.'),
+            ),
+        data.entries.length
+          ? h(
+              'div',
+              { className: 'dob-brainlog-foot' },
+              data.more ? h('button', { type: 'button', className: 'dob-brainlog-btn', onClick: older, disabled: fetching }, fetching ? 'Buscando…' : 'Ver mais antigos') : null,
+              !data.more && data.since ? h('p', null, `O diário começa em ${new Date(data.since).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' })}: o que o cérebro fez antes disso não está nele.`) : null,
+            )
+          : null,
+      )
     }
 
     /** Below the Harness's own list (priority 0): the lowest priority renders in a single slot. */
@@ -4471,6 +4800,10 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
       ctx.slots.inject('conversation.view', () =>
         ctx.slots.register({ name: 'conversation.view', id: 'dsh-open-bots-voz', order: 50, label: 'Voz', inject: (sessionId) => ({ store, liveViews, makeEngine, sessionId }) }, VoiceView),
       )
+      // The brain's journal: the "Cérebro" tab, after "Voz" (docs/brain.md#the-journal).
+      ctx.slots.inject('conversation.view', () =>
+        ctx.slots.register({ name: 'conversation.view', id: 'dsh-open-bots-cerebro', order: 60, label: 'Cérebro', inject: (sessionId) => ({ store, sessionId }) }, BrainView),
+      )
       // The chain only chooses again when its records change (the slot's version): each time the "Voz" tab
       // is opened or closed, the entry is registered again, and the box disappears or returns at once.
       ctx.slots.inject('conversation.composer', () => {
@@ -4504,7 +4837,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { BrainView, brainLine, brainDetails, brainNow, brainCadence, brainDay, brainTook, brainMerge, createStore, NewChatButton, HeaderNewChat, HeaderBadge, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

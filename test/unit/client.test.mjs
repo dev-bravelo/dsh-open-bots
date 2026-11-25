@@ -87,6 +87,7 @@ test('apply registers the icon, the panel, the bots column, the header badge and
       ['conversation.chat.assistant-actions', 'dsh-open-bots-ouvir', 'ListenAction'],
       ['conversation.chat.turnTail', 'dsh-open-bots-midia', 'MediaStrip'],
       ['conversation.view', 'dsh-open-bots-voz', 'VoiceView'],
+      ['conversation.view', 'dsh-open-bots-cerebro', 'BrainView'],
       ['conversation.composer', 'dsh-open-bots-voz', 'VoiceComposer'],
       ['plugins.detail.section', 'dsh-open-bots-voz', 'VoiceDetailSection'],
       ['plugins.bundle.config', 'dsh-open-bots', 'VoiceConfigPage'],
@@ -2010,4 +2011,100 @@ test('no two style blocks give the same class its own top-level look', () => {
     }
   }
   assert.ok(owners.has('.dob-live') && owners.has('.dob-live-view'))
+})
+
+/** A value made inside the script's own context, as a plain one of this context. */
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+test('the Cérebro tab: one sentence per piece of work, quiet when nothing changed and a warning when it went wrong', () => {
+  const { brainLine } = moduleOf().internals
+  const item = (action, outcome = 'done') => ({ action, outcome })
+  assert.deepEqual(plain(brainLine({ kind: 'review', read: 3, items: [item('save'), item('correct'), item('guide', 'refused')] })), { text: 'Revisou 3 falas: guardou 1 fato, corrigiu 1 resposta e teve 1 sugestão barrada.', quiet: false, warn: false })
+  assert.equal(brainLine({ kind: 'review', read: 5, items: [item('save'), item('save'), item('supersede'), item('supersede'), item('guide')] }).text, 'Revisou 5 falas: guardou 2 fatos, deu 2 fatos por superados e deixou 1 técnica de condução.')
+  assert.equal(brainLine({ kind: 'review', read: 1, items: [item('supersede')] }).text, 'Revisou 1 fala: deu 1 fato por superado.')
+  assert.deepEqual(plain(brainLine({ kind: 'review', read: 2 })), { text: 'Revisou 2 falas: nada a guardar.', quiet: true, warn: false })
+  assert.deepEqual(plain(brainLine({ kind: 'review', read: 1, items: [item('save', 'kept')] })), { text: 'Revisou 1 fala: o que achou já estava guardado.', quiet: true, warn: false })
+  assert.equal(brainLine({ kind: 'consolidation', topic: 'trabalho', before: 6, after: 4, items: [item('merge')] }).text, 'Arrumou o tema “trabalho”: de 6 fatos para 4.')
+  assert.deepEqual(plain(brainLine({ kind: 'consolidation', topic: 'trabalho', before: 6, after: 6, items: [item('merge', 'refused')] })), { text: 'Arrumou o tema “trabalho”: 1 junção barrada.', quiet: true, warn: false })
+  assert.equal(brainLine({ kind: 'consolidation', topic: 'geral', before: 3, after: 3 }).text, 'Arrumou o tema “geral”: nada a juntar.')
+  assert.deepEqual(plain(brainLine({ kind: 'task', state: 'ready', task: 'preço do Kling hoje', ms: 41_000 })), { text: 'Tarefa pronta em 41 s: “preço do Kling hoje”.', quiet: false, warn: false })
+  assert.deepEqual(plain(brainLine({ kind: 'task', state: 'timeout', task: 'previsão', ms: 300_000 })), { text: 'Tarefa passou do tempo em 5 min 00 s: “previsão”.', quiet: false, warn: true })
+  assert.equal(brainLine({ kind: 'task', state: 'canceled', task: 'previsão', ms: 9000 }).text, 'Tarefa cancelada: “previsão”.')
+  assert.equal(brainLine({ kind: 'task', state: 'ready', task: 'Qual é a capital do Paraná. ', ms: 900 }).text, 'Tarefa pronta em 0,9 s: “Qual é a capital do Paraná”.', 'the sentence ends once')
+  assert.equal(brainLine({ kind: 'task', state: 'needs-authorization', task: 'comprar', ms: 800 }).warn, true)
+  const until = new Date(2026, 10, 25, 17, 40).getTime()
+  assert.deepEqual(plain(brainLine({ kind: 'failure', what: 'review', reason: 'fora do ar', restUntil: until })), { text: 'A revisão das falas falhou e descansa até 17:40.', quiet: false, warn: true })
+  assert.equal(brainLine({ kind: 'failure', what: 'consolidation', reason: 'x' }).text, 'A arrumação da memória falhou.')
+})
+
+test('the Cérebro tab: the proof under a line, with each thing by its name and the reason of what was barred', () => {
+  const { brainDetails } = moduleOf().internals
+  const review = plain(
+    brainDetails({
+      kind: 'review',
+      items: [
+        { action: 'save', outcome: 'done', text: 'Prefere vídeos de 20 s.', topic: 'trabalho', subject: 'duração' },
+        { action: 'supersede', outcome: 'done', id: 'f-1' },
+        { action: 'correct', outcome: 'done', subject: 'duração', wrong: 'Eram 15 s.', right: 'São 20 s.', proof: 'a pessoa disse 20' },
+        { action: 'guide', outcome: 'refused', why: 'traz frase pronta', subject: 'ritmo', when: 'só perguntou', how: 'devolver' },
+      ],
+    }),
+  )
+  assert.deepEqual(review, [
+    { outcome: 'done', label: 'Guardou', text: 'Prefere vídeos de 20 s.', pairs: [['Tema', 'trabalho · duração']] },
+    { outcome: 'done', label: 'Deu por superado', text: 'fato f-1', pairs: [] },
+    { outcome: 'done', label: 'Corrigiu', text: 'duração', pairs: [['Estava', 'Eram 15 s.'], ['O certo', 'São 20 s.'], ['Prova', 'a pessoa disse 20']] },
+    { outcome: 'refused', label: 'Barrado: técnica de condução', text: 'ritmo', pairs: [['Quando', 'só perguntou'], ['Como', 'devolver'], ['Motivo', 'traz frase pronta']] },
+  ])
+  const merged = plain(brainDetails({ kind: 'consolidation', items: [{ action: 'merge', outcome: 'done', text: 'Usa Figma e Canva.', topic: 'trabalho', from: [{ id: 'f-1', text: 'Usa Figma.' }, { id: 'f-2' }] }] }))
+  assert.deepEqual(merged, [{ outcome: 'done', label: 'Juntou em um', text: 'Usa Figma e Canva.', pairs: [['Tema', 'trabalho'], ['No lugar de', 'Usa Figma. · fato f-2']] }])
+  assert.deepEqual(plain(brainDetails({ kind: 'task', task: 'Horário.', for: 'use', summary: 'Abre às 9h.' }))[0].pairs, [['Pedido', 'Horário.'], ['Para', 'uso do próprio bot, sem contar a você'], ['Resumo', 'Abre às 9h.']])
+  assert.deepEqual(plain(brainDetails({ kind: 'task', task: 'Horário.', for: 'tell', reason: 'error: sem rede' }))[0].pairs, [['Pedido', 'Horário.'], ['Para', 'contar a você'], ['Motivo', 'error: sem rede']])
+  assert.deepEqual(plain(brainDetails({ kind: 'failure', reason: 'fora do ar' })), [{ outcome: 'refused', label: '', text: '', pairs: [['Motivo', 'fora do ar']] }])
+  assert.deepEqual(plain(brainDetails({ kind: 'review', read: 2 })), [], 'a review that found nothing has nothing to open')
+})
+
+test('the Cérebro tab: what the brain is doing now, when the review runs, days, durations and pages', () => {
+  const { brainNow, brainCadence, brainDay, brainTook, brainMerge } = moduleOf().internals
+  const idle = { working: false, reviewing: false, pending: 0, tasks: [], reviewRest: null, taskRest: null, cadence: { every: 5, afterMs: 300_000 } }
+  assert.deepEqual(plain(brainNow(null)), { text: 'O cérebro deste bot não está ligado agora.', working: false, warn: false })
+  assert.equal(brainNow(idle).text, 'Parado. Nenhuma fala desta conversa espera revisão.')
+  assert.equal(brainNow({ ...idle, pending: 1 }).text, 'Parado. 1 fala desta conversa espera a próxima revisão.')
+  assert.equal(brainNow({ ...idle, pending: 3 }).text, 'Parado. 3 falas desta conversa esperam a próxima revisão.')
+  assert.deepEqual(plain(brainNow({ ...idle, working: true, reviewing: true })), { text: 'Trabalhando agora: revisando as últimas falas.', working: true, warn: false })
+  assert.equal(brainNow({ ...idle, working: true, tasks: [{ task: 'previsão do tempo' }, { task: 'outra' }] }).text, 'Trabalhando agora numa tarefa: “previsão do tempo”, e em mais 1.')
+  const until = new Date(2026, 10, 25, 17, 40).getTime()
+  assert.deepEqual(plain(brainNow({ ...idle, pending: 2, reviewRest: { until, reason: 'x' } })), { text: 'A revisão das falas descansa até 17:40, depois de falhar duas vezes seguidas. 2 falas desta conversa esperam a volta.', working: false, warn: true })
+  assert.equal(brainNow({ ...idle, taskRest: { until, reason: 'x' } }).warn, true)
+  assert.equal(brainCadence(idle), 'A revisão roda quando a conversa descansa 5 minutos, ou a cada 5 falas.')
+  assert.equal(brainCadence({ cadence: { every: 1, afterMs: 60_000 } }), 'A revisão roda depois de cada fala.')
+  assert.equal(brainCadence(null), '')
+
+  const now = new Date(2026, 10, 25, 17, 0).getTime()
+  assert.equal(brainDay(new Date(2026, 10, 25, 0, 5).getTime(), now), 'Hoje')
+  assert.equal(brainDay(new Date(2026, 10, 24, 23, 55).getTime(), now), 'Ontem')
+  assert.equal(brainDay(new Date(2026, 10, 3, 12, 0).getTime(), now), '3 de novembro')
+  assert.equal(brainDay(new Date(2025, 11, 31, 12, 0).getTime(), now), '31 de dezembro de 2025')
+  assert.deepEqual([800, 9_940, 41_000, 125_000, -1, NaN].map((ms) => brainTook(ms)), ['0,8 s', '9,9 s', '41 s', '2 min 05 s', '', ''])
+
+  // A fresh first page comes over what the person already opened: the older pages stay under it.
+  const entry = (id, at) => ({ id, at })
+  const before = { entries: [entry('c', 3), entry('b', 2), entry('a', 1)], more: true }
+  const merged = plain(brainMerge(before, { status: null, entries: [entry('d', 4), entry('c', 3)], more: true, since: 1 }))
+  assert.deepEqual(merged.entries.map((item) => item.id), ['d', 'c', 'b', 'a'])
+  assert.equal(merged.more, true)
+  assert.deepEqual(plain(brainMerge(null, { entries: [entry('a', 1)], more: false })).entries.map((item) => item.id), ['a'])
+  assert.deepEqual(plain(brainMerge(before, { entries: [], more: false, since: null })).entries, [], 'an emptied journal shows empty')
+})
+
+test('the Cérebro tab asks its route for the conversation, and for the page before an entry', async () => {
+  const calls = []
+  const store = moduleOf().internals.createStore(async (url) => {
+    calls.push(String(url))
+    return calls.length === 3 ? reply({ error: 'esta conversa não é de um bot' }, 404) : reply({ status: null, entries: [], more: false, since: null })
+  })
+  await store.brain('s 1')
+  await store.brain('s 1', 'j-abc')
+  assert.deepEqual(calls, ['dsh-app://app/api/open-bots/brain?session=s%201', 'dsh-app://app/api/open-bots/brain?session=s%201&before=j-abc'])
+  await assert.rejects(store.brain('s-outra'), /esta conversa não é de um bot/)
 })

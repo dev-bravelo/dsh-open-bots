@@ -23,6 +23,7 @@ export function botPaths(root, botId) {
     profile: path.join(dir, 'perfil.md'),
     persona: path.join(dir, 'persona.md'),
     history: path.join(dir, 'historico.jsonl'),
+    journal: path.join(dir, 'cerebro.jsonl'),
     registry: path.join(dir, 'registro'),
     skills: path.join(dir, 'skills'),
     work: path.join(dir, 'trabalho'),

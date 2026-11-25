@@ -27,6 +27,7 @@ import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createBoards, renderNotes, tookUp } from './board.js'
 import { FACT_LIMIT, covered, newNumbers, sharedWords } from './facts.js'
+import { consolidationEntry, failureEntry, reviewEntry, taskEntry } from './journal.js'
 import { liveAgent } from './live.js'
 import { RULES_TOPIC } from './memory.js'
 import { personSaid, textOf } from './said.js'
@@ -729,6 +730,25 @@ export function createBrain(ctx, config, shared) {
   const boards = createBoards()
   const warn = shared.warn ?? (() => {})
   const cadence = sleepCadence(config)
+  /**
+   * Writes a piece of the brain's work to the bot's journal (journal.js), for the person to read. The
+   * record is written aside and never holds the work back: failing to write it is only a warning.
+   */
+  const log = (botId, entry) => {
+    Promise.resolve()
+      .then(() => shared.journal?.record(botId, entry))
+      .catch((error) => warn(`o diário do cérebro de ${botId} não foi gravado: ${error?.message ?? error}`))
+  }
+  /** The text of each of the bot's facts by id, as the memory has them now: the journal names a superseded fact by what it said. */
+  const factTexts = (botId) => {
+    const texts = new Map()
+    try {
+      for (const topic of shared.memory?.topics?.(botId) ?? []) for (const fact of topic.facts ?? []) texts.set(fact.id, fact.text)
+    } catch {
+      // Without the memory's topics, the journal names the fact by its id.
+    }
+    return (id) => texts.get(id)
+  }
   let disposed = false
   /** Stops the reviews in progress when the module is unmounted. */
   const halt = new AbortController()
@@ -839,8 +859,11 @@ export function createBrain(ctx, config, shared) {
     if (run.canceled) return
     const bot = shared.roster?.get(run.botId)
     if (bot) {
+      const reason = run.timedOut ? 'passou do tempo' : [result?.stopReason ?? 'erro', result?.diagnostic].filter(Boolean).join(': ')
+      const value = result?.stopReason === 'completed' && result.structured && typeof result.structured === 'object' ? result.structured : undefined
       if (result?.stopReason === 'completed') healthy(run.state.health)
-      else failed(run.state.health, bot, run.timedOut ? 'passou do tempo' : [result?.stopReason ?? 'erro', result?.diagnostic].filter(Boolean).join(': '))
+      else failed(run.state.health, bot, reason)
+      log(bot.id, taskEntry({ sessionId: run.sessionId, task: run.task, para: run.para, state: value ? value.estado : run.timedOut ? 'timeout' : 'failed', summary: value?.resumo, reason: value ? '' : reason, ms: Date.now() - run.startedAt }))
     }
     // Releasing gives the slot back (the Harness allows 8 per tree).
     run.activation.dispose().catch((error) => warn(`o cérebro ${run.childId} terminou, mas não foi liberado: ${error?.message ?? error}`))
@@ -928,9 +951,11 @@ export function createBrain(ctx, config, shared) {
     const exchanges = state.exchanges.slice()
     const falas = state.falas
     const fresh = Math.min(state.pending, exchanges.length)
+    const startedAt = Date.now()
+    let route
     try {
       const options = await chooseModel(bot, state)
-      const route = options ?? state.route ?? shared.model?.defaultSelection?.()
+      route = options ?? state.route ?? shared.model?.defaultSelection?.()
       if (!route?.provider || !route?.model) return
       const input = reviewInput({ bot, memory: memoryOf(state), notes: boards.notes(bot.id, state.sessionId), exchanges, falas, fresh })
       let answer = await ask(route, input)
@@ -949,11 +974,18 @@ export function createBrain(ctx, config, shared) {
       const now = shared.roster?.get?.(bot.id) ?? bot
       if (disposed || !owns(now, state.sessionId)) return
       // The fala the review read up to, like its exchanges: notes are stamped where they were seen.
-      await applyReview(found, { boards, memory: shared.memory, bot: now, sessionId: state.sessionId, exchanges, falas, fresh })
+      const textOf = factTexts(now.id)
+      const done = await applyReview(found, { boards, memory: shared.memory, bot: now, sessionId: state.sessionId, exchanges, falas, fresh })
+      // A review that found nothing to do is written too: the person sees that it ran.
+      log(now.id, reviewEntry({ sessionId: state.sessionId, model: label(route), ms: Date.now() - startedAt, read: fresh, done, textOf }))
       // The same pause consolidates one of the bot's topics that grew (docs/brain.md).
       if (!disposed) await consolidate(now, route)
     } catch (error) {
-      if (!disposed) failed(state.reviewHealth, bot, String(error?.message ?? error), 'a revisão do cérebro')
+      if (!disposed) {
+        const reason = String(error?.message ?? error)
+        failed(state.reviewHealth, bot, reason, 'a revisão do cérebro')
+        log(bot.id, failureEntry({ sessionId: state.sessionId, what: 'review', reason, model: route?.provider && route?.model ? label(route) : undefined, restUntil: reviewDown(state) ? state.reviewHealth.downUntil : 0 }))
+      }
     } finally {
       state.active = false
       // Only with something left to read: a sleep that came due for the exchanges this review already read
@@ -975,6 +1007,7 @@ export function createBrain(ctx, config, shared) {
     if (!memory?.topics || consolidating.has(bot.id)) return
     const key = (topic) => `${bot.id}:${topic}`
     consolidating.add(bot.id)
+    const startedAt = Date.now()
     let due
     try {
       due = dueTopic(memory.topics(bot.id), memory.marks(bot.id), { skip: (topic) => (consolidationRest.get(key(topic)) ?? 0) > Date.now() })
@@ -986,13 +1019,17 @@ export function createBrain(ctx, config, shared) {
       if (!found && !disposed) found = parseConsolidation(await ask(route, `${input}\n\n${retryNote(answer)}`, options))
       if (!found) throw new Error(`o modelo do cérebro (${label(route)}) não respondeu no formato combinado (um objeto JSON)`)
       if (disposed) return
-      await applyConsolidation(found, { memory, bot, topic: due.topic, facts: due.facts })
+      const texts = new Map(due.facts.map((fact) => [fact.id, fact.text]))
+      const done = await applyConsolidation(found, { memory, bot, topic: due.topic, facts: due.facts })
       // What was superseded leaves the topic file, read on every turn, for the archive (memory.archive).
       await memory.archive?.(bot.id, due.topic)
-      await memory.mark(bot.id, due.topic, memory.topics(bot.id).find((item) => item.topic === due.topic)?.facts.length ?? 0, { mais: found.cheio })
+      const after = memory.topics(bot.id).find((item) => item.topic === due.topic)?.facts.length ?? 0
+      await memory.mark(bot.id, due.topic, after, { mais: found.cheio })
+      log(bot.id, consolidationEntry({ model: label(route), ms: Date.now() - startedAt, topic: due.topic, before: due.facts.length, after, done, textOf: (id) => texts.get(id) }))
     } catch (error) {
       if (disposed) return
       if (due) consolidationRest.set(key(due.topic), Date.now() + PAUSE_MS)
+      if (due) log(bot.id, failureEntry({ what: 'consolidation', reason: `tema "${due.topic}": ${error?.message ?? error}`, model: label(route), restUntil: consolidationRest.get(key(due.topic)) }))
       warn(`a arrumação ${due ? `do tema "${due.topic}" ` : ''}da memória de ${bot.name} falhou${due ? ` e espera ${PAUSE_MS / 60_000} minutos` : ''}: ${error?.message ?? error}`)
     } finally {
       consolidating.delete(bot.id)
@@ -1126,6 +1163,7 @@ export function createBrain(ctx, config, shared) {
     if (!run || run.botId !== bot.id || run.kind !== 'tarefa') return false
     // It is already aborted; failing to release does not undo the cancellation.
     await stop(run).catch((error) => warn(`o cérebro ${childId} parou, mas não foi liberado: ${error?.message ?? error}`))
+    log(bot.id, taskEntry({ sessionId: run.sessionId, task: run.task, para: run.para, state: 'canceled', ms: Date.now() - run.startedAt }))
     return true
   }
 
@@ -1141,6 +1179,26 @@ export function createBrain(ctx, config, shared) {
   function working(botId) {
     if ([...runs.values()].some((run) => run.botId === botId)) return true
     return [...states.values()].some((state) => state.botId === botId && state.active)
+  }
+
+  /**
+   * What the bot's brain is doing now, for the "Cérebro" tab of one of its conversations: whether it works,
+   * how many of that conversation's exchanges wait for a review, the tasks running, and until when a part
+   * of it rests after failing, with the reason (null when it does not).
+   */
+  function status(bot, sessionId = bot.sessionId) {
+    const state = states.get(sessionId)
+    const mine = state?.botId === bot.id ? state : undefined
+    const rest = (health) => (resting(health) ? { until: health.downUntil, reason: health.reason } : null)
+    return {
+      working: working(bot.id),
+      reviewing: Boolean(mine?.active),
+      pending: mine?.pending ?? 0,
+      cadence: { every: cadence.every, afterMs: cadence.after },
+      tasks: [...runs.values()].filter((run) => run.botId === bot.id).map((run) => ({ task: run.task, para: run.para, since: run.startedAt, here: run.sessionId === sessionId })),
+      reviewRest: rest(reviewHealths.get(bot.id)),
+      taskRest: rest(healths.get(bot.id)),
+    }
   }
 
   // The interface waits on shared.pulse; the brain bumps it when a bot's "working" flips. A light
@@ -1175,7 +1233,7 @@ export function createBrain(ctx, config, shared) {
     boards.clear()
   }
 
-  return { start, cancel, list, disposeAll, setupChild, heard, idle, contextFor, working, isDown: (bot) => resting(healths.get(bot.id)), boards }
+  return { start, cancel, list, disposeAll, setupChild, heard, idle, contextFor, working, status, isDown: (bot) => resting(healths.get(bot.id)), boards }
 }
 
 /** The calling bot, with the brain up. */

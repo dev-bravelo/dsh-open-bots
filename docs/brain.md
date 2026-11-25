@@ -14,7 +14,7 @@ DeepSeek Harness 0.2.2-rc.1 and by the trial run; the code is in `src/host/brain
 **Contents:** [the idea](#the-idea) · [direction](#direction-2026-11-11) ·
 [design decisions](#design-decisions) · [how an exchange flows](#how-an-exchange-flows) ·
 [the review](#the-review) · [consolidation of a topic](#consolidation-of-a-topic) · [the board](#the-board) ·
-[tasks on request](#tasks-on-request) · [guiding roles](#guiding-roles) · [tools](#tools) ·
+[tasks on request](#tasks-on-request) · [the journal](#the-journal) · [guiding roles](#guiding-roles) · [tools](#tools) ·
 [budgets](#budgets) · [model and fallback](#model-and-fallback) · [known limits](#known-limits) ·
 [planned](#planned)
 
@@ -428,6 +428,62 @@ The result enters the conversation that asked for it, while it is still the bot'
 bot's current one), as a message with its own source (`open-bots-cerebro`), with the next step for
 each state, and says when the task was asked in an earlier conversation. A failed task never tells the bot to do it alone. `cerebro_cancelar` stops a
 task of the same bot. Each bot runs at most 3 tasks at a time.
+
+## The journal
+
+Since 0.2.9 (2026-11-25), what each piece of the brain's work did is written down for the person to
+read. Until then the result of a review lived only while it was applied. In the maintainer's
+installation that day, 240 of the 430 facts the bots kept had been written by the brain and 166 had
+been marked superseded, and none of it could be seen happening.
+
+**The file.** `bots/<id>/cerebro.jsonl`, one JSON object per line (`src/host/journal.js`), written
+under the same lock and atomic swap as the other files. The last 400 entries stay; each text is kept
+up to 600 characters. A line broken by hand is skipped. Every entry has `v`, an `id`, the moment
+(`at`) and its `kind`:
+
+| Kind | Written when | What it carries |
+|---|---|---|
+| `review` | a review was applied, also when it found nothing to do | the conversation, the model, the time it took, how many exchanges it read (`read`) and each item |
+| `consolidation` | a topic was consolidated | the topic, its size `before` and `after`, the model, the time and each item |
+| `task` | a requested task ended or was canceled | what was asked, whether to `tell` the person or for the bot to `use`, how it ended (`ready`, `partial`, `failed`, `timeout`, `canceled`, `needs-authorization`), the summary or the reason, the time |
+| `failure` | a review or a consolidation failed | which part (`what`), the reason, the model, and until when that part rests (`restUntil`) when the failure made it rest |
+
+An item is one thing the work tried: `save`, `supersede`, `correct`, `guide` or `merge`, with how it
+ended. `done`; `kept`, when the memory already had it; or `refused`, with the reason the plugin's own
+check gave (`why`). The outcome is read from the result `applyReview` and `applyConsolidation` already
+return for each item (`outcomeOf`). A superseded fact is named by what it said, read from the memory
+just before the review is applied; a merge names the facts it replaced.
+
+**For the person only.** The journal is never read back into a prompt: it costs no token and changes
+nothing the brain or the bot does. Writing it happens aside: a journal that cannot be written is a
+notice, and the work goes on. It holds what the memory holds (what the person said, what the bot got
+wrong), in the same folder and with the same file mode.
+
+**The route.** `GET /api/open-bots/brain?session=<id>` answers only for a conversation that is a
+bot's: the bot, what its brain is doing now (`status`: working, reviewing, how many of that
+conversation's exchanges wait, the tasks running, the review's cadence, and the rest of each part)
+and a page of the journal, newest first, with `more` and the moment it begins (`since`).
+`before=<entry id>` gives the page before that entry; `limit` up to 100. The list of bots carries
+`brainAt`, the moment each bot's journal last grew, so the screen reads again without asking on a
+timer for that.
+
+**The screen.** A "Cérebro" tab in the bot's conversation, after "Voz" (`conversation.view`, the
+slot the Harness's own "Trajectory" uses). The header was measured too full for a panel (2026-11-25,
+at 1,320 and 375 px), and the Harness hands `openView` only to a view, not to a header action. The
+tab is a log, not a dashboard: one sentence about now, then one line per piece of work, grouped by
+day, in words ("Revisou 3 falas: guardou 1 fato, corrigiu 1 resposta e teve 1 sugestão barrada.");
+a line that changed nothing is quieter, one that went wrong carries the warning colour and says so
+in words. A line opens its proof under it: each item with its label, its text and what surrounds it
+(topic, what was wrong and what is right, the proof, the reason a suggestion was barred), then the
+model and the time. The brain icon in the header and in the column stays what it was, the sign that
+the brain works now.
+
+**In a conversation that is not a bot's** the tab is there too, as "Voz" is (a view is registered for
+every conversation), and says the conversation has no brain.
+
+**What it does not show.** What the brain did before 0.2.9 (the memory still marks those facts with
+the brain's origin); the steps inside a task (the Harness already shows a task as a subagent of the
+conversation, in the header and in the chat); and the board as it stands now.
 
 ## Guiding roles
 

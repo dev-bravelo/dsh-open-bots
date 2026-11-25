@@ -9,6 +9,7 @@ import * as archive from './src/host/archive.js'
 import * as brain from './src/host/brain.js'
 import { createFiles } from './src/host/files.js'
 import { createIdentity } from './src/host/identity.js'
+import { createJournal } from './src/host/journal.js'
 import * as memory from './src/host/memory.js'
 import * as failures from './src/host/failures.js'
 import * as media from './src/host/media.js'
@@ -60,6 +61,8 @@ export function mount(ctx, config = {}) {
   const files = createFiles()
   const shared = { status, notices, warn, pulse, files, scopes: createScopes(warn), roster: undefined }
   shared.identity = createIdentity({ root: dataRoot(config), files, shared })
+  // What each bot's brain did, for the "Cérebro" tab; a new entry wakes the interface.
+  shared.journal = createJournal({ root: dataRoot(config), files, onChange: () => pulse.bump() })
   shared.memory = undefined
   shared.messages = undefined
   shared.photos = undefined

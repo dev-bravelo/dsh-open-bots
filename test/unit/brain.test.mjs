@@ -1428,3 +1428,110 @@ test('the pause archives what the consolidation superseded and marks a topic lef
   assert.deepEqual(archived, [['ana', 'trabalho']])
   assert.deepEqual(marked.at(-1).slice(1), ['trabalho', CONSOLIDATE_MIN, { mais: true }])
 })
+
+/** A journal that keeps what the brain writes in it. */
+function journalOf(shared) {
+  const entries = []
+  shared.journal = { record: async (botId, entry) => (entries.push({ botId, ...entry }), entry) }
+  return entries
+}
+
+test('the journal: a review writes what it did, also when it found nothing; a failed one writes the failure and the rest', async () => {
+  const h = setup()
+  const { bot, shared } = h
+  const entries = journalOf(shared)
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  h.review.answers.push(JSON.stringify({ superar: [], gravar: [{ texto: 'Mora em Curitiba.', tema: 'perfil', assunto: 'cidade' }], corrigir: [{ assunto: 'preço', errado: 'Custa R$ 10.', certo: '', prova: '' }], conduzir: [] }))
+  exchange(h, 'Moro em Curitiba.', 'Anotado!')
+  await settle()
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].botId, 'ana')
+  assert.equal(entries[0].kind, 'review')
+  assert.equal(entries[0].sessionId, 's-ana')
+  assert.equal(entries[0].model, 'deepseek/deepseek-v4-flash')
+  assert.equal(entries[0].read, 1)
+  assert.ok(entries[0].ms >= 0)
+  assert.deepEqual(entries[0].items, [
+    { action: 'save', outcome: 'done', text: 'Mora em Curitiba.', topic: 'perfil', subject: 'cidade' },
+    { action: 'correct', outcome: 'refused', why: 'veio sem a prova', subject: 'preço', wrong: 'Custa R$ 10.' },
+  ])
+
+  // Nothing to do: the entry says it read the exchange.
+  exchange(h, 'Tudo bem?', 'Tudo.')
+  await settle()
+  assert.equal(entries.length, 2)
+  assert.equal(entries[1].kind, 'review')
+  assert.equal(entries[1].read, 1)
+  assert.equal(entries[1].items, undefined)
+
+  // Two failures in a row: each one is written, and the second says until when the review rests.
+  h.review.answers.push(new Error('fora do ar'), new Error('fora do ar'))
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  exchange(h, 'Olá.', 'Olá!')
+  await settle()
+  const failures = entries.slice(2)
+  assert.deepEqual(failures.map((entry) => [entry.kind, entry.what, entry.model]), [['failure', 'review', 'deepseek/deepseek-v4-flash'], ['failure', 'review', 'deepseek/deepseek-v4-flash']])
+  assert.match(failures[0].reason, /fora do ar/)
+  assert.equal(failures[0].restUntil, undefined)
+  assert.ok(failures[1].restUntil > Date.now())
+})
+
+test('the journal: a task that ends, one that fails and one that is canceled; a journal that cannot be written holds nothing back', async () => {
+  const h = setup()
+  const { bot, exec, shared, started, received, warnings } = h
+  const entries = journalOf(shared)
+  await brainTask(shared).execute({ tarefa: 'Horário da biblioteca no domingo.' }, exec)
+  started[0].run.finish(done({ resumo: 'Abre das 9h às 13h.', fatos: 'Domingo: 9h às 13h', estado: 'pronto' }))
+  await settle()
+  assert.deepEqual({ ...entries[0], ms: 0 }, { botId: 'ana', kind: 'task', sessionId: 's-ana', task: 'Horário da biblioteca no domingo.', for: 'tell', state: 'ready', summary: 'Abre das 9h às 13h.', ms: 0 })
+
+  await brainTask(shared).execute({ tarefa: 'Técnica para ansiedade.', para: 'usar' }, exec)
+  started[1].run.finish({ stopReason: 'error', diagnostic: 'sem rede' })
+  await settle()
+  assert.equal(entries[1].state, 'failed')
+  assert.equal(entries[1].for, 'use')
+  assert.equal(entries[1].reason, 'error: sem rede')
+
+  const childId = await shared.brain.start(bot, h.conversation, 'Previsão do tempo.')
+  assert.equal(await shared.brain.cancel(bot, childId), true)
+  await settle()
+  assert.equal(entries[2].state, 'canceled')
+  assert.equal(entries[2].task, 'Previsão do tempo.')
+
+  // The disk refuses the journal: the task's result still reaches the conversation, and a notice says so.
+  shared.journal = { record: async () => Promise.reject(new Error('disco cheio')) }
+  const before = received.length
+  await brainTask(shared).execute({ tarefa: 'Cotação do dólar.' }, exec)
+  started.at(-1).run.finish(done({ resumo: 'R$ 5,00.', fatos: '', estado: 'pronto' }))
+  await settle()
+  assert.equal(received.length, before + 1)
+  assert.ok(warnings.some((message) => /o diário do cérebro de ana não foi gravado: disco cheio/.test(message)), warnings.join(' | '))
+})
+
+test('the status of a conversation\'s brain: what waits, what runs and what rests', async () => {
+  const h = setup({ config: { cerebro: { sono: { trocas: 5 } } } })
+  const { bot, exec, shared, started } = h
+  assert.deepEqual(shared.brain.status(bot, 's-ana'), { working: false, reviewing: false, pending: 0, cadence: { every: 5, afterMs: 5 * 60_000 }, tasks: [], reviewRest: null, taskRest: null })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  exchange(h, 'Oi.', 'Oi!')
+  exchange(h, 'Tudo bem?', 'Tudo.')
+  assert.equal(shared.brain.status(bot, 's-ana').pending, 2)
+  assert.equal(shared.brain.status(bot, 's-outra').pending, 0, 'another conversation has its own count, and asking creates nothing')
+  await brainTask(shared).execute({ tarefa: 'Horário da biblioteca.' }, exec)
+  const running = shared.brain.status(bot, 's-ana')
+  assert.equal(running.working, true)
+  assert.deepEqual(running.tasks.map((task) => [task.task, task.para, task.here]), [['Horário da biblioteca.', 'contar', true]])
+  assert.equal(shared.brain.status(bot, 's-outra').tasks[0].here, false)
+  started[0].run.finish({ stopReason: 'error', diagnostic: 'sem rede' })
+  await settle()
+  await brainTask(shared).execute({ tarefa: 'Outra.' }, exec)
+  started[1].run.finish({ stopReason: 'error', diagnostic: 'sem rede' })
+  await settle()
+  const resting = shared.brain.status(bot, 's-ana')
+  assert.equal(resting.working, false)
+  assert.ok(resting.taskRest.until > Date.now())
+  assert.match(resting.taskRest.reason, /sem rede/)
+  assert.equal(resting.reviewRest, null)
+  shared.brain.disposeAll()
+})

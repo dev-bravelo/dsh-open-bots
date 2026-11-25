@@ -223,6 +223,7 @@ Everything stays in `<Harness home>/open-bots/` on the machine where the Harness
 | `bots/<id>/registro/` | the bot's facts, one file per topic |
 | `usuario/persona.md`, `usuario/registro/` | what every bot knows about you |
 | `bots/<id>/historico.jsonl` | identity changes, so they can be undone |
+| `bots/<id>/cerebro.jsonl` | what the bot's brain did, shown on the "Cérebro" tab of its conversation |
 | `bots/<id>/fotos/` | the bot's photo, with earlier ones kept for undo |
 
 The brain's board lives in memory, for the current conversation only. The conversations

@@ -6,6 +6,29 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-11-25
+
+Checked by unit tests (421), by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2, and on `dsh web` 0.2.2-rc.1 in a real browser: the tab with a journal of every kind of
+entry, the empty journal, the keyboard, widths from 320 to 1,320 px and heights from 568 to 900 px
+(nothing spills sideways, and the end of the journal clears the message box), the dark theme and
+reduced motion, with no error in the console; and, with a real model, a task the bot handed to its
+brain, which showed as working on the tab and then as an entry, with no reload. Not checked: the
+Desktop window, a review and a consolidation written by a real model (they are covered by unit tests
+and by entries written by hand), a touch screen and a phone.
+
+### Brain
+
+- **A journal of what the brain did, and a "Cérebro" tab to read it** ([docs](docs/brain.md#the-journal)).
+  Each review, consolidation and task, and each failure, is written to `bots/<id>/cerebro.jsonl` with
+  what was done with each thing the brain found: saved, superseded, corrected, a conduct technique
+  left, merged, already there, or barred by the plugin's own check, with the reason. A review that
+  found nothing is written too. The tab, next to "Voz" in a bot's conversation, says in one sentence
+  what the brain is doing now and lists one line per piece of work, by day; a line opens its proof.
+- **Only for the person.** The journal is never read back into a prompt: no token, no change in what
+  the brain or the bot does. It starts with this version; what the brain did before is not in it.
+- **New route** `GET /api/open-bots/brain?session=<id>`, and `brainAt` on each bot of the list.
+
 ## [0.2.8] - 2026-11-25
 
 Checked by unit tests (409), by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and

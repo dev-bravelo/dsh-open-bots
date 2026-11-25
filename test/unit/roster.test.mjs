@@ -620,6 +620,24 @@ test('folder: a path is checked before anything changes, and a conversation that
   dispose()
 })
 
+test('folder: a line the person writes while the folder is being chosen keeps the old conversation instead of archiving it', async () => {
+  const { shared, agents, dispose } = await start()
+  const archived = []
+  shared.archive = { sessions: async (ids) => (archived.push(...ids), []) }
+  const project = mkdtempSync(path.join(os.tmpdir(), 'open-bots-project-'))
+  const leader = shared.roster.leader()
+  const first = leader.sessionId
+  // Untouched when the choice is checked; the person's line is there when the new conversation is ready.
+  let reads = 0
+  agents.get(first).session.snapshotEvents = () => (reads++ === 0 ? [] : [personLine('espera, uma coisa antes')])
+  const moved = await shared.roster.startIn(leader.id, { sessionId: first, folder: project })
+  assert.deepEqual(archived, [], 'what the person said is not archived')
+  assert.deepEqual(moved.previousSessions, [first], 'the conversation stays the bot\'s')
+  assert.notEqual(moved.sessionId, first)
+  rmSync(project, { recursive: true, force: true })
+  delete shared.archive
+  dispose()
+})
 test('folder: no tool of the bot chooses it, and the stored list of recent folders is kept small and clean', async () => {
   const { shared, agents, dispose } = await start()
   tools.apply({ effect: (execute) => execute() }, {}, shared)

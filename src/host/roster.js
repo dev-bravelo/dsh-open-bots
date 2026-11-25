@@ -286,8 +286,10 @@ export function apply(ctx, config, shared) {
     const recentFolders = folder ? [folder, ...(bot.recentFolders ?? []).filter((one) => !samePath(one, folder))].slice(0, RECENT_FOLDERS) : (bot.recentFolders ?? [])
     let saved = await save({ ...bot, sessionId: created.sessionId, previousSessions, recentFolders, lastMessage: null, modelPinned: Boolean(bot.model) })
     // The conversation left without a word from the person gives its place to this one: archived, it
-    // leaves the bot. If it cannot be archived, it stays among the bot's earlier conversations.
-    if (replaces) {
+    // leaves the bot. If it cannot be archived, it stays among the bot's earlier conversations. Checked
+    // again here: a line the person wrote while this one was being created keeps the old conversation,
+    // with its history, instead of archiving what they said.
+    if (replaces && untouched(replaces, bot)) {
       const missed = shared.archive ? await shared.archive.sessions([replaces]) : [replaces]
       if (missed.length) {
         warn(`a conversa que ${bot.name} abriu antes de escolher a pasta não foi arquivada e ficou entre as anteriores`)
@@ -514,8 +516,6 @@ export function apply(ctx, config, shared) {
         changed()
         return saved
       }),
-    /** The bot's own folder, where a conversation is born when the person chooses none. */
-    ownFolder: (id) => ownFolder(id),
     /**
      * Where a conversation of a bot works, for the folder control: the folder it was born in (null
      * when that is the bot's own, or when the conversation is not loaded), the bot's own folder,

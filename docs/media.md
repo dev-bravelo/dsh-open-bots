@@ -1,6 +1,6 @@
 # Media in the conversation: images and videos
 
-**Status: phases 1 to 3 built** (2026-11-09): the Host part lists a turn's media and serves it with byte ranges ([`src/host/media.js`](../src/host/media.js)), and the interface draws the strip ([`client.js`](../client.js), `MediaStrip`). Still open: a trial on a real phone. Harness facts on this page come from reading the code of DeepSeek Harness **0.2.2-rc.1** on 2026-11-09 and from a trial on `dsh web` the same day (phase 0), unless a line says otherwise.
+**Status: phases 1 to 3 built** (2026-11-09): the Host part lists a turn's media and serves it with byte ranges ([`src/host/media.js`](../src/host/media.js)), and the interface draws the strip ([`client.js`](../client.js), `MediaStrip`). Since 0.2.8 (2026-11-25) the file route answers an open range to the end of the file, which is what lets a video longer than the first answer play to its end in the Desktop window ([why](#3-a-media-route-with-byte-ranges)). Still open: a trial on a real phone. Harness facts on this page come from reading the code of DeepSeek Harness **0.2.2-rc.1** on 2026-11-09 and from a trial on `dsh web` the same day (phase 0), unless a line says otherwise.
 
 **Contents:** [Goal](#goal) · [What the Harness does today](#what-the-harness-does-today) · [Design](#design) · [Security](#security) · [Phases](#phases) · [Open points](#open-points)
 
@@ -25,7 +25,7 @@ The model only has to mention where the file is. Generating the media and downlo
 | A path in plain text | Stays plain text, with no link (trial) | Chat Markdown |
 | End of a turn | `conversation.chat.turnTail` is a `list` slot with `session` scope that receives `{ turn, seq, openFile }`. The changed-files card is one entry; a plugin can add its own without hiding it | `dsh-client-ui-chat`, `TurnTailNodeView` |
 | Conversation events | `ctx.uiConversation.events.register` accepts Definitions that match session events (durable or transient) and build State per Context; official targets (goals, questions, deliverables) use it | `dsh-client-ui-conversation` README |
-| Desktop bridge | Every `dsh-app://app/api/...` request is forwarded to the local Host server with its headers and a streamed body (`forwardWebRequest`), so plugin routes and `/api/file` work in the Desktop window | Desktop `lib/main.js` |
+| Desktop bridge | Every `dsh-app://app/api/...` request is forwarded to the local Host server with its headers and a streamed body (`forwardWebRequest`), so plugin routes and `/api/file` work in the Desktop window. It withholds `content-length` from the answer, and the page's scheme is not HTTP: there, Chromium's media loader does not read `content-range` and takes the end of an answer for the end of the file (read in the Desktop's code and in Chromium's `resource_multi_buffer_data_provider.cc` on 2026-11-25; seen in the trial of that day) | Desktop `lib/main.js` |
 | Phone access | A reverse proxy in front of the local server, such as the `dsh-mobile-access` plugin, forwards `Range` and `206` unchanged. Safari on iPhone is known to play `<video>` only from a server that answers byte ranges; this is browser behavior, not yet tried here (phase 2, on a real phone) | Read in that plugin's bridge |
 
 The session events the media strip reads already exist (seen in the trial's session log):
@@ -79,6 +79,8 @@ An entry in `conversation.chat.turnTail`, drawn in every conversation, bot or no
 `/api/open-bots/media?session=<id>&turn=<n>` (or `turns=<n,m,...>`, up to 200, reading the log once) gives the lists, and `/api/open-bots/media/file` serves the bytes, both on the official `/api` channel (`ctx.connection.fetch.register`). The file route:
 
 - answers `Range` with `206 Partial Content`, which Safari on iPhone needs, and whole files with `200`;
+- answers an open range (`bytes=N-`) to the end of the file, never with a shorter piece. Until 0.2.7 a long range got its first 8 MiB and the player was expected to ask for the next piece. Over HTTP Chromium does ask; in the Desktop window (see [the bridge](#what-the-harness-does-today)) it takes the end of that answer for the end of the file, so a video stopped at its first 8 MiB with a decode error;
+- sends an answer longer than 1 MiB as a stream read one step (1 MiB) at a time, as the receiver asks for it. The file is opened and closed at each step, so a paused player or an idle cover keeps no file open and the folder can still be moved or removed. Each step checks the file is still the listed version: a file that changed or ended early fails the stream, it is never padded. The first step is read before answering, so a file that changed since the list still gets `404`;
 - serves only files the Host part found in that conversation's session log (see [Finding the media](#1-finding-the-media-with-no-help-from-the-model)), by an opaque id, never a path sent by the Client;
 - sets the content type from the file's first bytes and size limits per type;
 - uses a versioned address (the id plus the file's size and its modification and change times in nanoseconds) with `private, max-age=31536000, immutable`, as `/api/file` does, so seeking or replaying a video does not fetch it again, and a changed file gets a new address;
@@ -107,6 +109,19 @@ Every phase ends with tests, a code review at the effort level of the working se
 | 2 | Video player and image gallery in the strip | **Built on 2026-11-09, seen on `dsh web` 0.2.2-rc.1** at desktop and phone width (375 px, 2×2 grid, no sideways scroll), light and dark: the gallery with `+2` for 5 images, the large view (counter, arrows, swipe, swipe down to close, `Esc`, `Z` to zoom and arrows to move, focus returned), one-click video with the native controls, and the official file menu on right click (`Copy file path`, `Copy image`, `Show in folder`, open in the preview or the app, download). **Desktop window, Windows** (the maintainer's trial, 2026-11-09): images and the one-click video work; the large view's close button sat under the window's own close button, so a click closed the Harness. Fixed the same day: the view starts below the official top clearance, the close button is named, a click on the backdrop closes (seen on `dsh web` with the Desktop markers set by hand: 40 px on Windows, 48 px on macOS, 0 in full screen; not seen in a macOS window). **Not yet seen:** a real phone |
 | 3 | The three detection sources, no duplicates, and the guidance for media tools | **Done on 2026-11-09 on `dsh web` 0.2.2-rc.1**, with a text-only model (Nemotron 3.5 Lightning, NVIDIA): a video only printed by a command while the answer said "feito"; a path with a space in plain text; broken Markdown (a bare relative target with a space), which the trial first missed and the parser now reads; a file delivered with `present`, shown under the official delivery card; and a correct Markdown embed, drawn by the Harness and not repeated, also with a `\_` folder in the path. Guidance written in the global instructions and in the media skills |
 
+**A long video in the Desktop window (0.2.8, 2026-11-25).** Trial outside the Harness: Electron 44.7.0 (Chromium 152, the Desktop's own version), a page loaded from a scheme of its own with the Desktop's privileges, a copy of the Desktop's forwarding rule (it withholds `content-length`) and the plugin's file route, playing a 20.1 s, 25.5 MB MP4 (H.264 and AAC, index at the start).
+
+| Route code | Page from | Requests the player made | Played to |
+|---|---|---|---|
+| 0.2.7 | the scheme, as the Desktop | 1 (`bytes=0-`, answered with the first 8 MiB) | 6.59 s, then `PIPELINE_ERROR_DECODE` |
+| 0.2.7 | `http://127.0.0.1` | 4, one per piece | the end |
+| 0.2.8 | the scheme, as the Desktop | 1, answered to the end | the end |
+| 0.2.8 | `http://127.0.0.1` | 1, answered to the end | the end |
+
+With the 0.2.8 code, on the scheme and over HTTP alike, the same video also played to its end after a 40 s pause at 2 s, after a jump to 70% as soon as it began, and beside 15 covers nobody clicked (an ordinary request sent meanwhile was answered in 3 to 4 ms, and none of the 16 video requests was open at the end). The cover of a video nobody clicked read about 6 MiB of the file on the scheme (8 MiB with 0.2.7) and about 21 MiB over HTTP (64 MiB with 0.2.7). On the scheme, the request of a single cover was still open 45 s later, waiting, with no file open behind it; over HTTP the browser closes it by itself.
+
+Not seen in this trial: the Desktop application itself, a video of several gigabytes, and a phone.
+
 ## Open points
 
 | Point | How it closes |
@@ -115,5 +130,5 @@ Every phase ends with tests, a code review at the effort level of the working se
 | The touch behavior of the official file menu (long press) on a real phone | A phone trial. The API was closed in phase 2: `ctx.contextMenus.open({ kind: 'file', value: { sessionId, path } }, { x, y })`, injected only when the screen has the service |
 | What the end-of-turn slot hands over | Closed in phase 2: `turn` is the whole turn (`turn`, `start`, `end`, `steps`, `status`), not a number; the strip asks once the turn is no longer running |
 | Whether `readImageRequest` makes a thumbnail from a file that was not saved with `saveImage` first | Before phase 2. If it does not, the grid uses the original file at a small display size, with `loading="lazy"` and `decoding="async"` |
-| Whether the Desktop window carries the binary body and `206` of a plugin route as `dsh web` does | Closed on 2026-11-09: images showed and a video played in the Desktop window on Windows |
+| Whether the Desktop window carries the binary body and `206` of a plugin route as `dsh web` does | Closed on 2026-11-09 for images and short videos: they showed and played in the Desktop window on Windows. A video over 8 MiB stopped at that point (the maintainer's report, 2026-11-25): fixed in 0.2.8, see the trial below the phases |
 | The first video frame without a native library | Phase 2: the browser draws it from the loaded video; otherwise a neutral poster |

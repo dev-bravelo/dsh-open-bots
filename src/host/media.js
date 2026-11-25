@@ -29,9 +29,11 @@ export const MAX_TURNS = 200
 /** Size caps per kind: an image larger than this is not shown, nor a video. */
 export const MAX_IMAGE_BYTES = 64 * 1024 * 1024
 export const MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024
-/** Largest piece sent for one range request, and largest whole file sent without a range. */
-export const CHUNK_BYTES = 8 * 1024 * 1024
-export const MAX_WHOLE_BYTES = 64 * 1024 * 1024
+/**
+ * Bytes read from the file for each step of an answer. An answer longer than one step is a stream
+ * of steps, and no file stays open between two of them: a paused player holds nothing.
+ */
+export const STEP_BYTES = 1024 * 1024
 /** The Harness's default inline image cap (attachments.imageLimits.maxImageBytes) since 0.2.2-rc.1. */
 export const DEFAULT_INLINE_BYTES = 50 * 1024 * 1024
 /** A file a tool printed counts as made in the conversation when it changed at most this long before it began. */
@@ -253,7 +255,13 @@ export function turnReferences(events, turn, options) {
   return { cwd: entry?.cwd ?? cwd, startedAt: entry?.startedAt, sessionStartedAt, refs: entry?.refs ?? [] }
 }
 
-/** The byte range of a request, `null` with no usable header, or 'unsatisfiable'. One range only. */
+/**
+ * The byte range of a request, `null` with no usable header, or 'unsatisfiable'. One range only.
+ * An open end goes to the end of the file, never to a shorter piece: on a scheme that is not HTTP
+ * (the Harness Desktop window), Chromium does not read `content-range` and takes the end of the
+ * answer for the end of the file, so a video answered in pieces stopped at the first one (seen on
+ * 2026-11-25, Desktop 0.2.2-rc.1).
+ */
 export function parseRange(header, size) {
   const match = /^bytes=(\d*)-(\d*)$/u.exec(String(header ?? '').trim())
   if (!match || (match[1] === '' && match[2] === '')) return null
@@ -270,20 +278,55 @@ export function parseRange(header, size) {
     end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1)
     if (start >= size || end < start) return 'unsatisfiable'
   }
-  // A long range gets its first piece; the player asks for the next one.
-  return { start, end: Math.min(end, start + CHUNK_BYTES - 1) }
+  return { start, end }
 }
 
-/** Reads up to `length` bytes from `offset`. */
-async function readPart(file, offset, length) {
+/** What changes when a file changes: size, and modification and change times in nanoseconds. */
+const versionOf = (info) => `${info.size.toString(36)}-${info.mtimeNs.toString(36)}-${info.ctimeNs.toString(36)}`
+
+/**
+ * Reads up to `length` bytes from `offset`, opening and closing the file. With a `version`, gives
+ * undefined when the file is no longer that one.
+ */
+async function readPart(file, offset, length, version) {
   const handle = await fs.open(file, 'r')
   try {
+    if (version !== undefined && versionOf(await handle.stat({ bigint: true })) !== version) return undefined
     const buffer = Buffer.alloc(length)
-    const { bytesRead } = await handle.read(buffer, 0, length, offset)
-    return buffer.subarray(0, bytesRead)
+    let read = 0
+    while (read < length) {
+      const { bytesRead } = await handle.read(buffer, read, length - read, offset + read)
+      if (bytesRead === 0) break
+      read += bytesRead
+    }
+    return buffer.subarray(0, read)
   } finally {
     await handle.close()
   }
+}
+
+/**
+ * The body of an answer longer than one step: `length` bytes from `start`, whose first step is
+ * already read. Each later step is read when the receiver asks for it, and checks the file is
+ * still the listed version; a file that changed or ended early fails the stream, never pads it.
+ */
+function streamPart(file, version, first, start, length) {
+  const end = start + length
+  let offset = start + first.length
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(first)
+    },
+    async pull(controller) {
+      const want = Math.min(STEP_BYTES, end - offset)
+      const step = await readPart(file, offset, want, version).catch(() => undefined)
+      if (!step || step.length !== want) return controller.error(new Error('o arquivo mudou durante a leitura'))
+      offset += want
+      controller.enqueue(step)
+      if (offset >= end) controller.close()
+      return undefined
+    },
+  })
 }
 
 /**
@@ -303,7 +346,7 @@ async function inspect(file) {
   const type = sniffMedia(await readPart(file, 0, 64).catch(() => Buffer.alloc(0)))
   if (!type) return undefined
   if (size > (type.kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES)) return undefined
-  return { ...type, size, mtimeMs: Number(info.mtimeMs), version: `${info.size.toString(36)}-${info.mtimeNs.toString(36)}-${info.ctimeNs.toString(36)}` }
+  return { ...type, size, mtimeMs: Number(info.mtimeMs), version: versionOf(info) }
 }
 
 /** The first candidate path that is a media file, with its details. */
@@ -423,14 +466,15 @@ export function createMedia({ readSession, inlineBytes = () => DEFAULT_INLINE_BY
     const head = request.method === 'HEAD'
     const start = range ? range.start : 0
     const length = range ? range.end - range.start + 1 : info.size
-    if (!range && info.size > MAX_WHOLE_BYTES) return json({ error: 'arquivo grande demais para uma só resposta: peça por partes (Range)' }, 413)
     headers['content-length'] = String(length)
     if (range) headers['content-range'] = `bytes ${range.start}-${range.end}/${info.size}`
     if (head) return new Response(null, { status: range ? 206 : 200, headers })
-    const body = await readPart(entry.file, start, length).catch(() => undefined)
-    // The file shrank or vanished between the check and the read: no short body under a longer length.
-    if (!body || body.length !== length) return changed()
-    return new Response(body, { status: range ? 206 : 200, headers })
+    // The first step is read before answering: a file that changed, shrank or vanished since the
+    // check is refused, instead of a short body under a longer length.
+    const want = Math.min(length, STEP_BYTES)
+    const first = await readPart(entry.file, start, want, info.version).catch(() => undefined)
+    if (!first || first.length !== want) return changed()
+    return new Response(want === length ? first : streamPart(entry.file, info.version, first, start, length), { status: range ? 206 : 200, headers })
   }
 
   return { list, listTurns, serve }

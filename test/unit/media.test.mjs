@@ -2,12 +2,12 @@
 // ranges, the references of one turn of the log, and the service that lists a turn's files and
 // serves them by id. Files are generated here; the plugin ships no samples.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { after, test } from 'node:test'
-import { CHUNK_BYTES, MAX_EXAMINED, MAX_PER_TURN, createMedia, findPaths, parseRange, resolvePath, sniffMedia, turnReferences } from '../../src/host/media.js'
+import { MAX_EXAMINED, MAX_PER_TURN, STEP_BYTES, createMedia, findPaths, parseRange, resolvePath, sniffMedia, turnReferences } from '../../src/host/media.js'
 import { SOURCE_KIND as BRAIN_SOURCE } from '../../src/host/brain.js'
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'open-bots-media-'))
@@ -114,13 +114,15 @@ test('the type comes from the bytes: raster images and videos; SVG and HEIC are 
   assert.equal(sniffMedia(Buffer.alloc(0)), undefined)
 })
 
-test('byte ranges: start-end, open end, suffix, a long range cut to one piece, and unsatisfiable ones', () => {
+test('byte ranges: start-end, open end, suffix, an open end that reaches the end of a long file, and unsatisfiable ones', () => {
   assert.deepEqual(parseRange('bytes=0-99', 1000), { start: 0, end: 99 })
   assert.deepEqual(parseRange('bytes=900-', 1000), { start: 900, end: 999 })
   assert.deepEqual(parseRange('bytes=-100', 1000), { start: 900, end: 999 })
   assert.deepEqual(parseRange('bytes=-5000', 1000), { start: 0, end: 999 })
   assert.deepEqual(parseRange('bytes=10-5000', 1000), { start: 10, end: 999 })
-  assert.deepEqual(parseRange('bytes=0-', CHUNK_BYTES * 3), { start: 0, end: CHUNK_BYTES - 1 })
+  // Never a shorter piece: off HTTP, Chromium takes the end of the answer for the end of the file.
+  assert.deepEqual(parseRange('bytes=0-', 3_000_000_000), { start: 0, end: 2_999_999_999 })
+  assert.deepEqual(parseRange('bytes=7-', 3_000_000_000), { start: 7, end: 2_999_999_999 })
   assert.equal(parseRange('bytes=1000-', 1000), 'unsatisfiable')
   assert.equal(parseRange('bytes=50-10', 1000), 'unsatisfiable')
   assert.equal(parseRange('bytes=-0', 1000), 'unsatisfiable')
@@ -356,6 +358,62 @@ test('the file route: whole file, byte ranges, HEAD, 416, and refusal of unknown
   const [again] = (await media.list('sessao', 1)).items
   assert.notEqual(again.url, item.url)
   assert.equal((await at(again.url)).status, 200)
+})
+
+test('a video longer than one step: an open range is answered to the end, read as it is asked for, with no file left open', async () => {
+  const size = STEP_BYTES * 3 + 100
+  const bytes = isoMedia('isom', size)
+  for (let at = 16; at < size; at++) bytes[at] = at % 251
+  const folder = 'longo'
+  const video = put(`${folder}/clipe.mp4`, bytes)
+  const events = [{ type: 'turn/start', time: Date.now(), data: { turn: 1 } }, assistant(1, `<${video}>`)]
+  const { media } = service(events)
+  const [item] = (await media.list('sessao', 1)).items
+  const at = (range) => media.serve(new Request(`http://localhost${item.url}`, range ? { headers: { range } } : undefined))
+
+  // The player's first request. The whole rest of the file comes, declared as such.
+  const open = await at('bytes=0-')
+  assert.equal(open.status, 206)
+  assert.equal(open.headers.get('content-range'), `bytes 0-${size - 1}/${size}`)
+  assert.equal(open.headers.get('content-length'), String(size))
+  assert.ok(Buffer.from(await open.arrayBuffer()).equals(bytes))
+
+  // A seek: from the middle of a step to the end.
+  const from = STEP_BYTES + 10
+  const seek = await at(`bytes=${from}-`)
+  assert.equal(seek.headers.get('content-range'), `bytes ${from}-${size - 1}/${size}`)
+  assert.ok(Buffer.from(await seek.arrayBuffer()).equals(bytes.subarray(from)))
+
+  // A bounded range across two steps, and the whole file with no range.
+  const across = await at(`bytes=${STEP_BYTES - 5}-${STEP_BYTES * 2 + 4}`)
+  assert.ok(Buffer.from(await across.arrayBuffer()).equals(bytes.subarray(STEP_BYTES - 5, STEP_BYTES * 2 + 5)))
+  const whole = await at()
+  assert.equal(whole.status, 200)
+  assert.equal((await whole.arrayBuffer()).byteLength, size)
+
+  /** Reads an answer to its end or to its failure; gives the bytes received before either. */
+  const drain = async (reader, received = 0) => {
+    for (let step = await reader.read(); !step.done; step = await reader.read()) received += step.value.length
+    return received
+  }
+
+  // The file changes while a paused answer waits: the rest fails, it is never padded or mixed.
+  const paused = (await at('bytes=0-')).body.getReader()
+  const first = await paused.read()
+  assert.equal(first.value.length, STEP_BYTES, 'one step at a time')
+  writeFileSync(video, isoMedia('isom', size + 1))
+  await assert.rejects(drain(paused), /mudou/)
+
+  // A paused answer holds no open file: the folder can go (on Windows an open file would keep it),
+  // and the rest of that answer fails.
+  const [again] = (await media.list('sessao', 1)).items
+  const waiting = (await media.serve(new Request(`http://localhost${again.url}`, { headers: { range: 'bytes=0-' } }))).body.getReader()
+  await waiting.read()
+  // The step being read ahead closes the file when it is done; the retries wait for that, not for a
+  // file held for as long as the answer lasts, which would outlive them.
+  rmSync(path.join(root, folder), { recursive: true, maxRetries: 20, retryDelay: 25 })
+  assert.equal(existsSync(path.join(root, folder)), false)
+  await assert.rejects(drain(waiting), /mudou/)
 })
 
 test('the media and file routes are on the official /api and answer what the service says', async () => {

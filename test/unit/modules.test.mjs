@@ -150,6 +150,34 @@ test('the screen chooses the brain model and level through the action route', as
   assert.deepEqual(await post({ action: 'setBrainModel', id: 'lia', model }), { ok: true, value: { id: 'lia', brain: model } })
   assert.deepEqual((await post({ action: 'setBrainModel', id: 'lia' })).value, { id: 'lia', brain: null }, 'no model: the brain follows the conversation')
   assert.deepEqual(calls, [['lia', model], ['lia', null]])
+
+  // The brain on or off: a change is told to the brain and written to its journal; the same choice is neither.
+  let mode = null
+  const recorded = []
+  const told = []
+  shared.roster = {
+    get: (id) => ({ id, brainMode: mode }),
+    setBrainMode: async (id, next) => {
+      if (next !== 'on' && next !== 'off') throw new Error('O cérebro tem dois estados: ligado ou desligado.')
+      mode = next === 'off' ? 'off' : null
+      return { id, brainMode: mode }
+    },
+  }
+  // A journal of the test's own: the real one writes under the data root.
+  shared.journal = { record: async (id, entry) => recorded.push([id, entry]) }
+  shared.brain = { switched: (bot) => told.push(bot.brainMode) }
+  assert.deepEqual(await post({ action: 'setBrainMode', id: 'lia', mode: 'off' }), { ok: true, value: { id: 'lia', brainMode: 'off' } })
+  await post({ action: 'setBrainMode', id: 'lia', mode: 'off' })
+  assert.deepEqual(recorded, [['lia', { kind: 'switch', to: 'off' }]])
+  assert.deepEqual(told, ['off'])
+  await post({ action: 'setBrainMode', id: 'lia', mode: 'on' })
+  assert.deepEqual(recorded.at(-1), ['lia', { kind: 'switch', to: 'on' }])
+  assert.deepEqual(told, ['off', null])
+  assert.match((await post({ action: 'setBrainMode', id: 'lia', mode: 'talvez' })).error, /ligado ou desligado/)
+  assert.equal(recorded.length, 2)
+  // A journal that cannot be written does not undo the choice.
+  shared.journal = { record: async () => Promise.reject(new Error('disco cheio')) }
+  assert.equal((await post({ action: 'setBrainMode', id: 'lia', mode: 'off' })).value.brainMode, 'off')
   dispose()
 })
 

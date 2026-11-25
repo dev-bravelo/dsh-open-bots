@@ -75,6 +75,7 @@ function newBot({ name, title = '', description = '', role = '', metodo = '', le
     leader,
     model,
     brain: null,
+    brainMode: null,
     sessionId: '',
     previousSessions: [],
     createdAt: now,
@@ -431,6 +432,21 @@ export function apply(ctx, config, shared) {
         const bot = find(id)
         const brain = await checkModel(parseModel(selection ?? null))
         const saved = await save({ ...bot, brain })
+        changed()
+        return saved
+      }),
+    /**
+     * Turns the bot's brain on or off, by the person's choice on the screen (docs/brain.md, "On and
+     * off"). It is the bot's: it applies to every one of its conversations, from the brain's next
+     * piece of work. Returns the bot, saved only when the choice changed.
+     */
+    setBrainMode: (id, mode) =>
+      serial(async () => {
+        const bot = find(id)
+        if (mode !== 'on' && mode !== 'off') throw new Error('O cérebro tem dois estados: ligado ou desligado.')
+        const brainMode = mode === 'off' ? 'off' : null
+        if ((bot.brainMode ?? null) === brainMode) return bot
+        const saved = await save({ ...bot, brainMode })
         changed()
         return saved
       }),

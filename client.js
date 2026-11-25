@@ -14,7 +14,8 @@
 //   large view) and videos (one-click player) the turn mentioned or produced, with the official file
 //   menu on right click (docs/media.md);
 // - in a bot's conversation, the "Cérebro" tab next to "Voz": what the bot's brain is doing and the journal
-//   of what it did, one line per piece of work, with its proof under it (docs/brain.md#the-journal).
+//   of what it did, one line per piece of work, with its proof under it (docs/brain.md#the-journal),
+//   and the switch that turns the bot's brain off and on (docs/brain.md#on-and-off).
 //
 // The data comes from the /api/open-bots/bots route, which waits for the next change (up to 25 s) and
 // is requested again right after. The last list is kept in the browser, so the panel opens instantly.
@@ -371,10 +372,12 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         ],
       })
     /** The brain at work: two halves of round lobes and a fold on each, in the stroke of the other icons. */
-    const BrainIcon = () =>
+    const BrainIcon = ({ off = false } = {}) =>
       Icon({
         size: 14,
         path: [
+          // Off: a stroke across it, so the state does not rest on color alone.
+          off ? h('path', { key: 's', d: 'M2.5 2.5l11 11' }) : null,
           h('path', { key: 'l', d: 'M8 3.6A2.2 2.2 0 0 0 4.1 4.7A2.4 2.4 0 0 0 3 8.4A2.4 2.4 0 0 0 4.4 12A2.1 2.1 0 0 0 8 12.6' }),
           h('path', { key: 'r', d: 'M8 3.6A2.2 2.2 0 0 1 11.9 4.7A2.4 2.4 0 0 1 13 8.4A2.4 2.4 0 0 1 11.6 12A2.1 2.1 0 0 1 8 12.6' }),
           h('path', { key: 'c', d: 'M8 3.6v9M5 6.9a1.7 1.7 0 0 0 1.7 1.5M11 6.9a1.7 1.7 0 0 1-1.7 1.5' }),
@@ -382,6 +385,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       })
     /** The brain-at-work sign, with its meaning for whoever does not see it; its style is global (HEAD_CSS), as it also shows in the conversation header. */
     const BrainMark = () => h('span', { className: 'dob-brain', role: 'img', 'aria-label': 'Cérebro trabalhando', title: 'O cérebro está trabalhando' }, h(BrainIcon))
+    /** The sign of a brain the person turned off: still, struck through, and saying where to turn it on. */
+    const BrainOffMark = () => h('span', { className: 'dob-brain-off', role: 'img', 'aria-label': 'Cérebro desligado', title: 'O cérebro deste bot está desligado. Para ligar, abra a aba Cérebro.' }, h(BrainIcon, { off: true }))
 
     /** What the new conversation keeps and what it leaves behind: said on the button, so nobody fears losing anything. */
     const freshHint = (bot) =>
@@ -437,6 +442,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 .dob-brain svg{display:block}
 @keyframes dob-think{50%{opacity:.4}}
 @media (prefers-reduced-motion:reduce){.dob-brain{animation:none}}
+.dob-brain-off{display:inline-block;color:var(--dsw-alias-label-tertiary);line-height:0}
+.dob-brain-off svg{display:block}
 .dob-folder{position:relative;display:inline-flex;flex:0 1 auto;align-items:center;gap:6px;min-width:44px;height:28px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;cursor:pointer}
 .dob-folder svg{flex:none}
 .dob-folder-name{flex:0 1 auto;min-width:0;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1279,6 +1286,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         const asked = String(entry.task ?? '').replace(/[.\s]+$/u, '')
         return { text: `${TASK_ENDS[entry.state] ?? 'Tarefa encerrada'}${took ? ` em ${took}` : ''}: “${asked}”.`, quiet: false, warn: ['failed', 'timeout', 'needs-authorization'].includes(entry.state) }
       }
+      if (entry.kind === 'switch') return { text: entry.to === 'off' ? 'Você desligou o cérebro.' : 'Você ligou o cérebro.', quiet: false, warn: false }
       const rest = entry.restUntil ? ` e descansa até ${clockOf(entry.restUntil)}` : ''
       return { text: `${FAILED_PARTS[entry.what] ?? 'O cérebro falhou'}${rest}.`, quiet: false, warn: true }
     }
@@ -1298,6 +1306,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         return [{ outcome: 'done', label: '', text: '', pairs: [...pair('Pedido', entry.task), ...pair('Para', entry.for === 'use' ? 'uso do próprio bot, sem contar a você' : 'contar a você'), ...pair('Resumo', entry.summary), ...pair('Motivo', entry.reason)] }]
       }
       if (entry.kind === 'failure') return [{ outcome: 'refused', label: '', text: '', pairs: pair('Motivo', entry.reason) }]
+      if (entry.kind === 'switch') return []
       return (entry.items ?? []).map((item) => ({
         outcome: item.outcome,
         label: ITEM_LABELS[item.action]?.[item.outcome] ?? item.action,
@@ -1319,6 +1328,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
     function brainNow(status) {
       if (!status) return { text: 'O cérebro deste bot não está ligado agora.', working: false, warn: false }
       const tasks = status.tasks ?? []
+      // Off by the person's choice; a task it had already started still shows as work.
+      if (status.off && !tasks.length) return { text: 'Desligado. O bot trabalha sozinho: o cérebro não lê nem gasta.', working: false, warn: false }
       if (tasks.length) return { text: `Trabalhando agora numa tarefa: “${tasks[0].task}”${tasks.length > 1 ? `, e em mais ${tasks.length - 1}` : ''}.`, working: true, warn: false }
       if (status.reviewing || status.working) return { text: 'Trabalhando agora: revisando as últimas falas.', working: true, warn: false }
       const waiting = status.pending > 0 ? ` ${plural(status.pending, 'fala desta conversa espera', 'falas desta conversa esperam')} a volta.` : ''
@@ -1330,6 +1341,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 
     /** When the review runs, from its cadence: after a rest, or at every so many exchanges. */
     function brainCadence(status) {
+      if (status?.off) return ''
       const minutes = Math.round((status?.cadence?.afterMs ?? 0) / 60_000)
       const every = status?.cadence?.every ?? 0
       if (!minutes || !every) return ''
@@ -1351,6 +1363,16 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 .dob-brainlog-in{max-width:720px;margin:0 auto}
 .dob-brainlog :focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
 .dob-brainlog h2{margin:0;font-size:16px;line-height:24px;font-weight:600}
+.dob-brainlog-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px}
+.dob-brainlog-head h2{min-width:0;overflow-wrap:anywhere}
+.dob-brainlog-switch{display:inline-flex;flex:none;gap:2px;padding:2px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px}
+.dob-brainlog-switch button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;cursor:pointer}
+.dob-brainlog-switch button:hover{color:var(--dsw-alias-label-primary)}
+.dob-brainlog-switch button[aria-pressed="true"]{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary);font-weight:500}
+.dob-brainlog-switch button:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+.dob-brainlog-switch button:disabled{cursor:default}
+.dob-brainlog-switch svg{display:block}
+@media (pointer:coarse){.dob-brainlog-switch button{height:44px;padding:0 16px}}
 .dob-brainlog-now{display:flex;align-items:flex-start;gap:8px;margin:4px 0 0;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .dob-brainlog-now[data-tone="warn"]{color:var(--dsw-alias-state-warn-label)}
 .dob-brainlog-now .dob-brain{flex:none;margin-top:3px}
@@ -1424,6 +1446,11 @@ button.dob-brainlog-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
       )
     }
 
+    const BRAIN_MODES = [
+      { mode: 'on', label: 'Ligado', detail: 'Revisa as falas, arruma a memória e faz as tarefas que o bot passa.' },
+      { mode: 'off', label: 'Desligado', detail: 'Não lê e não gasta. O bot trabalha sozinho.' },
+    ]
+
     /** The "Cérebro" tab of a bot's conversation. */
     function BrainView({ sessionId, store }) {
       const bot = React.useSyncExternalStore(store.subscribe, () => store.botForSession(sessionId))
@@ -1431,7 +1458,31 @@ button.dob-brainlog-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
       const [failure, setFailure] = React.useState('')
       const [open, setOpen] = React.useState(() => new Set())
       const [fetching, setFetching] = React.useState(false)
+      // The brain on or off (docs/brain.md, "On and off"). What the person just chose shows at once,
+      // until the list of bots brings it.
+      const [chosen, setChosen] = React.useState(null)
+      const [switching, setSwitching] = React.useState(false)
       const botId = bot?.id
+      const savedMode = bot?.brainMode === 'off' ? 'off' : 'on'
+      React.useEffect(() => setChosen(null), [savedMode, botId])
+      const mode = chosen ?? savedMode
+      const setMode = (next) => {
+        if (switching || !botId || next === mode) return undefined
+        setSwitching(true)
+        return Promise.resolve(store.act('setBrainMode', { id: botId, mode: next }))
+          .then(() => {
+            setChosen(next)
+            return store.brain(sessionId)
+          })
+          .then(
+            (fresh) => {
+              setFailure('')
+              setData((before) => brainMerge(before, fresh))
+            },
+            (error) => setFailure(error?.message ?? String(error)),
+          )
+          .finally(() => setSwitching(false))
+      }
       // The journal grew, or the brain started or stopped working: read again.
       const stamp = `${bot?.brainAt ?? 0}:${bot?.brainWorking ? 1 : 0}`
       // Another conversation in the same tab starts clean: one bot's lines never show under another's name.
@@ -1499,10 +1550,12 @@ button.dob-brainlog-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
         const details = brainDetails(entry).some((item) => item.label || item.pairs.length)
         const id = `dob-brain-${entry.id}`
         const expanded = open.has(entry.id)
-        const elsewhere = entry.sessionId && entry.sessionId !== sessionId ? h('small', null, 'em outra conversa deste bot') : null
+        const elsewhere = entry.sessionId && entry.sessionId !== sessionId ? h('small', { key: 'e' }, 'em outra conversa deste bot') : null
+        // The model chosen for the brain failed and the bot's own did this work.
+        const instead = entry.insteadOf ? h('small', { key: 'i' }, `feito com o modelo do bot, porque ${entry.insteadOf} falhou`) : null
         const cells = [
           h('time', { key: 't', className: 'dob-brainlog-time', dateTime: new Date(entry.at).toISOString() }, clockOf(entry.at)),
-          h('span', { key: 'w', className: 'dob-brainlog-what', 'data-tone': line.warn ? 'warn' : line.quiet ? 'quiet' : undefined }, line.text, elsewhere),
+          h('span', { key: 'w', className: 'dob-brainlog-what', 'data-tone': line.warn ? 'warn' : line.quiet ? 'quiet' : undefined }, line.text, elsewhere, instead),
           details ? h(BrainChevron, { key: 'c' }) : h('span', { key: 'c', 'aria-hidden': true }),
         ]
         return h(
@@ -1512,10 +1565,27 @@ button.dob-brainlog-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
           details && expanded ? h(BrainDetails, { entry, id }) : null,
         )
       }
+      // On or off, next to the title: where the person reads about the brain is where they turn it off.
+      // The composer's tool row was tried and measured (2026-11-25): one more control there made the
+      // Harness fold the model's name away and, at 320 px, pushed the send button off the screen.
+      const scope = 'Vale para este bot, em todas as conversas dele.'
+      const turn = h(
+        'div',
+        { className: 'dob-brainlog-switch', role: 'group', 'aria-label': 'Cérebro deste bot', title: scope },
+        BRAIN_MODES.map((option) =>
+          h(
+            'button',
+            { key: option.mode, type: 'button', 'aria-pressed': option.mode === mode, disabled: switching, title: option.detail, onClick: () => setMode(option.mode) },
+            option.mode === 'off' ? h(BrainIcon, { off: true }) : h(BrainIcon),
+            option.label,
+          ),
+        ),
+      )
       return frame(
-        title,
+        h('div', { className: 'dob-brainlog-head' }, title, turn),
         h('p', { className: 'dob-brainlog-now', role: 'status', 'data-tone': now.warn ? 'warn' : undefined }, now.working ? h(BrainMark) : null, h('span', null, now.text)),
         cadence ? h('p', { className: 'dob-brainlog-hint' }, cadence) : null,
+        h('p', { className: 'dob-brainlog-hint' }, mode === 'off' ? `${scope} Uma tarefa que o cérebro já tinha começado termina.` : `Ligado ou desligado: ${scope.charAt(0).toLowerCase()}${scope.slice(1)}`),
         failure ? h('p', { className: 'dob-brainlog-hint', role: 'alert' }, `Não deu para atualizar agora: ${failure}`) : null,
         data.entries.length
           ? days.map((day) => h('section', { key: day.label, 'aria-label': day.label }, h('h3', { className: 'dob-brainlog-day' }, day.label), h('ul', { className: 'dob-brainlog-list' }, day.entries.map(row))))
@@ -1556,7 +1626,8 @@ button.dob-brainlog-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
         h(Avatar, { bot, size: 20 }),
         bot.title ? h('span', null, bot.title) : null,
         // While the bot's brain works, the same small brain as in the list (maintainer, 2026-11-11).
-        bot.brainWorking ? h(BrainMark) : null,
+        // Turned off by the person: the same seat says so, still. A task it had started still shows as work.
+        bot.brainWorking ? h(BrainMark) : bot.brainMode === 'off' ? h(BrainOffMark) : null,
       )
     }
 

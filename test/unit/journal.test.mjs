@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { createFiles } from '../../src/host/files.js'
-import { KEEP, MAX_PAGE, TEXT_CHARS, consolidationEntry, createJournal, failureEntry, outcomeOf, reviewEntry, taskEntry } from '../../src/host/journal.js'
+import { KEEP, MAX_PAGE, TEXT_CHARS, consolidationEntry, createJournal, failureEntry, outcomeOf, reviewEntry, switchEntry, taskEntry } from '../../src/host/journal.js'
 import { botPaths } from '../../src/shared/paths.js'
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'open-bots-journal-'))
@@ -88,6 +88,12 @@ test('the other entries: a consolidation with what it merged from, a task in the
   assert.deepEqual([undefined, '', 'concluído'].map((state) => taskEntry({ task: 't', state }).state), ['ended', 'ended', 'ended'], 'a state the schema does not name is not a success')
   assert.deepEqual(failureEntry({ sessionId: 's-1', what: 'review', reason: 'fora do ar', model: 'rota/modelo', restUntil: 5000 }), { kind: 'failure', sessionId: 's-1', what: 'review', reason: 'fora do ar', model: 'rota/modelo', restUntil: 5000 })
   assert.equal('restUntil' in failureEntry({ what: 'review', reason: 'x', restUntil: 0 }), false, 'no rest, no field')
+  // The person's switch, and the model that did the work in place of the chosen one.
+  assert.deepEqual(switchEntry({ to: 'off' }), { kind: 'switch', to: 'off' })
+  assert.deepEqual(switchEntry({ to: 'on' }), { kind: 'switch', to: 'on' })
+  assert.equal(reviewEntry({ sessionId: 's-1', model: 'deepseek/flash', insteadOf: 'venice/sem-saldo', read: 1 }).insteadOf, 'venice/sem-saldo')
+  assert.equal('insteadOf' in reviewEntry({ sessionId: 's-1', model: 'deepseek/flash', read: 1 }), false)
+  assert.equal(consolidationEntry({ model: 'deepseek/flash', insteadOf: 'venice/sem-saldo', topic: 't', before: 1, after: 1 }).insteadOf, 'venice/sem-saldo')
 })
 
 test('the file: entries in order, pages newest first, the oldest leave past the limit, a broken line is skipped', async () => {

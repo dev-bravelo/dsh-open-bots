@@ -15,6 +15,7 @@ import {
   CONSOLIDATE_GROWTH,
   CONSOLIDATE_ITEMS,
   CONSOLIDATE_MIN,
+  CONSOLIDATE_REST_MAX,
   CONSOLIDATE_TOKENS,
   PAUSE_MS,
   REVIEW_ITEMS,
@@ -150,19 +151,23 @@ function setup({ config = { cerebro: { sono: { trocas: 1 } } }, cold = false, br
       // The review: each call takes the next answer from the queue (text, promise of text or error); with an empty queue, nothing to do.
       async prepareCall(config, _signal, configure) {
         const controls = configure ? configure({ ...config }, { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }) : config
-        const next = review.answers.length ? review.answers.shift() : '{}'
+        // `review.byModel` answers by model (and by what was asked) instead of from the queue: for a model that always fails.
+        const byModel = review.byModel
+        const next = byModel ? undefined : review.answers.length ? review.answers.shift() : '{}'
         return {
           config: controls,
           async *stream(options) {
             review.calls.push({ config: controls, options })
-            const answer = await next
+            const answer = await (byModel ? byModel(config.model, options) : next)
             if (answer instanceof Error) {
               yield { type: 'finish', reason: { kind: 'error', failure: { message: answer.message, code: 'X' } } }
               return
             }
             yield { type: 'reasoning-delta', index: 0, text: 'sim? não?' }
-            yield { type: 'text-delta', index: 1, text: answer }
-            yield { type: 'finish', reason: { kind: 'stop' } }
+            // { cut: text }: an answer the provider cut at the size limit.
+            const cut = answer && typeof answer === 'object'
+            yield { type: 'text-delta', index: 1, text: cut ? answer.cut : answer }
+            yield { type: 'finish', reason: { kind: cut ? 'max-tokens' : 'stop' } }
           },
         }
       },
@@ -1340,6 +1345,53 @@ test('a consolidation that fails rests that topic for 10 minutes, with a warning
   assert.equal(review.calls.length, 6, 'after the rest, the topic is tried again')
 })
 
+test('a topic that keeps failing rests longer each time, and the reason says how the answer came, without quoting it', async (t) => {
+  const h = setup()
+  const { shared, bot, review } = h
+  const entries = journalOf(shared)
+  const facts = Array.from({ length: CONSOLIDATE_MIN }, (_, n) => ({ date: '2026-11-12', text: `Fato ${n}.`, id: `f-${n}`, assunto: '' }))
+  Object.assign(shared.memory, { topics: () => [{ topic: 'trabalho', facts }], marks: () => ({}), mark: async () => {}, supersede: async () => ({}), revive: async () => {} })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const lastFailure = () => entries.filter((entry) => entry.kind === 'failure').at(-1)
+  const failing = async (first, second) => {
+    review.answers.push(answer({}), first, second)
+    exchange(h, 'Oi.', 'Oi!')
+    await settle()
+    return lastFailure()
+  }
+  // Cut at the size limit, twice: it is said as a cut, with its size, and never as the text itself.
+  const cut = await failing({ cut: '{"juntar":[{"texto":"segredo da pessoa' }, { cut: '{"juntar":[' })
+  assert.match(cut.reason, /tema "trabalho": o modelo do cérebro \(deepseek\/deepseek-v4-flash\) não respondeu no formato combinado \(um objeto JSON\): a resposta foi cortada pelo limite de tamanho, com 11 caracteres/)
+  assert.doesNotMatch(cut.reason, /segredo/)
+  assert.equal(cut.model, 'deepseek/deepseek-v4-flash')
+  assert.equal(cut.restUntil, now + PAUSE_MS)
+  // The second failure in a row, after the first rest: the rest doubles. An empty answer says so.
+  now += PAUSE_MS + 1
+  const empty = await failing('Sem objeto nenhum.', '   ')
+  assert.match(empty.reason, /a resposta veio vazia/)
+  assert.equal(empty.restUntil, now + PAUSE_MS * 2)
+  now += PAUSE_MS * 2 + 1
+  const plain = await failing('Um.', 'Texto sem objeto.')
+  assert.match(plain.reason, /vieram 17 caracteres, sem objeto/)
+  assert.equal(plain.restUntil, now + PAUSE_MS * 4)
+  assert.match(h.warnings.at(-1), /falhou e espera 40 minutos/)
+  // A consolidation that works clears the count: the next failure rests the short time again.
+  now += PAUSE_MS * 4 + 1
+  review.answers.push(answer({}), consolidation({}))
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  const again = await failing('Um.', 'Dois.')
+  assert.equal(again.restUntil, now + PAUSE_MS)
+  // The ceiling: many failures in a row never rest a topic for more than a day.
+  for (let n = 0; n < 12; n++) {
+    now = lastFailure().restUntil + 1
+    await failing('Um.', 'Dois.')
+  }
+  assert.equal(lastFailure().restUntil, now + CONSOLIDATE_REST_MAX)
+})
+
 test('applying a consolidation refuses a changed number, a dropped fact and a source that changed during the call; a number from the fact\'s date is fine', async () => {
   const memory = realMemory()
   const write = (texto) => memory.write('ana', { texto, tema: 'trabalho' })
@@ -1512,7 +1564,7 @@ test('the journal: a task that ends, one that fails and one that is canceled; a 
 test('the status of a conversation\'s brain: what waits, what runs and what rests', async () => {
   const h = setup({ config: { cerebro: { sono: { trocas: 5 } } } })
   const { bot, exec, shared, started } = h
-  assert.deepEqual(shared.brain.status(bot, 's-ana'), { working: false, reviewing: false, pending: 0, cadence: { every: 5, afterMs: 5 * 60_000 }, tasks: [], reviewRest: null, taskRest: null })
+  assert.deepEqual(shared.brain.status(bot, 's-ana'), { off: false, working: false, reviewing: false, pending: 0, cadence: { every: 5, afterMs: 5 * 60_000 }, tasks: [], reviewRest: null, taskRest: null })
   shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
   exchange(h, 'Oi.', 'Oi!')
   exchange(h, 'Tudo bem?', 'Tudo.')
@@ -1534,4 +1586,206 @@ test('the status of a conversation\'s brain: what waits, what runs and what rest
   assert.match(resting.taskRest.reason, /sem rede/)
   assert.equal(resting.reviewRest, null)
   shared.brain.disposeAll()
+})
+
+test('a brain model that fails the call: the bot\'s model does the work in the same pause, the chosen one rests, and the bot is told', async (t) => {
+  // In use (2026-11-25): a brain model with no balance at its provider passed the configuration check
+  // and failed every review; nothing fell back.
+  const h = setup({ brain: { provider: 'venice', model: 'sem-saldo' } })
+  const { bot, shared, review, warnings } = h
+  const entries = journalOf(shared)
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.byModel = (model) => (model === 'sem-saldo' ? new Error('402 Insufficient balance') : '{}')
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  exchange(h, 'Moro em Curitiba.', 'Anotado!')
+  await settle()
+  assert.deepEqual(review.calls.map((call) => call.config.model), ['sem-saldo', 'deepseek-v4-flash'], 'the chosen one, then the bot\'s')
+  assert.equal(entries.length, 1)
+  assert.deepEqual([entries[0].kind, entries[0].model, entries[0].insteadOf], ['review', 'deepseek/deepseek-v4-flash', 'venice/sem-saldo'])
+  assert.match(shared.brain.contextFor(bot), /O modelo escolhido para o seu cérebro \(venice\/sem-saldo\) não respondeu agora \(a revisão falhou: 402 Insufficient balance\); por enquanto ele usa o seu modelo/)
+  assert.equal(warnings.filter((message) => /usa o modelo do bot: venice\/sem-saldo não respondeu/.test(message)).length, 1)
+  assert.doesNotMatch(shared.brain.contextFor(bot), /parada/, 'the review did its work: it does not rest')
+
+  // While the chosen one rests, the bot's model is asked directly: no call wasted, no new warning.
+  exchange(h, 'Tudo bem?', 'Tudo.')
+  await settle()
+  assert.deepEqual(review.calls.slice(2).map((call) => call.config.model), ['deepseek-v4-flash'])
+  assert.equal(entries[1].insteadOf, undefined, 'the fallback was already said once')
+  assert.equal(warnings.filter((message) => /usa o modelo do bot/.test(message)).length, 1)
+  // A task started meanwhile runs on the bot's model too.
+  await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, h.exec)
+  assert.equal(h.started[0].spec.request.agentOptions, undefined)
+
+  // After the rest, the chosen one is tried again; working, it is the brain's model again.
+  now += PAUSE_MS + 1
+  review.byModel = () => '{}'
+  exchange(h, 'E aí?', 'Tudo certo.')
+  await settle()
+  assert.equal(review.calls.at(-1).config.model, 'sem-saldo')
+  assert.equal(entries.at(-1).model, 'venice/sem-saldo')
+  assert.doesNotMatch(shared.brain.contextFor(bot), /não respondeu agora/)
+
+  // Still failing at each retry: the person is told once, not every ten minutes.
+  review.byModel = (model) => (model === 'sem-saldo' ? new Error('402 Insufficient balance') : '{}')
+  const told = () => warnings.filter((message) => /usa o modelo do bot/.test(message)).length
+  const before = told()
+  for (let n = 0; n < 3; n++) {
+    exchange(h, 'Oi.', 'Oi!')
+    await settle()
+    now += PAUSE_MS + 1
+  }
+  assert.equal(told() - before, 1)
+  assert.match(shared.brain.contextFor(bot), /não respondeu agora/, 'the bot keeps being told while it lasts')
+
+  // The person takes the model away from the brain: the note about it leaves with the next piece of work.
+  bot.brain = null
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  assert.equal(review.calls.at(-1).config.model, 'deepseek-v4-flash')
+  assert.doesNotMatch(shared.brain.contextFor(bot), /não respondeu agora/)
+  // Chosen again, it is tried at once: what was known of it was dropped.
+  bot.brain = { provider: 'venice', model: 'sem-saldo' }
+  review.byModel = () => '{}'
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  assert.equal(review.calls.at(-1).config.model, 'sem-saldo')
+})
+
+test('a brain model that never answers in the format: the bot\'s model does the work; when both fail, the failure is written and the review rests', async () => {
+  const h = setup({ brain: { provider: 'nvidia', model: 'conversador' } })
+  const { bot, shared, review } = h
+  const entries = journalOf(shared)
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  review.byModel = (model) => (model === 'conversador' ? 'Olá! Como posso ajudar?' : '{}')
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  assert.deepEqual(review.calls.map((call) => call.config.model), ['conversador', 'conversador', 'deepseek-v4-flash'], 'two chances, then the bot\'s model')
+  assert.deepEqual([entries[0].kind, entries[0].model, entries[0].insteadOf], ['review', 'deepseek/deepseek-v4-flash', 'nvidia/conversador'])
+
+  // Both down: the failure names the model it happened on last (the bot's), and two in a row rest the review.
+  const both = setup({ brain: { provider: 'venice', model: 'sem-saldo' } })
+  const failures = journalOf(both.shared)
+  both.shared.brain.heard(both.bot, header('deepseek', 'deepseek-v4-flash'))
+  both.review.byModel = () => new Error('fora do ar')
+  exchange(both, 'Oi.', 'Oi!')
+  await settle()
+  assert.deepEqual(both.review.calls.map((call) => call.config.model), ['sem-saldo', 'deepseek-v4-flash'])
+  assert.deepEqual([failures[0].kind, failures[0].what, failures[0].model], ['failure', 'review', 'deepseek/deepseek-v4-flash'])
+  exchange(both, 'Olá.', 'Olá!')
+  await settle()
+  assert.deepEqual(both.review.calls.slice(2).map((call) => call.config.model), ['deepseek-v4-flash'], 'the chosen one rests: only the bot\'s is asked')
+  assert.ok(failures[1].restUntil > Date.now())
+  assert.match(both.shared.brain.contextFor(both.bot), /A revisão de memória do seu cérebro está parada agora/)
+})
+
+test('the same model is not asked twice as its own fallback, and a task that errors on the chosen model sends the next one to the bot\'s', async () => {
+  // The brain's model is the bot's own: nothing to fall back to.
+  const same = setup({ brain: { provider: 'deepseek', model: 'deepseek-v4-flash' } })
+  same.shared.brain.heard(same.bot, header('deepseek', 'deepseek-v4-flash'))
+  same.review.byModel = () => new Error('fora do ar')
+  exchange(same, 'Oi.', 'Oi!')
+  await settle()
+  assert.equal(same.review.calls.length, 1)
+
+  const h = setup({ brain: { provider: 'venice', model: 'sem-saldo' } })
+  const { exec, shared, started, bot } = h
+  await brainTask(shared).execute({ tarefa: 'Pesquisar.' }, exec)
+  assert.deepEqual(started[0].spec.request.agentOptions, { provider: 'venice', model: 'sem-saldo' })
+  started[0].run.finish({ stopReason: 'error', diagnostic: '402 Insufficient balance' })
+  await settle()
+  await brainTask(shared).execute({ tarefa: 'Pesquisar de novo.' }, exec)
+  assert.equal(started[1].spec.request.agentOptions, undefined, 'on the bot\'s model')
+  assert.match(shared.brain.contextFor(bot), /O modelo escolhido para o seu cérebro \(venice\/sem-saldo\) não respondeu agora \(error: 402 Insufficient balance\)/)
+})
+
+test('the brain turned off: nothing is heard, reviewed or started, the bot is told, and turning it on brings it back', async () => {
+  // What waited for a review is let go when the brain goes off.
+  const slow = setup({ config: { cerebro: { sono: { trocas: 5 } } } })
+  slow.shared.brain.heard(slow.bot, header('deepseek', 'deepseek-v4-flash'))
+  exchange(slow, 'Oi.', 'Oi!')
+  assert.equal(slow.shared.brain.status(slow.bot).pending, 1)
+  slow.bot.brainMode = 'off'
+  slow.shared.brain.switched(slow.bot)
+  assert.deepEqual([slow.shared.brain.status(slow.bot).off, slow.shared.brain.status(slow.bot).pending], [true, 0])
+  slow.shared.brain.disposeAll()
+
+  const h = setup()
+  const { bot, exec, shared, review, started, received } = h
+  const entries = journalOf(shared)
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  // A task running when the brain goes off still ends and delivers.
+  await brainTask(shared).execute({ tarefa: 'Horário da biblioteca.' }, exec)
+  bot.brainMode = 'off'
+  shared.brain.switched(bot)
+  exchange(h, 'Moro em Curitiba.', 'Anotado!')
+  exchange(h, 'Tudo bem?', 'Tudo.')
+  await settle()
+  assert.equal(review.calls.length, 0, 'no call to the model')
+  assert.equal(entries.length, 0)
+  assert.deepEqual([shared.brain.status(bot).off, shared.brain.status(bot).pending], [true, 0])
+  const context = shared.brain.contextFor(bot)
+  assert.match(context, /Seu cérebro está desligado, por escolha da pessoa/)
+  assert.match(context, /Tarefas que você já tinha passado ao cérebro e ainda estão em andamento.*"Horário da biblioteca\."/)
+  await assert.rejects(brainTask(shared).execute({ tarefa: 'Outra pesquisa.' }, exec), /O cérebro está desligado, por escolha da pessoa\. Faça a tarefa por conta própria/)
+  assert.equal(started.length, 1)
+  started[0].run.finish(done({ resumo: 'Abre às 9h.', fatos: '', estado: 'pronto' }))
+  await settle()
+  assert.equal(received.length, 1, 'the task that was running delivers')
+  assert.doesNotMatch(shared.brain.contextFor(bot), /em andamento/)
+
+  // On again: only what is said from now on is reviewed.
+  bot.brainMode = null
+  shared.brain.switched(bot)
+  assert.equal(shared.brain.status(bot).off, false)
+  exchange(h, 'Voltei.', 'Que bom!')
+  await settle()
+  assert.equal(review.calls.length, 1)
+  const sent = review.calls[0].options.messages[0].content[0].text
+  assert.match(sent, /Voltei\./)
+  assert.doesNotMatch(sent, /Curitiba/)
+  assert.doesNotMatch(shared.brain.contextFor(bot), /desligado/)
+})
+
+test('the brain turned off in the middle of a review: its result is applied, and the consolidation that would follow does not run', async () => {
+  const h = setup()
+  const { bot, shared, review } = h
+  const facts = Array.from({ length: CONSOLIDATE_MIN }, (_, n) => ({ date: '2026-11-12', text: `Fato ${n}.`, id: `f-${n}`, assunto: '' }))
+  Object.assign(shared.memory, { topics: () => [{ topic: 'trabalho', facts }], marks: () => ({}), mark: async () => {}, supersede: async () => ({}), revive: async () => {} })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  let release
+  review.answers.push(new Promise((resolve) => (release = resolve)))
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  bot.brainMode = 'off'
+  shared.brain.switched(bot)
+  release(answer({}))
+  await settle()
+  assert.equal(review.calls.length, 1, 'the review ended; the consolidation was not asked')
+})
+
+test('a topic that fails on the chosen model and on the bot\'s rests all the same, until another model is chosen for the brain', async () => {
+  const h = setup({ brain: { provider: 'venice', model: 'sem-saldo' } })
+  const { shared, bot, review } = h
+  const facts = Array.from({ length: CONSOLIDATE_MIN }, (_, n) => ({ date: '2026-11-12', text: `Fato ${n}.`, id: `f-${n}`, assunto: '' }))
+  Object.assign(shared.memory, { topics: () => [{ topic: 'trabalho', facts }], marks: () => ({}), mark: async () => {}, supersede: async () => ({}), revive: async () => {} })
+  shared.brain.heard(bot, header('deepseek', 'deepseek-v4-flash'))
+  // The consolidation's call is the one that carries the topic's facts.
+  const consolidating = (options) => /Fato 0\./.test(options.messages[0].content[0].text)
+  const asked = () => review.calls.filter((call) => consolidating(call.options)).map((call) => call.config.model)
+  // The chosen model has no balance; the bot's reviews well, and cannot consolidate this topic.
+  let unreadable = true
+  review.byModel = (model, options) => (model === 'sem-saldo' ? new Error('402 Insufficient balance') : unreadable && consolidating(options) ? 'Sem objeto.' : '{}')
+  exchange(h, 'Oi.', 'Oi!')
+  await settle()
+  assert.deepEqual(asked(), ['deepseek-v4-flash', 'deepseek-v4-flash'], 'the chosen one already rests: the bot\'s model is asked, with its second chance')
+  exchange(h, 'Tudo bem?', 'Tudo.')
+  await settle()
+  assert.equal(asked().length, 2, 'the topic rests: the next pause does not ask again')
+  // Another model chosen for the brain: the topic is tried again at once.
+  bot.brain = { provider: 'nvidia', model: 'outro' }
+  unreadable = false
+  exchange(h, 'E aí?', 'Tudo certo.')
+  await settle()
+  assert.deepEqual(asked().slice(2), ['outro'])
 })

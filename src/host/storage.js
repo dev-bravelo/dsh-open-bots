@@ -98,6 +98,9 @@ export function parseBot(raw) {
     brain = parseModel(bot.brain)
   } catch {}
   bot.brain = brain
+  // The brain turned off by the person (docs/brain.md, "On and off"): only 'off' is kept, anything
+  // else is the brain on. A word and not a flag: the same field takes the later levels of presence.
+  bot.brainMode = bot.brainMode === 'off' ? 'off' : null
   // The current conversation once had a chosen model and no longer follows the default on its own.
   bot.modelPinned = bot.modelPinned === true
   bot.appearance = parseAppearance(bot.appearance)

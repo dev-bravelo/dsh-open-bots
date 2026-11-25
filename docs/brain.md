@@ -14,7 +14,7 @@ DeepSeek Harness 0.2.2-rc.1 and by the trial run; the code is in `src/host/brain
 **Contents:** [the idea](#the-idea) · [direction](#direction-2026-11-11) ·
 [design decisions](#design-decisions) · [how an exchange flows](#how-an-exchange-flows) ·
 [the review](#the-review) · [consolidation of a topic](#consolidation-of-a-topic) · [the board](#the-board) ·
-[tasks on request](#tasks-on-request) · [the journal](#the-journal) · [guiding roles](#guiding-roles) · [tools](#tools) ·
+[tasks on request](#tasks-on-request) · [the journal](#the-journal) · [on and off](#on-and-off) · [guiding roles](#guiding-roles) · [tools](#tools) ·
 [budgets](#budgets) · [model and fallback](#model-and-fallback) · [known limits](#known-limits) ·
 [planned](#planned)
 
@@ -274,7 +274,8 @@ Kept short; the details are in the [CHANGELOG](../CHANGELOG.md) and in the trial
    - **What is measured is what runs:** the trial run uses the plugin's own prompts, review
      functions and tool specs (`reviewRules`, `reviewInput`, `applyReview`, `brainToolSpecs`), not
      copies.
-8. **Nothing to configure.** A new bot gets a brain on its own model.
+8. **Nothing to configure.** A new bot gets a brain on its own model. The person may turn a bot's
+   brain off, and on again ([on and off](#on-and-off)).
 9. **The brain is a gain, not a dependency.** If it fails, the bot carries on alone, doing tasks
    with its own tools, and the plugin retries later (see [model and fallback](#model-and-fallback)).
 10. **Model changes never happen mid-conversation.** A model chosen for the brain applies to its
@@ -369,7 +370,14 @@ the last message finds; the consolidation sees one topic entire.
   `bots/<id>/consolidacao.json` (`versao: 1`) notes when the topic was consolidated and how many
   active facts it kept.
 - **Failure:** an answer with no object gets the second chance; if it still fails, or the call fails,
-  that topic rests for 10 minutes with a warning on the panel, and the review goes on.
+  on the model chosen for the brain, the bot's own model does the consolidation
+  ([model and fallback](#model-and-fallback)). When that fails too, the topic rests with a warning
+  on the panel, and the review goes on. The rest is 10 minutes and doubles with each failure in a
+  row, up to a day (`CONSOLIDATE_REST_MAX`); a consolidation that works clears the count. The rest
+  is for the model the brain is set to use: choosing another one tries the topic again at once.
+  In use (2026-11-25), a rules topic of 78 facts and 25,000 characters failed every ten minutes for
+  as long as the conversation went on. The reason written says how the answer came (cut by the size
+  limit, empty, with no object, with an object that does not close) and its size, never its text.
 - **Measured** (`scripts/ensaio-consolidacao.mjs`, 2026-11-12, free NVIDIA route, three runs per
   model, with every check above): a made-up topic of 30 facts (11 that must stay, two groups of
   repeats, three changed states, a five-step repair log and three rules elsewhere) became 20 in every
@@ -443,10 +451,11 @@ up to 600 characters. A line broken by hand is skipped. Every entry has `v`, an 
 
 | Kind | Written when | What it carries |
 |---|---|---|
-| `review` | a review was applied, also when it found nothing to do | the conversation, the model, the time it took, how many exchanges it read (`read`) and each item |
-| `consolidation` | a topic was consolidated | the topic, its size `before` and `after`, the model, the time and each item |
+| `review` | a review was applied, also when it found nothing to do | the conversation, the model, the time it took, how many exchanges it read (`read`) and each item; `insteadOf`, the model chosen for the brain, when it failed and the bot's own did the work |
+| `consolidation` | a topic was consolidated | the topic, its size `before` and `after`, the model, the time and each item; `insteadOf`, as in a review |
 | `task` | a requested task ended or was canceled | what was asked, whether to `tell` the person or for the bot to `use`, how it ended (`ready`, `partial`, `failed`, `timeout`, `canceled`, `needs-authorization`), the summary or the reason, the time |
-| `failure` | a review or a consolidation failed | which part (`what`), the reason, the model, and until when that part rests (`restUntil`) when the failure made it rest |
+| `failure` | a review or a consolidation failed | which part (`what`), the reason, the model it failed on, and until when that part rests (`restUntil`) when the failure made it rest |
+| `switch` | the person turned the brain on or off | `to`: `on` or `off` |
 
 An item is one thing the work tried: `save`, `supersede`, `correct`, `guide` or `merge`, with how it
 ended. `done`; `kept`, when the memory already had it; or `refused`, with the reason the plugin's own
@@ -481,9 +490,44 @@ the brain works now.
 **In a conversation that is not a bot's** the tab is there too, as "Voz" is (a view is registered for
 every conversation), and says the conversation has no brain.
 
+**The model that did the work in place of the chosen one** shows under the line ("feito com o modelo
+do bot, porque … falhou"), and a switch by the person is a line of its own.
+
 **What it does not show.** What the brain did before 0.2.9 (the memory still marks those facts with
 the brain's origin); the steps inside a task (the Harness already shows a task as a subagent of the
 conversation, in the header and in the chat); and the board as it stands now.
+
+## On and off
+
+Since 0.2.10 (2026-11-25), the person turns a bot's brain off and on. Until then every bot had a
+brain, always. The request came with the direction of the same day (a brain that follows the bot's
+work more closely, and costs more): sometimes the person wants to work with the bot alone.
+
+- **What off means.** The brain reads nothing and calls no model: the exchanges are not kept, no
+  review and no consolidation run, and `cerebro_tarefa` is refused with a sentence that sends the bot
+  to its own tools. What waited for a review is let go. A review or a task already running ends by
+  itself, and a task still delivers its result. The board is not sent, since nobody keeps it up to
+  date; the bot's context says in one line that the brain is off by the person's choice, so the bot
+  does not hand tasks over and can explain if asked.
+- **It is the bot's,** in every one of its conversations, kept in the registration as
+  `brainMode` (`'off'`, or `null` for on). A word and not a flag: the levels of presence the
+  direction plans go in the same field. It applies at once, with no new conversation.
+- **On again:** only what is said from then on is reviewed.
+- **The control** is on the "Cérebro" tab, next to its title: two buttons, "Ligado" and "Desligado",
+  with the chosen one pressed. Under them, the sentence about now says the brain is off, the review's
+  cadence is left out, and one line gives the scope ("Vale para este bot, em todas as conversas
+  dele"). Where the person reads about the brain is where they turn it off, and the tab has room for
+  the levels of presence the direction plans. The journal gets a line each time the person switches.
+- **In the header,** the seat of the brain-at-work sign shows a still, struck brain while the brain
+  is off, saying where to turn it on. It takes the room the working sign already takes, never both.
+- **Why not the composer's tool row.** It was built there first and measured on `dsh web`
+  (2026-11-25, 320 to 1,320 px): a control of one icon, 28 px, made the Harness fold the model's name
+  into an icon in a row of 712 px, and at 320 px pushed the model selector and the send button off
+  the screen. The row looked free (37 to 231 px between the folder and the model), but the Harness
+  folds the model's name before that room runs out. The header was already measured too full
+  ([the journal](#the-journal)).
+- **The route:** the action `setBrainMode` with `id` and `mode` (`on` or `off`); `brainMode` on each
+  bot of the list and `status.off` on the brain route.
 
 ## Guiding roles
 
@@ -549,6 +593,18 @@ ceiling of 25.
   with a false "did not answer" note, and two refusals would rest it for 10 minutes.
 - **A model that does not answer** (`resolveCallConfig` fails) falls back to the bot's model, with
   one note to the bot per reason.
+- **A model that fails the work** falls back too (since 0.2.10; maintainer, 2026-11-25: "an error in
+  the brain because of its model: use the bot's"). The configuration check above passes for a model
+  whose provider then refuses the call. In use that day, a brain model with no balance at its
+  provider (`402`) failed every review and nothing fell back, and the review rested. Now, when the
+  model chosen for the brain fails a review or a consolidation (the call, or the format after the
+  second chance), the bot's own model does that same work in the same pause, and the journal entry
+  says so (`insteadOf`). The chosen model then rests for 10 minutes, in which the bot's model is
+  asked directly, and is tried again afterwards. A task that ends in error on the chosen model sends
+  the next piece of work to the bot's model the same way; the task itself is not run again. The bot
+  is told once per reason, as before, and the note leaves when the chosen model does a piece of work
+  again. With the brain on the bot's own model there is nothing to fall
+  back to.
 - **Two failures in a row** rest that part for 10 minutes, in all the bot's conversations, with two
   separate counts. Two failed tasks (an error, a timeout) rest the tasks: the bot's context says the
   brain is down, and the bot does everything itself. Two failed reviews (an error, or no JSON object
@@ -569,8 +625,9 @@ ceiling of 25.
   the bot writes during the call is not part of it and stays as written.
 - **Models that do not follow the review's format:** on Router Hub (2026-11-12), Qwen 3.8 Max
   Uncensored and GLM 5.3 Flash Uncensored answer with a persona the provider injects ("[KANHA]"),
-  ignoring the system prompt, and DeepSeek V4 Pro Uncensored answered as the bot. With one of them as
-  the brain, the review rests and the bot is told. Kimi K3.1 Pro Uncensored and the abliterated
+  ignoring the system prompt, and DeepSeek V4 Pro Uncensored answered as the bot. With one of them
+  chosen for the brain, the bot's own model does the work ([model and fallback](#model-and-fallback));
+  with one of them as the bot's model too, the review rests and the bot is told. Kimi K3.1 Pro Uncensored and the abliterated
   DeepSeek V4.1 Flash 1017 and GLM 5.3 Flash returned the object.
 - **Voice:** in a live voice conversation, a note can arrive after the person already asked.
 

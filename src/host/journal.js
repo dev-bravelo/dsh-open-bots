@@ -48,11 +48,14 @@ function itemOf({ kind, args = {}, result }, textOf) {
   return compact({ action: String(kind), ...end })
 }
 
-/** A review of a conversation's exchanges: how many it read and what was done with each thing it found. */
-export const reviewEntry = ({ sessionId, model, ms, read, done = [], textOf }) => compact({ kind: 'review', sessionId, model, ms, read, items: done.map((item) => itemOf(item, textOf)) })
+/**
+ * A review of a conversation's exchanges: how many it read and what was done with each thing it found.
+ * `insteadOf`: the model chosen for the brain, when it failed and the bot's own did the work.
+ */
+export const reviewEntry = ({ sessionId, model, insteadOf, ms, read, done = [], textOf }) => compact({ kind: 'review', sessionId, model, insteadOf, ms, read, items: done.map((item) => itemOf(item, textOf)) })
 
 /** A consolidation of one topic of the memory: the topic, its size before and after, and each item. */
-export const consolidationEntry = ({ model, ms, topic, before, after, done = [], textOf }) => ({ ...compact({ kind: 'consolidation', model, ms, topic: clip(topic, 60), items: done.map((item) => itemOf(item, textOf)) }), before, after })
+export const consolidationEntry = ({ model, insteadOf, ms, topic, before, after, done = [], textOf }) => ({ ...compact({ kind: 'consolidation', model, insteadOf, ms, topic: clip(topic, 60), items: done.map((item) => itemOf(item, textOf)) }), before, after })
 
 /** How a task ended, in the journal's own words: the task's result schema says it in the model's language. */
 const TASK_STATES = { pronto: 'ready', parcial: 'partial', falhou: 'failed', precisa_autorizacao: 'needs-authorization', timeout: 'timeout', failed: 'failed', canceled: 'canceled' }
@@ -64,6 +67,9 @@ export const taskEntry = ({ sessionId, task, para, state, summary, reason, ms })
 
 /** A piece of work that failed, and until when that part of the brain rests because of it. */
 export const failureEntry = ({ sessionId, what, reason, model, restUntil }) => compact({ kind: 'failure', sessionId, what, reason: clip(reason, 300), model, restUntil: restUntil || undefined })
+
+/** The person turned the bot's brain `on` or `off`. */
+export const switchEntry = ({ to }) => ({ kind: 'switch', to: to === 'off' ? 'off' : 'on' })
 
 /**
  * The journal of every bot under the data root. `record` never throws for a reason of the entry

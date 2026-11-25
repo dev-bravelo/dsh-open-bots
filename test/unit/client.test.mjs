@@ -553,7 +553,7 @@ test('folder control: shows where the conversation works and, before the first m
   all = await cold.draw()
   assert.equal(textOf(button(all)), 'Pasta')
 })
-test('the header of a bot conversation shows the same small brain while it works, and nothing otherwise', () => {
+test('the header of a bot conversation shows the same small brain while it works, a struck one when the person turned it off, and nothing otherwise', () => {
   const { react } = hookedReact()
   react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
   const exports = load().registered[0].factory((name) => {
@@ -568,6 +568,16 @@ test('the header of a bot conversation shows the same small brain while it works
   assert.equal(marks(HeaderBadge({ store, sessionId: 's1' })).length, 0)
   bot = { ...bot, brainWorking: true }
   assert.equal(marks(HeaderBadge({ store, sessionId: 's1' })).length, 1)
+  // Turned off: a still, struck brain in the same seat, saying where to turn it on; work wins while a task ends.
+  const offMarks = (tree) => tree.children.filter((child) => child?.type?.name === 'BrainOffMark').map((child) => child.type().props)
+  assert.equal(offMarks(HeaderBadge({ store, sessionId: 's1' })).length, 0)
+  bot = { ...bot, brainMode: 'off' }
+  assert.equal(offMarks(HeaderBadge({ store, sessionId: 's1' })).length, 0, 'still working: the work shows')
+  bot = { ...bot, brainWorking: false }
+  const [off] = offMarks(HeaderBadge({ store, sessionId: 's1' }))
+  assert.deepEqual([off.className, off.role, off['aria-label']], ['dob-brain-off', 'img', 'Cérebro desligado'])
+  assert.match(off.title, /Para ligar, abra a aba Cérebro\./)
+  assert.equal(marks(HeaderBadge({ store, sessionId: 's1' })).length, 0)
 })
 
 test('voice section: where the key comes from and the sentence for each result, in simple words', () => {
@@ -2035,6 +2045,8 @@ test('the Cérebro tab: one sentence per piece of work, quiet when nothing chang
   const until = new Date(2026, 10, 25, 17, 40).getTime()
   assert.deepEqual(plain(brainLine({ kind: 'failure', what: 'review', reason: 'fora do ar', restUntil: until })), { text: 'A revisão das falas falhou e descansa até 17:40.', quiet: false, warn: true })
   assert.equal(brainLine({ kind: 'failure', what: 'consolidation', reason: 'x' }).text, 'A arrumação da memória falhou.')
+  assert.deepEqual(plain(brainLine({ kind: 'switch', to: 'off' })), { text: 'Você desligou o cérebro.', quiet: false, warn: false })
+  assert.equal(brainLine({ kind: 'switch', to: 'on' }).text, 'Você ligou o cérebro.')
 })
 
 test('the Cérebro tab: the proof under a line, with each thing by its name and the reason of what was barred', () => {
@@ -2079,6 +2091,10 @@ test('the Cérebro tab: what the brain is doing now, when the review runs, days,
   assert.equal(brainCadence(idle), 'A revisão roda quando a conversa descansa 5 minutos, ou a cada 5 falas.')
   assert.equal(brainCadence({ cadence: { every: 1, afterMs: 60_000 } }), 'A revisão roda depois de cada fala.')
   assert.equal(brainCadence(null), '')
+  // Off by the person's choice: said in words, with no cadence; a task it had started still shows as work.
+  assert.deepEqual(plain(brainNow({ ...idle, off: true })), { text: 'Desligado. O bot trabalha sozinho: o cérebro não lê nem gasta.', working: false, warn: false })
+  assert.equal(brainCadence({ ...idle, off: true }), '')
+  assert.equal(brainNow({ ...idle, off: true, working: true, tasks: [{ task: 'previsão' }] }).text, 'Trabalhando agora numa tarefa: “previsão”.')
 
   const now = new Date(2026, 10, 25, 17, 0).getTime()
   assert.equal(brainDay(new Date(2026, 10, 25, 0, 5).getTime(), now), 'Hoje')
@@ -2107,4 +2123,95 @@ test('the Cérebro tab asks its route for the conversation, and for the page bef
   await store.brain('s 1', 'j-abc')
   assert.deepEqual(calls, ['dsh-app://app/api/open-bots/brain?session=s%201', 'dsh-app://app/api/open-bots/brain?session=s%201&before=j-abc'])
   await assert.rejects(store.brain('s-outra'), /esta conversa não é de um bot/)
+})
+
+test('the Cérebro tab turns the bot\'s brain off and on: the choice shows at once, goes to the plugin once, and a refusal changes nothing', async () => {
+  const { react } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  const document = { baseURI: 'dsh-app://app/', visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
+  const context = { window, document, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console, JSON, Promise }
+  vm.runInNewContext(source, context, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { BrainView } = exports.internals
+  const nodes = (tree, found = []) => {
+    if (Array.isArray(tree)) tree.forEach((child) => nodes(child, found))
+    else if (tree && typeof tree === 'object') (found.push(tree), nodes(tree.children, found))
+    return found
+  }
+  const textOf = (node) => nodes(node).flatMap((one) => one.children.filter((child) => typeof child === 'string')).join('')
+  const idle = { working: false, reviewing: false, pending: 0, tasks: [], reviewRest: null, taskRest: null, cadence: { every: 5, afterMs: 300_000 } }
+  /** One tab on screen. The plugin keeps the mode; `refuse` makes it refuse a change. */
+  function screen({ brainMode = null } = {}) {
+    const bot = { id: 'lia', name: 'Lia', sessionId: 's1', brainMode }
+    const acts = []
+    const state = { off: brainMode === 'off', refuse: '' }
+    const store = {
+      subscribe: () => () => {},
+      botForSession: () => bot,
+      act: async (action, fields) => {
+        acts.push([action, fields])
+        if (state.refuse) throw new Error(state.refuse)
+        state.off = fields.mode === 'off'
+        return { id: fields.id }
+      },
+      brain: async () => ({ status: { ...idle, off: state.off }, entries: state.off ? [{ id: 'j-1', at: Date.UTC(2026, 10, 25, 20), kind: 'switch', to: 'off' }] : [], more: false, since: null }),
+    }
+    const one = hookedReactFor(react)
+    let tree
+    const draw = async () => {
+      await one.render((props) => (tree = BrainView(props)), { sessionId: 's1', store })
+      return nodes(tree)
+    }
+    return { acts, bot, state, draw }
+  }
+  const group = (all) => all.find((node) => node.props.className === 'dob-brainlog-switch')
+  const buttons = (all) => group(all).children.flat().filter((node) => node?.type === 'button')
+  const pressed = (all) => buttons(all).map((node) => [textOf(node), node.props['aria-pressed']])
+  const now = (all) => textOf(all.find((node) => node.props.className === 'dob-brainlog-now'))
+  const hints = (all) => all.filter((node) => node.props.className === 'dob-brainlog-hint').map(textOf)
+
+  const on = screen()
+  let all = await on.draw()
+  assert.equal(group(all).props.role, 'group')
+  assert.equal(group(all).props['aria-label'], 'Cérebro deste bot')
+  assert.deepEqual(pressed(all), [['Ligado', true], ['Desligado', false]])
+  assert.equal(now(all), 'Parado. Nenhuma fala desta conversa espera revisão.')
+  assert.deepEqual(hints(all), ['A revisão roda quando a conversa descansa 5 minutos, ou a cada 5 falas.', 'Ligado ou desligado: vale para este bot, em todas as conversas dele.'])
+  // Each state says what it does to whoever points at it, and the off one carries the struck icon.
+  assert.deepEqual(buttons(all).map((node) => node.props.title), ['Revisa as falas, arruma a memória e faz as tarefas que o bot passa.', 'Não lê e não gasta. O bot trabalha sozinho.'])
+  assert.deepEqual(buttons(all).map((node) => node.children[0].props.off === true), [false, true])
+
+  // The state already chosen: nothing is asked.
+  await buttons(all)[0].props.onClick()
+  assert.deepEqual(on.acts, [])
+
+  // Off: one request for the bot; the tab answers before the list of bots brings the change.
+  await buttons(all)[1].props.onClick()
+  all = await on.draw()
+  assert.deepEqual(JSON.parse(JSON.stringify(on.acts)), [['setBrainMode', { id: 'lia', mode: 'off' }]])
+  assert.deepEqual(pressed(all), [['Ligado', false], ['Desligado', true]])
+  assert.equal(now(all), 'Desligado. O bot trabalha sozinho: o cérebro não lê nem gasta.')
+  assert.deepEqual(hints(all), ['Vale para este bot, em todas as conversas dele. Uma tarefa que o cérebro já tinha começado termina.'], 'no cadence while it is off')
+  assert.match(textOf(all.find((node) => node.props.className === 'dob-brainlog-what')), /Você desligou o cérebro\./)
+  // The list brings it; turned on somewhere else later, the tab follows the list.
+  on.bot.brainMode = 'off'
+  all = await on.draw()
+  assert.deepEqual(pressed(all), [['Ligado', false], ['Desligado', true]])
+  on.bot.brainMode = null
+  all = await on.draw()
+  assert.deepEqual(pressed(all), [['Ligado', true], ['Desligado', false]])
+
+  // A refusal from the plugin is said, and the choice stays where it was.
+  const refused = screen()
+  all = await refused.draw()
+  refused.state.refuse = 'Bot não encontrado.'
+  await buttons(all)[1].props.onClick()
+  all = await refused.draw()
+  assert.deepEqual(pressed(all), [['Ligado', true], ['Desligado', false]])
+  assert.equal(textOf(all.find((node) => node.props.role === 'alert')), 'Não deu para atualizar agora: Bot não encontrado.')
 })

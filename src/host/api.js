@@ -7,6 +7,7 @@ import path from 'node:path'
 import { json } from '../shared/http.js'
 import { dataRoot } from '../shared/paths.js'
 import { appearancePatch, largePhoto, photosDir } from './appearance.js'
+import { switchEntry } from './journal.js'
 
 export const name = 'api'
 export const inject = ['connection']
@@ -43,6 +44,18 @@ const ACTIONS = {
   setLeader: (roster, p) => roster.setLeader(p.id),
   setModel: (roster, p) => roster.setModel(p.id, p.model ?? null),
   setBrainModel: (roster, p) => roster.setBrainModel(p.id, p.model ?? null),
+  // The person turns the bot's brain on or off (docs/brain.md, "On and off"). A change lets go of
+  // what the brain had waiting and goes to its journal, where the person reads it.
+  setBrainMode: async (roster, p, shared) => {
+    const before = roster.get?.(p.id)?.brainMode === 'off' ? 'off' : 'on'
+    const saved = await roster.setBrainMode(p.id, p.mode)
+    const now = saved.brainMode === 'off' ? 'off' : 'on'
+    if (now !== before) {
+      shared.brain?.switched?.(saved)
+      await Promise.resolve(shared.journal?.record(saved.id, switchEntry({ to: now }))).catch((error) => shared.warn?.(`o diário do cérebro de ${saved.id} não foi gravado: ${error?.message ?? error}`))
+    }
+    return saved
+  },
   newConversation: (roster, p) => roster.newConversation(p.id),
   conversationFolder: (roster, p) => roster.conversationFolder(p.sessionId),
   startIn: (roster, p) => roster.startIn(p.id, { sessionId: p.sessionId, folder: p.folder ?? null }),

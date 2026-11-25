@@ -81,6 +81,8 @@ export function sleepCadence(config) {
 export const CONSOLIDATE_MIN = 8
 export const CONSOLIDATE_GROWTH = 4
 export const CONSOLIDATE_SHARE = 0.1
+/** The longest a topic rests after failing to be consolidated several times in a row. */
+export const CONSOLIDATE_REST_MAX = 24 * 60 * 60_000
 export const CONSOLIDATE_TIME_LIMIT = 300_000
 export const CONSOLIDATE_TOKENS = 16_000
 export const CONSOLIDATE_ITEMS = 20
@@ -727,6 +729,8 @@ export function createBrain(ctx, config, shared) {
   /** Topics whose consolidation failed (key: bot id and topic) → until when they rest; and the bots consolidating now. */
   const consolidationRest = new Map()
   const consolidating = new Set()
+  /** The model chosen for a bot's brain that failed a call (key: bot id) → which one, until when it rests and why. */
+  const chosenDown = new Map()
   const boards = createBoards()
   const warn = shared.warn ?? (() => {})
   const cadence = sleepCadence(config)
@@ -752,6 +756,12 @@ export function createBrain(ctx, config, shared) {
   let disposed = false
   /** Stops the reviews in progress when the module is unmounted. */
   const halt = new AbortController()
+
+  /**
+   * The person turned this bot's brain off (docs/brain.md, "On and off"), read from the roster as it
+   * is now. Off, the brain reads nothing and calls no model: no review, no consolidation, no task.
+   */
+  const isOff = (bot) => (shared.roster?.get?.(bot.id) ?? bot)?.brainMode === 'off'
 
   /** Whether the conversation is still the bot's: its current one, or an earlier one the roster still gives it. */
   const owns = (bot, sessionId) => sessionId === bot.sessionId || shared.roster?.bySession?.(sessionId)?.id === bot.id
@@ -808,19 +818,53 @@ export function createBrain(ctx, config, shared) {
     // would refuse the call, and two refusals would rest the brain for 10 minutes).
     const chosen = brainOptionsFor(bot, config)
     const options = chosen && shared.model?.withSupportedEffort ? await shared.model.withSupportedEffort(chosen).catch(() => chosen) : chosen
-    if (!options) return undefined
-    try {
-      await ctx.llm.resolveCallConfig(options, signal)
+    // What is known about a model that failed (chosenFailed) only holds for that model: with another
+    // one chosen, or none, it is dropped, with the note that spoke of it.
+    const known = chosenDown.get(bot.id)
+    const down = known && options && known.model === label(options) ? known : undefined
+    if (!down) {
+      chosenDown.delete(bot.id)
       state.modelNote = ''
-      return options
-    } catch (error) {
-      const reason = String(error?.message ?? error)
-      const note = `O modelo escolhido para o seu cérebro (${label(options)}) não respondeu agora (${reason}); por enquanto ele usa o seu modelo.`
-      // One warning per reason, not one per exchange: the panel list keeps only the last 20.
-      if (note !== state.modelNote) warn(`o cérebro de ${bot.name} usa o modelo do bot: ${label(options)} não respondeu (${reason})`)
-      state.modelNote = note
+    }
+    if (!options) return undefined
+    // It failed a call a little while ago: the bot's model does the work until the rest ends.
+    if (down && down.until > Date.now()) {
+      noteFallback(bot, state, options, down.reason)
       return undefined
     }
+    try {
+      await ctx.llm.resolveCallConfig(options, signal)
+      // Tried again after a rest: the note stays until it does a piece of work (chosenWorked), so a model
+      // that keeps failing is announced once, and not at every retry.
+      return options
+    } catch (error) {
+      noteFallback(bot, state, options, String(error?.message ?? error))
+      return undefined
+    }
+  }
+
+  /** The model chosen for the brain did a piece of work: it is the brain's model again, with no note. */
+  function chosenWorked(bot, state) {
+    chosenDown.delete(bot.id)
+    state.modelNote = ''
+  }
+
+  /** The bot is told its brain works on the bot's own model for now, and the person gets one notice per reason. */
+  function noteFallback(bot, state, options, reason) {
+    const note = `O modelo escolhido para o seu cérebro (${label(options)}) não respondeu agora (${reason}); por enquanto ele usa o seu modelo.`
+    // One warning per reason, not one per exchange: the panel list keeps only the last 20.
+    if (note !== state.modelNote) warn(`o cérebro de ${bot.name} usa o modelo do bot: ${label(options)} não respondeu (${reason})`)
+    state.modelNote = note
+  }
+
+  /**
+   * The model chosen for the brain failed a call (decision 19). In use (2026-11-25): a brain model with
+   * no balance at its provider passed the configuration check, failed every review, and nothing fell
+   * back. The bot's model does the brain's work while the chosen one rests, and then it is tried again.
+   */
+  function chosenFailed(bot, state, options, reason) {
+    chosenDown.set(bot.id, { model: label(options), until: Date.now() + PAUSE_MS, reason })
+    noteFallback(bot, state, options, reason)
   }
 
   // The result of a task goes back to the conversation that asked for it, while it is the bot's; if it
@@ -861,8 +905,12 @@ export function createBrain(ctx, config, shared) {
     if (bot) {
       const reason = run.timedOut ? 'passou do tempo' : [result?.stopReason ?? 'erro', result?.diagnostic].filter(Boolean).join(': ')
       const value = result?.stopReason === 'completed' && result.structured && typeof result.structured === 'object' ? result.structured : undefined
-      if (result?.stopReason === 'completed') healthy(run.state.health)
-      else failed(run.state.health, bot, reason)
+      if (result?.stopReason === 'completed') {
+        healthy(run.state.health)
+        if (run.chosen) chosenWorked(bot, run.state)
+      } else failed(run.state.health, bot, reason)
+      // A task that errored on the model chosen for the brain: the next work runs on the bot's model (chosenFailed).
+      if (result?.stopReason === 'error' && run.chosen && !run.timedOut) chosenFailed(bot, run.state, run.chosen, reason)
       log(bot.id, taskEntry({ sessionId: run.sessionId, task: run.task, para: run.para, state: value ? value.estado : run.timedOut ? 'timeout' : 'failed', summary: value?.resumo, reason: value ? '' : reason, ms: Date.now() - run.startedAt }))
     }
     // Releasing gives the slot back (the Harness allows 8 per tree).
@@ -879,7 +927,7 @@ export function createBrain(ctx, config, shared) {
     const state = stateOf(bot, parent.id)
     const controller = new AbortController()
     const childId = randomUUID()
-    const run = { kind, childId, botId: bot.id, sessionId: parent.id, task, para, state, startedAt: Date.now(), controller, canceled: false, timedOut: false, activation: null, timer: null }
+    const run = { kind, childId, botId: bot.id, sessionId: parent.id, task, para, state, chosen: options && brainOptionsFor(bot, config) ? options : undefined, startedAt: Date.now(), controller, canceled: false, timedOut: false, activation: null, timer: null }
     expecting.set(childId, run)
     run.timer = setTimeout(() => {
       run.timedOut = true
@@ -938,7 +986,54 @@ export function createBrain(ctx, config, shared) {
       else if (chunk.type === 'finish') finish = chunk.reason
     }
     if (finish?.kind === 'error' || finish?.kind === 'aborted') throw new Error(`${what} falhou: ${finish.failure?.message ?? finish.kind}`)
-    return said
+    // An answer cut by the size limit is not a format failure: whoever reads it says which one it was.
+    return { said, cut: finish?.kind === 'max-tokens' }
+  }
+
+  /** Why an answer could not be read. It is described and never quoted: it may carry what the memory holds. */
+  const unread = (route, { said, cut }) => {
+    const size = said.trim().length
+    const what = cut ? `a resposta foi cortada pelo limite de tamanho, com ${size} caracteres` : !size ? 'a resposta veio vazia' : `vieram ${size} caracteres, ${said.includes('{') ? 'com um objeto que não fecha' : 'sem objeto'}`
+    return `o modelo do cérebro (${label(route)}) não respondeu no formato combinado (um objeto JSON): ${what}`
+  }
+
+  /**
+   * One piece of the pause's work: the model's answer read by `parse`, with a second chance when it does
+   * not hold the object. It runs on the model chosen for the brain; when that one fails (the call, or
+   * the format twice), the bot's model does the work and the chosen one rests (chosenFailed). Returns
+   * undefined with no model known at all; a failure carries the model it happened on (`error.model`).
+   */
+  async function work(bot, state, input, parse, options) {
+    const chosen = await chooseModel(bot, state)
+    const own = state.route ?? shared.model?.defaultSelection?.()
+    const usable = (route) => Boolean(route?.provider && route?.model)
+    const first = chosen ?? own
+    if (!usable(first)) return undefined
+    const attempt = async (route) => {
+      try {
+        let answer = await ask(route, input, options)
+        let found = parse(answer.said)
+        // In use (2026-11-12): models answered the conversation as if they were the bot, or with a persona
+        // of their own, instead of the object. One more chance, saying what was missing (a closed loop).
+        if (!found && !disposed) {
+          answer = await ask(route, `${input}\n\n${retryNote(answer.said)}`, options)
+          found = parse(answer.said)
+        }
+        if (!found) throw new Error(unread(route, answer))
+        return found
+      } catch (error) {
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { model: label(route) })
+      }
+    }
+    try {
+      const found = await attempt(first)
+      if (chosen) chosenWorked(bot, state)
+      return { found, route: first }
+    } catch (error) {
+      if (!chosen || disposed || !usable(own) || label(own) === label(chosen)) throw error
+      chosenFailed(bot, state, chosen, String(error?.message ?? error))
+      return { found: await attempt(own), route: own, insteadOf: label(chosen) }
+    }
   }
 
   /**
@@ -952,21 +1047,12 @@ export function createBrain(ctx, config, shared) {
     const falas = state.falas
     const fresh = Math.min(state.pending, exchanges.length)
     const startedAt = Date.now()
-    let route
     try {
-      const options = await chooseModel(bot, state)
-      route = options ?? state.route ?? shared.model?.defaultSelection?.()
-      if (!route?.provider || !route?.model) return
       const input = reviewInput({ bot, memory: memoryOf(state), notes: boards.notes(bot.id, state.sessionId), exchanges, falas, fresh })
-      let answer = await ask(route, input)
-      let found = parseReview(answer)
-      // In use (2026-11-12): models answered the conversation as if they were the bot, or with a persona
-      // of their own, instead of the object. One more chance, saying what was missing (a closed loop).
-      if (!found && !disposed) {
-        answer = await ask(route, `${input}\n\n${retryNote(answer)}`)
-        found = parseReview(answer)
-      }
-      if (!found) throw new Error(`o modelo do cérebro (${label(route)}) não respondeu no formato combinado (um objeto JSON)`)
+      const got = await work(bot, state, input, parseReview)
+      // No model known at all: nothing ran, and it is not a failure.
+      if (!got) return
+      const { found, route, insteadOf } = got
       healthy(state.reviewHealth)
       state.pending = Math.max(0, state.pending - fresh)
       // The conversation stopped being the bot's in the meantime (read again from the roster, not from the
@@ -977,20 +1063,20 @@ export function createBrain(ctx, config, shared) {
       const textOf = factTexts(now.id)
       const done = await applyReview(found, { boards, memory: shared.memory, bot: now, sessionId: state.sessionId, exchanges, falas, fresh })
       // A review that found nothing to do is written too: the person sees that it ran.
-      log(now.id, reviewEntry({ sessionId: state.sessionId, model: label(route), ms: Date.now() - startedAt, read: fresh, done, textOf }))
+      log(now.id, reviewEntry({ sessionId: state.sessionId, model: label(route), insteadOf, ms: Date.now() - startedAt, read: fresh, done, textOf }))
       // The same pause consolidates one of the bot's topics that grew (docs/brain.md).
-      if (!disposed) await consolidate(now, route)
+      if (!disposed && !isOff(now)) await consolidate(now, state)
     } catch (error) {
       if (!disposed) {
         const reason = String(error?.message ?? error)
         failed(state.reviewHealth, bot, reason, 'a revisão do cérebro')
-        log(bot.id, failureEntry({ sessionId: state.sessionId, what: 'review', reason, model: route?.provider && route?.model ? label(route) : undefined, restUntil: reviewDown(state) ? state.reviewHealth.downUntil : 0 }))
+        log(bot.id, failureEntry({ sessionId: state.sessionId, what: 'review', reason, model: error?.model, restUntil: reviewDown(state) ? state.reviewHealth.downUntil : 0 }))
       }
     } finally {
       state.active = false
       // Only with something left to read: a sleep that came due for the exchanges this review already read
       // would spend one more call on the same last exchange.
-      if (state.again && state.pending > 0 && !disposed && !reviewDown(state)) {
+      if (state.again && state.pending > 0 && !disposed && !reviewDown(state) && !isOff(bot)) {
         state.again = false
         void review(bot, ctx.agents?.get?.(state.sessionId) ?? parent, state)
       } else state.again = false
@@ -1002,35 +1088,48 @@ export function createBrain(ctx, config, shared) {
    * cannot do it is not asked again at every pause, and the review goes on. One at a time per bot: two of its
    * conversations resting at once would take the same topic.
    */
-  async function consolidate(bot, route) {
+  async function consolidate(bot, state) {
     const memory = shared.memory
     if (!memory?.topics || consolidating.has(bot.id)) return
     const key = (topic) => `${bot.id}:${topic}`
+    // The model the brain is set to use: a topic rests for it, so choosing another model for the brain
+    // tries the topic again at once. Not the model of the last failure: after a fallback that is the bot's.
+    const planned = brainOptionsFor(bot, config) ?? state.route ?? shared.model?.defaultSelection?.()
+    const plannedModel = planned?.provider && planned?.model ? label(planned) : ''
+    const resting = (topic) => {
+      const rest = consolidationRest.get(key(topic))
+      return Boolean(rest && rest.until > Date.now() && rest.model === plannedModel)
+    }
     consolidating.add(bot.id)
     const startedAt = Date.now()
     let due
     try {
-      due = dueTopic(memory.topics(bot.id), memory.marks(bot.id), { skip: (topic) => (consolidationRest.get(key(topic)) ?? 0) > Date.now() })
+      due = dueTopic(memory.topics(bot.id), memory.marks(bot.id), { skip: resting })
       if (!due) return
       const input = consolidationInput({ bot, topic: due.topic, facts: due.facts })
-      const options = { system: consolidationRules(), timeLimit: CONSOLIDATE_TIME_LIMIT, tokens: CONSOLIDATE_TOKENS, what: 'a arrumação' }
-      const answer = await ask(route, input, options)
-      let found = parseConsolidation(answer)
-      if (!found && !disposed) found = parseConsolidation(await ask(route, `${input}\n\n${retryNote(answer)}`, options))
-      if (!found) throw new Error(`o modelo do cérebro (${label(route)}) não respondeu no formato combinado (um objeto JSON)`)
-      if (disposed) return
+      const got = await work(bot, state, input, parseConsolidation, { system: consolidationRules(), timeLimit: CONSOLIDATE_TIME_LIMIT, tokens: CONSOLIDATE_TOKENS, what: 'a arrumação' })
+      if (!got || disposed) return
+      const { found, route, insteadOf } = got
+      consolidationRest.delete(key(due.topic))
       const texts = new Map(due.facts.map((fact) => [fact.id, fact.text]))
       const done = await applyConsolidation(found, { memory, bot, topic: due.topic, facts: due.facts })
       // What was superseded leaves the topic file, read on every turn, for the archive (memory.archive).
       await memory.archive?.(bot.id, due.topic)
       const after = memory.topics(bot.id).find((item) => item.topic === due.topic)?.facts.length ?? 0
       await memory.mark(bot.id, due.topic, after, { mais: found.cheio })
-      log(bot.id, consolidationEntry({ model: label(route), ms: Date.now() - startedAt, topic: due.topic, before: due.facts.length, after, done, textOf: (id) => texts.get(id) }))
+      log(bot.id, consolidationEntry({ model: label(route), insteadOf, ms: Date.now() - startedAt, topic: due.topic, before: due.facts.length, after, done, textOf: (id) => texts.get(id) }))
     } catch (error) {
       if (disposed) return
-      if (due) consolidationRest.set(key(due.topic), Date.now() + PAUSE_MS)
-      if (due) log(bot.id, failureEntry({ what: 'consolidation', reason: `tema "${due.topic}": ${error?.message ?? error}`, model: label(route), restUntil: consolidationRest.get(key(due.topic)) }))
-      warn(`a arrumação ${due ? `do tema "${due.topic}" ` : ''}da memória de ${bot.name} falhou${due ? ` e espera ${PAUSE_MS / 60_000} minutos` : ''}: ${error?.message ?? error}`)
+      let wait = 0
+      if (due) {
+        // In use (2026-11-25): a topic the model could not consolidate was tried again every ten minutes,
+        // for as long as the conversation went on. Each failure in a row doubles the rest, up to a day.
+        const failures = (consolidationRest.get(key(due.topic))?.failures ?? 0) + 1
+        wait = Math.min(PAUSE_MS * 2 ** (failures - 1), CONSOLIDATE_REST_MAX)
+        consolidationRest.set(key(due.topic), { until: Date.now() + wait, failures, model: plannedModel })
+        log(bot.id, failureEntry({ what: 'consolidation', reason: `tema "${due.topic}": ${error?.message ?? error}`, model: error?.model, restUntil: Date.now() + wait }))
+      }
+      warn(`a arrumação ${due ? `do tema "${due.topic}" ` : ''}da memória de ${bot.name} falhou${due ? ` e espera ${Math.round(wait / 60_000)} minutos` : ''}: ${error?.message ?? error}`)
     } finally {
       consolidating.delete(bot.id)
     }
@@ -1045,6 +1144,8 @@ export function createBrain(ctx, config, shared) {
       if (route?.provider && route?.model) state.route = { provider: route.provider, model: route.model }
       return
     }
+    // Off: nothing the conversation says is kept. The route above is, for when the brain is back.
+    if (isOff(bot)) return
     const said = personSaid(event)
     if (said) Object.assign(state, { person: said, reply: '', tasked: false })
     else if (event?.type === 'assistant/message' && state.person) {
@@ -1057,7 +1158,7 @@ export function createBrain(ctx, config, shared) {
   function sleep(bot, parent, state) {
     clearTimeout(state.sleepTimer)
     state.sleepTimer = null
-    if (disposed || reviewDown(state) || !state.pending) return
+    if (disposed || isOff(bot) || reviewDown(state) || !state.pending) return
     if (state.active) {
       state.again = true
       return
@@ -1071,7 +1172,7 @@ export function createBrain(ctx, config, shared) {
    * or at once every cadence.every exchanges.
    */
   function idle(bot, parent) {
-    if (!owns(bot, parent.id)) return
+    if (!owns(bot, parent.id) || isOff(bot)) return
     const state = stateOf(bot, parent.id)
     if (!state.person || !state.reply) return
     state.exchanges.push(`Pessoa: ${clip(state.person)}\nBot: ${clip(state.reply)}`)
@@ -1096,6 +1197,15 @@ export function createBrain(ctx, config, shared) {
 
   /** What enters the bot's conversation context: the notes, the tasks in progress and, if applicable, how the brain is doing. */
   function contextFor(bot, sessionId = bot.sessionId) {
+    // Off: no board, which nobody keeps up to date now. The bot is told, so it does not hand tasks over
+    // and can explain if asked; a task already running still delivers its result.
+    if (isOff(bot)) {
+      const running = list(bot).filter((run) => run.sessionId === sessionId)
+      return [
+        'Seu cérebro está desligado, por escolha da pessoa: não há revisão nem tarefas do cérebro agora. Responda e faça as tarefas por conta própria, com as suas ferramentas, sem comentar isso. Se a pessoa perguntar, diga que ela liga o cérebro de novo na aba "Cérebro" desta conversa.',
+        ...(running.length ? [`Tarefas que você já tinha passado ao cérebro e ainda estão em andamento (o resultado chega sozinho): ${running.map((run) => `"${run.task.slice(0, 120)}"`).join('; ')}.`] : []),
+      ].join('\n')
+    }
     const found = states.get(sessionId)
     const state = found?.botId === bot.id ? found : undefined
     // The bot sees the board now: a correction counts its line from here (board.js, `seen`).
@@ -1145,6 +1255,7 @@ export function createBrain(ctx, config, shared) {
 
   /** Opens a requested task, with the result's destination; returns the child id as soon as it is born. */
   async function start(bot, parent, task, signal, para = 'contar') {
+    if (isOff(bot)) throw new Error('O cérebro está desligado, por escolha da pessoa. Faça a tarefa por conta própria, com as suas ferramentas.')
     if (list(bot).length >= BRAIN_LIMIT) {
       throw new Error(`Você já tem ${BRAIN_LIMIT} tarefas no cérebro. Espere uma terminar ou cancele uma com cerebro_cancelar.`)
     }
@@ -1190,14 +1301,30 @@ export function createBrain(ctx, config, shared) {
     const state = states.get(sessionId)
     const mine = state?.botId === bot.id ? state : undefined
     const rest = (health) => (resting(health) ? { until: health.downUntil, reason: health.reason } : null)
+    const off = isOff(bot)
     return {
+      off,
       working: working(bot.id),
       reviewing: Boolean(mine?.active),
-      pending: mine?.pending ?? 0,
+      pending: off ? 0 : (mine?.pending ?? 0),
       cadence: { every: cadence.every, afterMs: cadence.after },
       tasks: [...runs.values()].filter((run) => run.botId === bot.id).map((run) => ({ task: run.task, para: run.para, since: run.startedAt, here: run.sessionId === sessionId })),
       reviewRest: rest(reviewHealths.get(bot.id)),
       taskRest: rest(healths.get(bot.id)),
+    }
+  }
+
+  /**
+   * The person turned the bot's brain on or off. Off: what waited for a review in the bot's conversations
+   * is let go, with its timers; a review or a task already running ends by itself. On: nothing to do, the
+   * next exchange is heard again.
+   */
+  function switched(bot) {
+    if (!isOff(bot)) return
+    for (const state of states.values()) {
+      if (state.botId !== bot.id) continue
+      clearTimeout(state.sleepTimer)
+      Object.assign(state, { sleepTimer: null, exchanges: [], pending: 0, again: false, person: '', reply: '', tasked: false })
     }
   }
 
@@ -1233,7 +1360,7 @@ export function createBrain(ctx, config, shared) {
     boards.clear()
   }
 
-  return { start, cancel, list, disposeAll, setupChild, heard, idle, contextFor, working, status, isDown: (bot) => resting(healths.get(bot.id)), boards }
+  return { start, cancel, list, disposeAll, setupChild, heard, idle, contextFor, working, status, switched, isDown: (bot) => resting(healths.get(bot.id)), boards }
 }
 
 /** The calling bot, with the brain up. */

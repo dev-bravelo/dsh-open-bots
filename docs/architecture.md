@@ -86,7 +86,7 @@ Not built (**Planned**): routines, recipes, groups, a "Bot" tab, an appearance s
 | Approval policy and sandbox mode of the bot | In the bot's conversation, kept by the Harness. The roster keeps only the mode name | The Harness already keeps it per conversation and restores it on restart |
 | The bot's photo | `bots/<id>/fotos/foto-<version>.<ext>` ("photos"); the roster keeps only the file name | Thumbnail of at most 256 px and 120 KB made by the Harness attachment service, plus the large version `foto-<version>-grande.<ext>` (the Harness's own normalized copy, up to 2048 × 2048 px and 4 MB) for the voice screen; the earlier ones stay, so undo only points back at them |
 | History of the changes a bot made to itself | `bots/<id>/historico.jsonl` ("history") | Lets the user undo them |
-| Journal of what the bot's brain did | `bots/<id>/cerebro.jsonl` ("brain"), the last 400 entries | For the person to read on the "Cérebro" tab; never read back into a prompt ([brain.md](brain.md#the-journal)) |
+| Journal of what the bot's brain did | `bots/<id>/cerebro.jsonl` ("brain"), the last 400 entries | For the person to read on the "Cérebro" tab; never read back into a prompt ([brain.md](brain.md#the-journal)). Whether the brain is on is in the bot's registration (`brainMode`; [brain.md](brain.md#on-and-off)) |
 | Working files | `bots/<id>/trabalho/` ("work"), the `cwd` of the bot's conversation unless the person chose a folder for it ([bots-only.md, Folder](bots-only.md#folder)) | Separates what the bot produces |
 | Marker that dictation chose its recognizer once | `ditado.json` ("dictation"), in the data root | See [Voice](#voice) |
 
@@ -387,7 +387,7 @@ All are exact routes on the official `/api`, beginning with a slash. The interfa
 | `/api/open-bots/live` | POST | Voice mode: `start`, `renew`, `stop`, `token` |
 | `/api/open-bots/media` | GET | `?session=<id>&turn=<n>`, or `turns=<n,m,...>` (up to 200, one read of the log): the turns' images and videos, each with its address ([media](media.md)) |
 | `/api/open-bots/media/file` | GET | `?id=<id>&v=<version>`: the bytes of a listed file, with byte ranges (206); an unknown id or a changed file gives 404 |
-| `/api/open-bots/brain` | GET | `?session=<id>`: for a bot's conversation, what its brain is doing now and a page of its journal, newest first; `before=<entry id>` for the page before ([brain](brain.md#the-journal)) |
+| `/api/open-bots/brain` | GET | `?session=<id>`: for a bot's conversation, what its brain is doing now (also whether the person turned it off) and a page of its journal, newest first; `before=<entry id>` for the page before ([brain](brain.md#the-journal)) |
 
 A request that changes anything is accepted only with a body declared as JSON: the browser asks the server first (CORS) before sending that type from another site, so an outside site cannot write or delete anything. Rule errors come back as 400 with the message.
 

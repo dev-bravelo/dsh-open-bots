@@ -452,6 +452,14 @@ test('a reasoning level is saved only when the model offers it, for the conversa
   assert.deepEqual((await shared.roster.setBrainModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })).brain, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })
   assert.deepEqual((await shared.roster.setBrainModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'max' })).brain, { provider: 'nvidia', model: 'vl' })
   assert.equal((await shared.roster.setBrainModel(leader.id, null)).brain, null, 'empty follows the conversation again')
+  // The brain on or off: a new bot has it on, only "off" is kept, and another word is refused.
+  assert.equal(leader.brainMode, null)
+  assert.equal((await shared.roster.setBrainMode(leader.id, 'off')).brainMode, 'off')
+  assert.equal(shared.roster.get(leader.id).brainMode, 'off')
+  const stamp = shared.roster.get(leader.id).updatedAt
+  assert.equal((await shared.roster.setBrainMode(leader.id, 'off')).updatedAt, stamp, 'the same choice saves nothing')
+  assert.equal((await shared.roster.setBrainMode(leader.id, 'on')).brainMode, null)
+  await assert.rejects(shared.roster.setBrainMode(leader.id, 'talvez'), /ligado ou desligado/)
   h.dispose()
 })
 

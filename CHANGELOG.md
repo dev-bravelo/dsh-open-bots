@@ -6,6 +6,42 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-11-25
+
+Checked by unit tests (429), by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2, and on `dsh web` 0.2.2-rc.1 in a real browser: the switch on the tab at widths from
+320 to 1,320 px, the keyboard, the dark theme, and turning the brain off and on for real (the
+registration, the brain route, the journal and the sign in the header); with a real model, a bot
+whose brain is off was asked to hand a task over, said the brain is off, and no task was born. The
+composer's tool row was measured back to what it was. Not checked: the Desktop window; the fallback
+against a provider that really refuses the call (covered by unit tests with a model that returns the
+error); a touch screen and a phone.
+
+### Brain
+
+- **The brain of a bot can be turned off, and on again** ([docs](docs/brain.md#on-and-off)). Two
+  buttons next to the title of the "Cérebro" tab, "Ligado" and "Desligado". Off, the brain reads
+  nothing and calls no model; the bot works alone and is told so in one line. The choice is the
+  bot's, in every one of its conversations, and applies at once. While it is off, the header shows a
+  still, struck brain in the seat of the brain-at-work sign, and the journal gets a line for each
+  switch. The composer's tool row was tried first and left: one more control there made the Harness
+  fold the model's name away and, at 320 px, pushed the send button off the screen.
+- **New action** `setBrainMode`; `brainMode` on each bot of the list and `status.off` on the brain route.
+
+### Fixed
+
+- **A brain model that fails now falls back to the bot's model**
+  ([docs](docs/brain.md#model-and-fallback)). Only a model that failed the configuration check fell
+  back; one whose provider refused the call (no balance, for instance) failed every review, and the
+  review rested. Now the bot's model does that same review or consolidation in the same pause, the
+  journal says which model was replaced, and the chosen model is tried again after 10 minutes.
+- **A topic that cannot be consolidated is no longer tried every ten minutes.** The rest doubles with
+  each failure in a row, up to a day, and is cleared by a consolidation that works or by another model
+  chosen for the brain.
+- **A failure to read the brain's answer says how the answer came:** cut by the size limit, empty,
+  with no object, or with an object that does not close, with its size and never its text.
+- **A failure in the journal names the model it happened on,** not the model chosen for the brain.
+
 ## [0.2.9] - 2026-11-25
 
 Checked by unit tests (421), by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and

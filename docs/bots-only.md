@@ -27,7 +27,7 @@ The rule for the build: **reuse the existing structure first**, the Harness's (c
 |---|---|---|---|
 | Roster | `src/host/roster.js` | A bot is a stored record with one current conversation (`sessionId`) and the earlier ones (`previousSessions`). Each conversation is created with `sessionController.create({ sessionId, cwd })` in the bot's own folder `bots/<id>/trabalho/`, so it sits under "Ungrouped" in the Harness list. It listens to `agent/created` and attaches the bot's scope | Same record. It adopts the conversations the person creates, and creates its own in a chosen folder |
 | Scopes | `src/host/scopes.js` | Persona, memory, tools and voice install only in bot conversations | Unchanged: every conversation the person sees is now a bot's |
-| New conversation | `roster.newConversation`, header button `dsh-open-bots-nova-conversa` | A fresh conversation of the same bot, with a short opening (an empty session shows as blank) | Gains the folder: same, the bot's own, or chosen |
+| New conversation | `roster.newConversation`, header button `dsh-open-bots-nova-conversa` | A fresh conversation of the same bot, with a short opening (an empty session shows as blank) | Built in 0.2.7: born in the bot's own folder; the folder control chooses another before the first message ([Folder](#folder)) |
 | Bots page | `client.js`: `sidebar.panellist` icon and the page in the `main` slot | Bot cards (leader first, photo, status, "Nova conversa", "Ajustes"), "Novo bot" | Kept for creating and setting up bots |
 | Header | `conversation.session.header.actions` | Bot badge and "Nova conversa" | Gains the folder and the bot that owns the conversation |
 | Bots column | `client.js`: `BotsColumn` in `sidebar.workspaces`, priority `-10` (slice 2) | Takes the place of the Harness's conversation list: the leader in front, one row per bot, search, "+" | Built |
@@ -107,10 +107,16 @@ Opening a conversation is `ctx.uiWorkspace.openSession`, as the panel does today
 
 ### Folder
 
-- **New conversation of a bot:** in the folder of its current conversation, in the bot's own folder, or in a folder the person picks ([decision](#decisions-for-the-maintainer)). Picking uses `ctx.uiWorkspace.pickDirectory()`; when it is unavailable (phone, remote host), the person picks from the folders of the bot's recent conversations.
-- **Creating it:** `ctx.workspaces.create({ path })` for a folder not yet registered, then the conversation with `workspaceId`, so the blank screen, the list and the header see the folder the Harness way. The bot's own folder works as today.
-- **Changing it:** the folder chip in the header offers "Trocar pasta". It opens a new conversation of the same bot in the new folder, because the writable root of a conversation never moves. The old conversation stays in the bot's list.
-- **The bot asks for it:** when the person says "work in project X", the bot answers that a new conversation in that folder keeps the same bot, memory and files, and the person confirms on screen. A tool for the bot to open it is not planned unless the trial shows it is needed.
+Built in 0.2.7 (2026-11-25), with a simpler rule than the one first drawn here: **the folder belongs to the conversation and is chosen at its start.**
+
+- **What a folder is for.** It is focus, not a fence. A conversation born in a project folder gets, from the Harness, that project's Git (the changed-files summary), its instruction files (`AGENTS.md`, `CLAUDE.md`) and its writable root under `workspace-write`. The bot may still work elsewhere, under the conversation's access mode. The bot's own folder (`bots/<id>/trabalho/`) stays its place for its own files.
+- **The rule.** "Nova conversa" opens the chat with no folder: the conversation is born in the bot's own folder. Before the person's first message, the folder control in the composer's tool row chooses a folder, or not. From the first message on, the folder is fixed until the next new conversation, which starts with no folder again.
+- **Why "before the first message".** The Harness never moves the folder a conversation was born in (`cwd` in its header is immutable, and the writable root and the Git discovery follow it). The effective working directory can move mid-conversation (`workingDirectory.set`, the `working_directory` tool), but only the instructions and the context line follow it: Git and the writable root stay behind. That half-focus is why changing the folder mid-conversation was dropped (maintainer, 2026-11-25).
+- **How it is done.** The opening the roster sends has already created the conversation when the chat shows. Choosing a folder then opens a conversation born in it (`sessionController.create({ sessionId, cwd })`) in place of the untouched one, which is archived and leaves the bot. It costs a second greeting. If the person wrote in the meantime, the old conversation is kept instead of archived.
+- **The control.** `FolderControl` in `conversation.input.left`, after the access mode, which speaks of the same folder: folder icon, the folder's name ("Sem pasta" when it is the bot's own) and a caret; below 600 px the icon alone, with a 44 px target. Its menu, drawn in the page body, shows the whole path and, while the folder can still be chosen: "Escolher pasta…" (`ctx.uiWorkspace.pickDirectory()`, where the Harness itself picks the native chooser or its in-app browser), the last five folders chosen for this bot, a field to paste a path, and "Sem pasta" when a folder is set.
+- **Who chooses.** Only the person, on screen. Choosing the folder moves what the bot may write without asking, so no `bot_*` tool does it. A folder inside the plugin's data is refused.
+- **What the bot is told.** In a conversation born outside its own folder, the persona gains a "Projeto em foco" section: the project folder, that other folders may be used, and where the bot's own folder is. The text is fixed for the whole conversation.
+- **Not built:** registering the folder as a Harness workspace (`ctx.workspaces.create`); a folder kept by the bot across conversations; a tool for the bot to open a conversation in a folder.
 
 ### Ordinary conversations that already exist
 
@@ -132,9 +138,9 @@ The visual design is done in phase 2 with the `ultra-design` skill. This section
 | 1 | Open the app | The current conversation of the bot opened last, or the Bots page when there is none. The sidebar shows the bots |
 | 2 | Talk to another bot | A click on the bot's row opens its current conversation |
 | 2b | Go back to an older conversation of a bot | "Conversas" in the header: the bot's conversations, each with its folder and last message |
-| 3 | Start a conversation with a bot in a folder | "+" at the top, or "Nova conversa" in the header, then the folder: "Mesma pasta", "Pasta do bot", "Escolher pasta…" |
+| 3 | Start a conversation with a bot in a folder | "Nova conversa" in the header, then the folder control in the composer's tool row, before the first message |
 | 4 | Use "New Session" or the shortcut | The Harness's blank screen, with its folder selector. The first message makes it a conversation of the current bot; the header shows which one |
-| 5 | Change the folder | The folder chip in the header, "Trocar pasta", then the picker. A new conversation of the same bot opens there; the old one stays in the list |
+| 5 | Change the folder | Not mid-conversation. "Nova conversa", then the folder control; the earlier conversation stays the bot's |
 | 6 | See the bot working | The live state on the conversation's row and in the header; approvals on the Harness's card, as today |
 | 7 | Move a conversation to another bot | The bot badge in the header, then the other bot |
 | 8 | Deal with old conversations | The one-time card in the Bots page: give each to a bot, or archive it |

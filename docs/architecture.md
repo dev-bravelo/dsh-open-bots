@@ -47,7 +47,8 @@ Module states are `esperando` ("waiting": a service is missing), `ativo` ("activ
 | Module | Responsibility | `inject` |
 |---|---|---|
 | `roster` | Leader bot on the first open; create, list, switch the leader, new conversation, delete; keep the conversation title equal to the bot's name; recognize bot conversations | `agents`, `sessionController`, `storageDomain` |
-| `archive` | Archive the conversations of a deleted bot through the official route. A separate module so the roster does not depend on the workspace registry | `workspaceRegistry` |
+| `archive` | Archive the conversations of a deleted bot, and the untouched conversation a chosen folder replaces, through the official route. A separate module so the roster does not depend on the workspace registry | `workspaceRegistry` |
+| `sessionLog` | Read the stored log of a conversation that is not loaded (its folder and its history), for the roster. A separate module so the roster does not depend on the session query service | `sessionQuery` |
 | `model` | Apply a bot's model and effort, give the user's default back to the profile after each switch, follow the default for bots that went back to it, check on open that each bot's model is still in the catalog | `sessionController`, `agentDefaultModel`, `llm` |
 | `prompt` | The persona in the `deployment:persona-prefix` slot and the memory context, only in the bot's conversation, with no interpolation | `agents`, `systemPrompt` |
 | `memory` | Two-layer memory (persona and record), the per-turn memory context, saving with secret filtering, search, migration of the pre-0.0.20 profile, hand-edit rereads, and registering the bot's skill files in its scope | none |
@@ -85,7 +86,7 @@ Not built (**Planned**): routines, recipes, groups, a "Bot" tab, an appearance s
 | Approval policy and sandbox mode of the bot | In the bot's conversation, kept by the Harness. The roster keeps only the mode name | The Harness already keeps it per conversation and restores it on restart |
 | The bot's photo | `bots/<id>/fotos/foto-<version>.<ext>` ("photos"); the roster keeps only the file name | Thumbnail of at most 256 px and 120 KB made by the Harness attachment service, plus the large version `foto-<version>-grande.<ext>` (the Harness's own normalized copy, up to 2048 × 2048 px and 4 MB) for the voice screen; the earlier ones stay, so undo only points back at them |
 | History of the changes a bot made to itself | `bots/<id>/historico.jsonl` ("history") | Lets the user undo them |
-| Working files | `bots/<id>/trabalho/` ("work"), the `cwd` of the bot's conversation | Separates what the bot produces |
+| Working files | `bots/<id>/trabalho/` ("work"), the `cwd` of the bot's conversation unless the person chose a folder for it ([bots-only.md, Folder](bots-only.md#folder)) | Separates what the bot produces |
 | Marker that dictation chose its recognizer once | `ditado.json` ("dictation"), in the data root | See [Voice](#voice) |
 
 Planned, same domain: routines (the `schedule` service has no pause, so the definition has to live in the plugin), rooms (members and conversation) and per-bot "always allow" rules.

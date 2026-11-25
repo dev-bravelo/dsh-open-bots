@@ -6,6 +6,28 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-11-25
+
+Checked by unit tests (408), by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2, by a trial with a real model on `dsh web` 0.2.2-rc.1 (a test Git repository: the
+project's instructions reach the bot, a file it writes lands in the repository with no approval, a
+write outside is refused, persona and memory tools present) and on the real screen at 1,320, 768,
+640, 375 and 320 px. Not checked: the native folder chooser of the Desktop, and a phone.
+
+### Folder
+
+- **A bot's conversation can be born in a folder the person chooses.** A new control in the composer's
+  tool row, after the access mode, shows the folder the conversation works in. Before the first message
+  its menu chooses one: the Harness's folder picker, the last five folders chosen for the bot, a pasted
+  path, or "Sem pasta" (the bot's own folder, as before). The Harness then gives that conversation the
+  project's Git, instruction files and writable root. From the first message on the folder is fixed; a
+  new conversation starts with no folder again.
+- **Only the person chooses,** on screen: no tool of the bot does, because the folder moves what the bot
+  may write without asking. A folder inside the plugin's data is refused.
+- **The bot is told.** A conversation born outside the bot's own folder adds a "Projeto em foco" section
+  to the persona, with the project folder and the bot's own.
+- **New module `sessionLog`:** the folder and the history of a conversation that is not loaded come from
+  the stored log, so the control is right just after the app starts.
 ## [0.2.6] - 2026-11-25
 
 Checked by unit tests (399) and by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and

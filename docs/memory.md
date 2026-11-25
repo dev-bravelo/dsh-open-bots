@@ -66,11 +66,16 @@ Everything is plain text under the data root, `<Harness home>/open-bots/` (`~/.d
 - **Rules and lessons** live in the `regras` topic (how the person wants to be treated, and what the
   bot learned from its mistakes, written by the brain or the bot). They come first in every context,
   in their own block ("Regras e lições ... valem sempre"), as asks and not as information: in the
-  whole memory, before the topics; above the whole-memory size, up to 1,500 characters, and the
-  word search does not repeat them (2026-11-11, [brain direction](brain.md#direction-2026-11-11)).
-  When they do not all fit, the rules that share words with the person's last message go in first,
-  then the newest (2026-11-12: a bot kept dozens of rules, and the newest 1,500 characters left out
-  the ones for the job being asked). A rule for every bot goes in `regras` with the user's scope.
+  whole memory, before the topics; above the whole-memory size, **all of them while they fit in
+  6,000 characters** (`RULES_CHARS`), in the order they were written, and the word search does not
+  repeat them (2026-11-11, [brain direction](brain.md#direction-2026-11-11)). The room was 1,500
+  characters until 2026-11-25: in one installation a bot with 15 rules (3,953 characters) received 4
+  per message and broke rules it had been taught that were not in that message; with 6,000 it
+  receives the 15, and the memory it gets per message went from 1,962 to 4,651 characters. When
+  they do not all fit (a bot with 50 rules, 13,948 characters: 19 per message instead of 4), the
+  rules that share words with the person's last message go in first, then the newest (2026-11-12:
+  a bot kept dozens of rules, and the newest ones left out the ones for the job being asked). A
+  rule for every bot goes in `regras` with the user's scope.
 - **The facts** carry a `camada` field: `registro` (default) for topic files, and `perfil` for the
   few central facts about a person (name, city, role). A `perfil` fact lives in
   `registro/perfil.md`, an ordinary topic file with the same limits, and both layers are delivered

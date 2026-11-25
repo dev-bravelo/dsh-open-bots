@@ -35,7 +35,13 @@ export const FULL_MEMORY_CHARS = 6000
  * apply only when the person happened to use its words.
  */
 export const RULES_TOPIC = 'regras'
-export const RULES_CHARS = 1500
+/**
+ * The room for the rules in the search path. While a bot's rules fit, all of them go in every message, in
+ * the order they were written. It was 1,500 until 2026-11-25: in one installation a bot with 15 rules
+ * (3,953 characters) received 4 per message, and broke rules it had been taught that were not in that
+ * message. Past this size, the ones for the work at hand go first, then the newest (contextFor).
+ */
+export const RULES_CHARS = 6000
 const RULES_HEADER = 'Regras e lições (como a pessoa quer ser tratada; valem sempre):'
 
 const LAYERS = ['perfil', 'registro']

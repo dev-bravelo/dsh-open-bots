@@ -351,6 +351,9 @@ test('similarFact: ignores the superseded one and what only shares common words'
   ]
   assert.equal(similarFact(entries, 'Mora em Curitiba com a família desde 2020.'), undefined, 'a superseded fact does not count')
   assert.equal(similarFact(entries, 'Hoje o plantão foi tranquilo.'), undefined, 'one shared word is not enough')
+  const named = [{ id: 'f-9', text: 'O usuário se chama Marcos.', situacao: 'ativo' }]
+  assert.equal(similarFact(named, 'Regra do Marcos: em teste que chama modelo, dizer antes qual modelo e por qual caminho, e parar para explicar quando o caminho travar.'), undefined, 'a long text is not similar to a short fact for sharing a name and a verb')
+  assert.equal(similarFact(named, 'O nome do usuário é Marcos, e ele se chama assim desde sempre.')?.id, 'f-9')
   assert.equal(similarFact(entries, 'É enfermeira e faz plantões longos.')?.id, 'f-2')
   assert.equal(similarFact(entries, 'Mudou de emprego.', 'Trabalho')?.id, 'f-2', 'same subject, regardless of accents or case')
 })
@@ -396,9 +399,24 @@ test('supersede: the fact leaves the context and the search but stays in the fil
   await assert.rejects(memory.supersede('ana', 'f-nao0existe'), /Não achei/)
 })
 
+// A rule of about 300 characters: thirty of them pass the room the rules have (RULES_CHARS).
+const LONG_RULE = ' Vale em toda conversa, com qualquer assunto, e continua valendo quando ninguém repete o pedido naquele dia; na dúvida entre duas leituras, fica a mais simples, e o que não couber nela se pergunta antes de agir.'
+
+test('rules: while they fit, all of them go in every message, in the order they were written', async () => {
+  const { memory } = setup({ fullChars: 0 })
+  for (let i = 0; i < 15; i++) await memory.write('ana', { texto: `Regra número ${i} do combinado.${LONG_RULE}`, tema: memoryModule.RULES_TOPIC })
+  const order = (context) => context.split('\n').filter((line) => line.startsWith('- Regra número')).map((line) => /Regra número (\d+)/.exec(line)[1])
+  const expected = Array.from({ length: 15 }, (_, i) => String(i))
+  memory.takeSaid('s-ana', 'monta o roteiro da viagem?')
+  const first = memory.contextFor('s-ana')
+  assert.deepEqual(order(first), expected, 'fifteen rules of about 270 characters: all in (until 2026-11-25, five)')
+  memory.takeSaid('s-ana', 'e a regra número 14 do combinado?')
+  assert.deepEqual(order(memory.contextFor('s-ana')), expected, 'another message, the same rules in the same order')
+})
+
 test('rules: with the block full, the newest go in, and the ones left out are still found by the search', async () => {
   const { memory } = setup({ fullChars: 0 })
-  for (let i = 0; i < 30; i++) await memory.write('ana', { texto: `Regra antiga número ${i} sobre um jeito de responder à pessoa.`, tema: memoryModule.RULES_TOPIC })
+  for (let i = 0; i < 30; i++) await memory.write('ana', { texto: `Regra antiga número ${i} sobre um jeito de responder à pessoa.${LONG_RULE}`, tema: memoryModule.RULES_TOPIC })
   await memory.write('ana', { texto: 'Nunca chamar a pessoa de senhor.', tema: memoryModule.RULES_TOPIC })
   const context = memory.contextFor('s-ana')
   assert.match(context, /Nunca chamar a pessoa de senhor/, 'the lesson just learned is in')
@@ -410,7 +428,7 @@ test('rules: with the block full, the newest go in, and the ones left out are st
 test('rules: with the block full, the ones for the work at hand go in first, then the newest', async () => {
   const { memory } = setup({ fullChars: 0 })
   await memory.write('ana', { texto: 'Em prompt de vídeo, nada de lista negativa.', tema: memoryModule.RULES_TOPIC })
-  for (let i = 0; i < 30; i++) await memory.write('ana', { texto: `Regra de conversa número ${i} sobre um jeito de responder à pessoa.`, tema: memoryModule.RULES_TOPIC })
+  for (let i = 0; i < 30; i++) await memory.write('ana', { texto: `Regra de conversa número ${i} sobre um jeito de responder à pessoa.${LONG_RULE}`, tema: memoryModule.RULES_TOPIC })
   assert.doesNotMatch(memory.contextFor('s-ana'), /lista negativa/, 'the oldest is out while nothing calls for it')
   memory.takeSaid('s-ana', 'Monta o prompt do vídeo da praia?')
   const context = memory.contextFor('s-ana')
@@ -443,7 +461,7 @@ test('rules and lessons go in every context, even over the whole-memory size, an
   assert.equal(turn.split('\n').filter((line) => /poucas frases/.test(line)).length, 1, 'a rule found by the search is not shown twice')
   assert.match(turn, /Trabalha com contratos/)
   // The block has a ceiling, so the rules do not eat into the turn.
-  for (let i = 0; i < 40; i++) await memory.write('ana', { texto: `Regra de teste número ${i} sobre um jeito de responder à pessoa.`, tema: memoryModule.RULES_TOPIC })
+  for (let i = 0; i < 40; i++) await memory.write('ana', { texto: `Regra de teste número ${i} sobre um jeito de responder à pessoa.${LONG_RULE}`, tema: memoryModule.RULES_TOPIC })
   const rules = memory.contextFor('s-ana').split('\n').filter((line) => /^- (Regra de teste|Responder|Confirmar)/.test(line))
   assert.ok(rules.join('\n').length <= memoryModule.RULES_CHARS)
   assert.ok(rules.length < 42)

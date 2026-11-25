@@ -202,6 +202,12 @@ const STOPWORDS = new Set(
 /** Similar: at least two subject words in common and most of the words of the smaller fact. */
 const SIMILAR_MIN_COMMON = 2
 const SIMILAR_OVERLAP = 0.6
+/**
+ * And, for similarFact, a share of the larger text too: a fact of three words ("O usuário se chama X") had
+ * most of its words in any long text that named the person and used one common verb, and the save was
+ * held back by a warning about an unrelated fact (seen twice on 2026-11-25).
+ */
+const SIMILAR_LARGER = 0.2
 const meaning = (text) => new Set(words(text).filter((word) => word.length >= 4 && !STOPWORDS.has(word)).map(stem))
 
 /** How much meaning two texts share: 0 with nothing in common, 1 when the smaller one is entirely in the other. */
@@ -264,7 +270,7 @@ export function similarFact(entries, text, assunto = '') {
     if (entry.situacao === 'superado') continue
     if (axis && fold(String(entry.assunto ?? '')).trim() === axis) return entry
     const score = overlap(text, entry.text)
-    if (score >= SIMILAR_OVERLAP && score > bestScore) {
+    if (score >= SIMILAR_OVERLAP && score > bestScore && sharedWords(text, entry.text) / Math.max(meaning(text).size, meaning(entry.text).size) >= SIMILAR_LARGER) {
       best = entry
       bestScore = score
     }

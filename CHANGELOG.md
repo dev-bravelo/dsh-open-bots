@@ -6,6 +6,24 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-11-25
+
+Checked by unit tests (393) and by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2.
+
+### Memory
+
+- **A bot's rules reach every message.** Above the whole-memory size, the rules block held 1,500
+  characters, about four rules: in one installation a bot with 15 rules received 4 per message, and
+  broke rules it had been taught. The block now holds 6,000 characters, and while a bot's rules fit
+  they all go, in the order they were written. Past that, the ones for the work at hand go first,
+  then the newest, as before.
+
+### Fixed
+
+- **The similar-fact warning no longer holds back a long text for a short unrelated fact.** A fact of
+  three words had most of its words in any long text that named the person and used one common verb.
+  Two texts are now similar only when the shared words are also a fifth of the larger one.
 ## [0.2.4] - 2026-11-24
 
 Checked by unit tests (392), by the runtime tests (398) against DeepSeek Harness 0.2.1-rc.3 and

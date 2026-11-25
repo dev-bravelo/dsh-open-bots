@@ -2,7 +2,7 @@
 // deployment:persona-prefix slot (order 0) and a dynamic context carries the memory updates.
 // Both are registered in the scope of the bot's conversation, through the scope registry, and never
 // globally. User text goes in without interpolation: a "{{" in the profile must not break the prompt.
-import { botPaths, dataRoot, userPersonaPath, userProfilePath } from '../shared/paths.js'
+import { botPaths, dataRoot, samePath, userPersonaPath, userProfilePath } from '../shared/paths.js'
 import { createFiles } from './files.js'
 import { buildPersona } from './persona.js'
 
@@ -22,17 +22,21 @@ export function apply(ctx, config, shared) {
   // While the 0.0.20 migration has not separated the persona (it runs when the conversation opens, in
   // the background), the whole old profile applies, as before: the first turn is not left without identity.
   const personaOf = (persona, legacy) => files.read(persona) || files.read(legacy)
-  const persona = (agentId) => {
-    const bot = shared.roster?.bySession(agentId)
+  const persona = (agent) => {
+    const bot = shared.roster?.bySession(agent.id)
     if (!bot) return ''
     const paths = botPaths(root, bot.id)
-    return buildPersona({ bot, botProfile: personaOf(paths.persona, paths.profile), userProfile: personaOf(userPersonaPath(root), userProfilePath(root)) })
+    // A conversation born outside the bot's own folder (the person chose a project, or it came from
+    // the Harness's own screens): the bot is told which project is in focus and where its own folder is.
+    const cwd = agent.session?.header?.cwd
+    const project = typeof cwd === 'string' && cwd && !samePath(cwd, paths.work) ? { folder: cwd, own: paths.work } : undefined
+    return buildPersona({ bot, botProfile: personaOf(paths.persona, paths.profile), userProfile: personaOf(userPersonaPath(root), userProfilePath(root)), project })
   }
 
   ctx.effect(
     () =>
       shared.scopes.use((agent) => {
-        const undoSection = agent.ctx.systemPrompt.section({ name: PERSONA_SECTION, order, interpolate: false, text: () => persona(agent.id) })
+        const undoSection = agent.ctx.systemPrompt.section({ name: PERSONA_SECTION, order, interpolate: false, text: () => persona(agent) })
         const undoContext = agent.ctx.systemPrompt.context({
           name: MEMORY_CONTEXT,
           order: MEMORY_CONTEXT_ORDER,

@@ -3,10 +3,11 @@
 // leader is born. The roster recognizes each bot's conversation when it is born or reopens
 // and hands it to the other modules through the scope registry (shared.scopes).
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { botPaths, dataRoot } from '../shared/paths.js'
-import { DOMAIN, LIMITS, parseBot, parseModel, parseVoice } from './storage.js'
+import { botPaths, dataRoot, isInside, samePath } from '../shared/paths.js'
+import { personSaid } from './said.js'
+import { DOMAIN, FOLDER_MAX, LIMITS, RECENT_FOLDERS, parseBot, parseModel, parseVoice } from './storage.js'
 import { PERMISSION_OFF } from './permission.js'
 
 export const name = 'roster'
@@ -221,9 +222,57 @@ export function apply(ctx, config, shared) {
     sent.catch(failed)
   }
 
-  async function openConversation(bot, { introduce: greet, createdBy, opening }) {
-    const cwd = path.join(root, 'bots', bot.id, 'trabalho')
-    mkdirSync(cwd, { recursive: true })
+  /** The bot's own folder: where its conversations are born when the person chooses no folder. */
+  const ownFolder = (botId) => botPaths(root, botId).work
+  /** The folder a conversation was born in (the Harness never moves it), when its agent is loaded. */
+  const folderOf = (sessionId) => {
+    const cwd = ctx.agents.get(sessionId)?.session?.header?.cwd
+    return typeof cwd === 'string' && cwd ? cwd : undefined
+  }
+  /**
+   * A conversation the person has not written in yet: only then can its folder still be chosen
+   * (docs/bots-only.md). The opening the roster itself sends is not the person's line, even when it
+   * went through the ordinary prompt. Unknown history counts as started.
+   */
+  function untouched(sessionId, bot) {
+    let events
+    try {
+      events = ctx.agents.get(sessionId)?.session?.snapshotEvents?.()
+    } catch {
+      return false
+    }
+    if (!Array.isArray(events)) return false
+    const openings = bot ? [freshStart(bot), introduction(bot)] : []
+    return !events.some((event) => {
+      const said = personSaid(event)
+      return said && !openings.includes(said)
+    })
+  }
+  /** The folder the person asked for, checked: absolute, existing, a directory, outside the plugin's data. */
+  function checkFolder(folder) {
+    const text = typeof folder === 'string' ? folder.trim() : ''
+    if (!text) throw new Error('Diga a pasta.')
+    if (text.length > FOLDER_MAX) throw new Error(`O caminho da pasta passa de ${FOLDER_MAX} caracteres.`)
+    if (!path.isAbsolute(text)) throw new Error('A pasta precisa de um caminho completo, desde a raiz do disco.')
+    const resolved = path.resolve(text)
+    let isDirectory = false
+    try {
+      isDirectory = statSync(resolved).isDirectory()
+    } catch {
+      // Missing or unreadable: the same answer to the person.
+    }
+    if (!isDirectory) throw new Error(`A pasta não existe ou não é uma pasta: ${resolved}`)
+    // The plugin's data holds every bot's persona and memory: a conversation born there would make
+    // them part of its writable folder.
+    if (isInside(resolved, root)) throw new Error('Esta pasta é dos dados do plugin. Para o bot trabalhar na pasta própria dele, escolha "Sem pasta".')
+    return resolved
+  }
+
+  async function openConversation(bot, { introduce: greet, createdBy, opening, folder, replaces }) {
+    const own = ownFolder(bot.id)
+    const cwd = folder ?? own
+    // The bot's own folder always exists, in a conversation born elsewhere too: it stays the bot's place.
+    mkdirSync(own, { recursive: true })
     const sessionId = randomUUID()
     creating.add(sessionId)
     let created
@@ -234,7 +283,19 @@ export function apply(ctx, config, shared) {
     }
     const previousSessions = bot.sessionId ? [...bot.previousSessions, bot.sessionId] : bot.previousSessions
     // The earlier conversation stays the bot's (bots only): its scope is kept.
-    const saved = await save({ ...bot, sessionId: created.sessionId, previousSessions, lastMessage: null, modelPinned: Boolean(bot.model) })
+    const recentFolders = folder ? [folder, ...(bot.recentFolders ?? []).filter((one) => !samePath(one, folder))].slice(0, RECENT_FOLDERS) : (bot.recentFolders ?? [])
+    let saved = await save({ ...bot, sessionId: created.sessionId, previousSessions, recentFolders, lastMessage: null, modelPinned: Boolean(bot.model) })
+    // The conversation left without a word from the person gives its place to this one: archived, it
+    // leaves the bot. If it cannot be archived, it stays among the bot's earlier conversations.
+    if (replaces) {
+      const missed = shared.archive ? await shared.archive.sessions([replaces]) : [replaces]
+      if (missed.length) {
+        warn(`a conversa que ${bot.name} abriu antes de escolher a pasta não foi arquivada e ficou entre as anteriores`)
+      } else {
+        shared.scopes.detach(replaces)
+        saved = await save({ ...saved, previousSessions: saved.previousSessions.filter((id) => id !== replaces) })
+      }
+    }
     try {
       // The given name pins the title: new messages do not change it.
       await ctx.sessionController.rename({ sessionId: saved.sessionId, title: saved.name })
@@ -452,6 +513,45 @@ export function apply(ctx, config, shared) {
         const saved = await save({ ...bot, lastMessage })
         changed()
         return saved
+      }),
+    /** The bot's own folder, where a conversation is born when the person chooses none. */
+    ownFolder: (id) => ownFolder(id),
+    /**
+     * Where a conversation of a bot works, for the folder control: the folder it was born in (null
+     * when that is the bot's own, or when the conversation is not loaded), the bot's own folder,
+     * whether the folder can still be chosen (the bot's current conversation, before the person's
+     * first message) and the folders chosen before.
+     */
+    conversationFolder(sessionId) {
+      const bot = ownerOf(sessionId)
+      if (!bot) throw new Error('Esta conversa não é de um bot.')
+      const own = ownFolder(bot.id)
+      const cwd = folderOf(sessionId)
+      return {
+        botId: bot.id,
+        folder: cwd && !samePath(cwd, own) ? cwd : null,
+        known: Boolean(cwd),
+        own,
+        canChoose: bot.sessionId === sessionId && untouched(sessionId, bot),
+        recent: bot.recentFolders ?? [],
+      }
+    },
+    /**
+     * Starts the bot's conversation in a folder the person chose (null: the bot's own). The folder of
+     * a conversation never moves in the Harness, so this is only for the bot's current conversation
+     * while the person has not written in it: a conversation born in the folder takes its place, and
+     * the untouched one is archived. Only the interface calls it: choosing the folder moves what the
+     * bot may write without asking, so no tool of the bot does it.
+     */
+    startIn: (id, { sessionId, folder = null } = {}) =>
+      serial(async () => {
+        const bot = find(id)
+        if (!sessionId || bot.sessionId !== sessionId) throw new Error('A pasta se escolhe na conversa atual do bot, antes da primeira mensagem.')
+        if (!untouched(sessionId, bot)) throw new Error('Esta conversa já começou, e a pasta de uma conversa não muda. Abra uma conversa nova para trabalhar em outra pasta.')
+        const target = folder === null || folder === undefined || folder === '' ? null : checkFolder(folder)
+        const now = folderOf(sessionId)
+        if (now && samePath(now, target ?? ownFolder(bot.id))) return bot
+        return openConversation(bot, { introduce: true, opening: freshStart(bot), folder: target ?? undefined, replaces: sessionId })
       }),
     /** New conversation for the bot, which opens by greeting; the old one stays the bot's, with its history. */
     newConversation: (id) =>

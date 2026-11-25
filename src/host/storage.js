@@ -70,6 +70,10 @@ export function parseVoice(value) {
 /** Stored text, fixed: what is not text becomes empty, and what is too long is cut. */
 const fixText = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
 
+/** How many chosen folders a bot remembers, and the longest path it keeps. */
+export const RECENT_FOLDERS = 5
+export const FOLDER_MAX = 1000
+
 /** Validates and fixes a stored bot. Fields this version does not know pass through intact. */
 export function parseBot(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid('o bot não é um objeto')
@@ -114,6 +118,11 @@ export function parseBot(raw) {
   // Beginning of the bot's last message, for the panel list; whatever does not fit becomes null.
   const last = bot.lastMessage
   bot.lastMessage = last && typeof last.text === 'string' && last.text.length <= 400 && typeof last.at === 'string' ? { text: last.text, at: last.at } : null
+  // Folders the person chose for this bot's conversations, newest first (docs/bots-only.md): only a
+  // shortcut for the folder menu. The folder of each conversation is the Harness's, not this list.
+  bot.recentFolders = Array.isArray(bot.recentFolders)
+    ? bot.recentFolders.filter((folder) => typeof folder === 'string' && folder && folder.length <= FOLDER_MAX).slice(0, RECENT_FOLDERS)
+    : []
   bot.sessionId = fixText(bot.sessionId, 200)
   bot.previousSessions = Array.isArray(bot.previousSessions) ? bot.previousSessions.filter((id) => typeof id === 'string') : []
   bot.createdAt = fixText(bot.createdAt, 40) || new Date(0).toISOString()

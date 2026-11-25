@@ -29,6 +29,18 @@ export function botPaths(root, botId) {
   }
 }
 
+const comparable = (value) => {
+  const resolved = path.resolve(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+/** The same folder, whatever the slashes, the trailing separator or (on Windows) the case. */
+export const samePath = (a, b) => Boolean(a) && Boolean(b) && comparable(a) === comparable(b)
+/** `child` is `parent` or sits inside it. */
+export function isInside(child, parent) {
+  const relative = path.relative(comparable(parent), comparable(child))
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
 export const userProfilePath = (root) => path.join(root, 'usuario', 'perfil.md')
 export const userPersonaPath = (root) => path.join(root, 'usuario', 'persona.md')
 export const userRegistryPath = (root) => path.join(root, 'usuario', 'registro')

@@ -129,8 +129,12 @@ const RULES = [
   'Permissão: quando o usuário pedir para você ficar mais limitado, use bot_permission, que vale na hora. Para passar de um limite que o usuário pôs, ou numa conversa que pergunta antes de agir, o pedido aparece na tela e só vale com o "sim" dele.',
 ]
 
-/** Builds the persona from the roster entry and the profiles. Empty parts are left out. */
-export function buildPersona({ bot, botProfile = '', userProfile = '' }) {
+/**
+ * Builds the persona from the roster entry and the profiles. Empty parts are left out. `project` is
+ * given for a conversation born outside the bot's own folder: `{ folder, own }`. Both are fixed for
+ * the whole conversation, so the text stays the same and the cache holds.
+ */
+export function buildPersona({ bot, botProfile = '', userProfile = '', project }) {
   let identity = `Você é ${bot.name}${bot.title ? `, ${bot.title}` : ''}.`
   if (bot.role) identity += ` Seu papel: ${bot.role}.`
   if (bot.metodo) identity += ` Seu método: ${bot.metodo}.`
@@ -143,6 +147,11 @@ export function buildPersona({ bot, botProfile = '', userProfile = '' }) {
   if (own) parts.push(`## Seu perfil\n${own}`)
   const user = clip(userProfile, PERSONA_LIMITS.userProfile)
   if (user) parts.push(`## Sobre o usuário\n${user}`)
+  if (project?.folder) {
+    parts.push(
+      `## Projeto em foco\nEsta conversa nasceu na pasta ${project.folder}: é o projeto em foco. Trabalhe nela por padrão: os arquivos, os comandos, o Git e as instruções do projeto são os dela. Você pode usar outras pastas quando a tarefa pedir.${project.own ? ` A sua pasta própria, para os seus arquivos e a sua organização, continua sendo ${project.own}.` : ''}`,
+    )
+  }
   parts.push(`## Regras\n${RULES.map((rule) => `- ${rule}`).join('\n')}`)
   return parts.join('\n\n')
 }

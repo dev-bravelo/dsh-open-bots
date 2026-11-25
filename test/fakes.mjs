@@ -146,6 +146,8 @@ export function harness({ storage = fakeStorage(), catalog = CATALOG, defaults =
         calls.create.push({ sessionId, cwd })
         models.set(sessionId, defaults.currentSelection())
         const agent = fakeAgent(sessionId)
+        // The folder a conversation is born in stays in its header, as in the Harness.
+        agent.session.header = { cwd }
         agents.set(sessionId, agent)
         ctx.emit('agent/created', { agent, source: 'create' })
         return { sessionId }

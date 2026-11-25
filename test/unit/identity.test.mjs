@@ -138,6 +138,26 @@ test('profile: appends, replaces a unique passage, refuses a missing or repeated
   assert.equal(parseHistory(shared.files.read(botPaths(home, leader.id).history)).length, 4)
 })
 
+test('project in focus: a conversation born outside the bot\'s own folder tells the bot so, and its own folder stays named', async () => {
+  const bot = { name: 'Ana' }
+  const plain = buildPersona({ bot, botProfile: 'Fala curto.' })
+  assert.doesNotMatch(plain, /Projeto em foco/)
+  const focused = buildPersona({ bot, botProfile: 'Fala curto.', project: { folder: '/projetos/site', own: '/dados/bots/b1/trabalho' } })
+  assert.match(focused, /## Seu perfil\nFala curto\.\n\n## Projeto em foco\nEsta conversa nasceu na pasta \/projetos\/site: é o projeto em foco\. Trabalhe nela por padrão.*Você pode usar outras pastas quando a tarefa pedir\. A sua pasta própria, para os seus arquivos e a sua organização, continua sendo \/dados\/bots\/b1\/trabalho\.\n\n## Regras\n/)
+  assert.equal(buildPersona({ bot, botProfile: 'Fala curto.', project: { folder: '/projetos/site', own: '/dados/bots/b1/trabalho' } }), focused, 'the same text on every step: the cache holds')
+  // In the composition: the folder in the header of the conversation decides, and the bot's own folder says nothing.
+  const { shared, home, leader, agents } = await setup()
+  const sections = []
+  const agent = agents.get(leader.sessionId)
+  agent.ctx.systemPrompt = { section: (entry) => (sections.push(entry), () => {}), context: () => () => {} }
+  prompt.apply({ effect: (execute) => execute(), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  assert.equal(agent.session.header.cwd, botPaths(home, leader.id).work)
+  assert.doesNotMatch(sections[0].text(), /Projeto em foco/)
+  const project = path.join(os.tmpdir(), 'um-projeto')
+  agent.session.header = { cwd: project }
+  assert.ok(sections[0].text().includes(`## Projeto em foco\nEsta conversa nasceu na pasta ${project}: é o projeto em foco`))
+  assert.ok(sections[0].text().includes(`continua sendo ${botPaths(home, leader.id).work}.`))
+})
 test('persona parts: a persona without the titles is free text, and its prompt is the same as before', () => {
   // A bot written before the parts existed: other titles are text, not parts.
   const legacy = 'Fala curto.\n\n## Missão\nCuida da agenda.\n## Regras fixas\n- Nunca atrasa.'

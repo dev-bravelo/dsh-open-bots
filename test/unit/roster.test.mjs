@@ -1,12 +1,14 @@
 // Roster: the leader is born only once, each bot has a conversation of its own with its name, and
 // only a bot's conversation is recognized.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { createModelService } from '../../src/host/model.js'
 import * as roster from '../../src/host/roster.js'
+import { parseBot } from '../../src/host/storage.js'
+import { isInside, samePath } from '../../src/shared/paths.js'
 import * as tools from '../../src/host/tools.js'
 import { fakeAgent, fakeStorage, harness, settle, sharedFor } from '../fakes.mjs'
 
@@ -509,4 +511,131 @@ test('a model switch that fails on the conversation does not change the roster; 
   const renewed = await shared.roster.newConversation(leader.id)
   assert.equal(renewed.modelPinned, false)
   h.dispose()
+})
+
+// Folder of a conversation (docs/bots-only.md, "Folder"): chosen by the person at the start of the
+// conversation, never moved afterwards, and never by a tool of the bot.
+const personLine = (text) => ({ type: 'user/message', data: { message: { source: { kind: 'user' }, content: [{ type: 'text', text }] } } })
+const botLine = (text) => ({ type: 'user/message', data: { message: { source: { kind: 'agent-message' }, content: [{ type: 'text', text }] } } })
+/** Gives a fake conversation a log the roster can read. */
+function withLog(agents, sessionId, events = []) {
+  agents.get(sessionId).session.snapshotEvents = () => [...events]
+  return events
+}
+
+test('folder: a conversation is born in the bot\'s own folder, and a folder chosen before the first message takes its place', async () => {
+  const { shared, agents, calls, dispose } = await start()
+  const archived = []
+  shared.archive = { sessions: async (ids) => (archived.push(...ids), []) }
+  const project = mkdtempSync(path.join(os.tmpdir(), 'open-bots-project-'))
+  const leader = shared.roster.leader()
+  const own = path.join(home, 'bots', leader.id, 'trabalho')
+  const first = leader.sessionId
+  withLog(agents, first, [botLine('abertura')])
+  assert.deepEqual(shared.roster.conversationFolder(first), { botId: leader.id, folder: null, known: true, own, canChoose: true, recent: [] })
+
+  const moved = await shared.roster.startIn(leader.id, { sessionId: first, folder: `${project}${path.sep}` })
+  assert.notEqual(moved.sessionId, first)
+  assert.equal(calls.create.at(-1).cwd, project, 'the conversation is born in the chosen folder')
+  assert.deepEqual(archived, [first], 'the untouched conversation is archived')
+  assert.deepEqual(moved.previousSessions, [], 'and leaves the bot')
+  assert.deepEqual(moved.recentFolders, [project])
+  assert.equal(calls.prompt.at(-1).sessionId, moved.sessionId, 'the bot greets in the new conversation')
+  assert.ok(existsSync(own), 'the bot keeps its own folder')
+  withLog(agents, moved.sessionId, [botLine('abertura')])
+  assert.deepEqual(shared.roster.conversationFolder(moved.sessionId), { botId: leader.id, folder: project, known: true, own, canChoose: true, recent: [project] })
+
+  // The same folder again changes nothing; "no folder" goes back to the bot's own.
+  const creations = calls.create.length
+  assert.equal((await shared.roster.startIn(leader.id, { sessionId: moved.sessionId, folder: process.platform === 'win32' ? project.toUpperCase() : project })).sessionId, moved.sessionId, 'the same folder, whatever the case on Windows')
+  assert.equal(calls.create.length, creations)
+  const back = await shared.roster.startIn(leader.id, { sessionId: moved.sessionId, folder: null })
+  assert.equal(calls.create.at(-1).cwd, own)
+  assert.deepEqual(back.recentFolders, [project], 'the chosen folder stays among the recent ones')
+  assert.deepEqual(archived, [first, moved.sessionId])
+
+  // A new conversation never inherits the folder: it is the person's choice each time.
+  withLog(agents, back.sessionId, [botLine('abertura'), personLine('oi')])
+  const fresh = await shared.roster.newConversation(leader.id)
+  assert.equal(calls.create.at(-1).cwd, own)
+  assert.deepEqual(fresh.previousSessions, [back.sessionId])
+  rmSync(project, { recursive: true, force: true })
+  delete shared.archive
+  dispose()
+})
+
+test('folder: after the person\'s first message it no longer changes, and only the current conversation takes one', async () => {
+  const { shared, agents, calls, dispose } = await start()
+  shared.archive = { sessions: async () => [] }
+  const project = mkdtempSync(path.join(os.tmpdir(), 'open-bots-project-'))
+  const leader = shared.roster.leader()
+  const first = leader.sessionId
+  // The opening sent through the ordinary prompt (no messages module) is not the person's line.
+  const events = withLog(agents, first, [personLine(roster.freshStart(leader))])
+  assert.equal(shared.roster.conversationFolder(first).canChoose, true)
+  events.push(personLine('vamos trabalhar'))
+  assert.equal(shared.roster.conversationFolder(first).canChoose, false)
+  const before = calls.create.length
+  await assert.rejects(shared.roster.startIn(leader.id, { sessionId: first, folder: project }), /já começou, e a pasta de uma conversa não muda/)
+  assert.equal(calls.create.length, before)
+
+  const next = await shared.roster.newConversation(leader.id)
+  withLog(agents, next.sessionId, [])
+  await assert.rejects(shared.roster.startIn(leader.id, { sessionId: first, folder: project }), /conversa atual do bot/)
+  await assert.rejects(shared.roster.startIn(leader.id, { folder: project }), /conversa atual do bot/)
+  // A conversation whose history cannot be read counts as started.
+  delete agents.get(next.sessionId).session.snapshotEvents
+  await assert.rejects(shared.roster.startIn(leader.id, { sessionId: next.sessionId, folder: project }), /já começou/)
+  assert.throws(() => shared.roster.conversationFolder('sem-dono'), /não é de um bot/)
+  rmSync(project, { recursive: true, force: true })
+  delete shared.archive
+  dispose()
+})
+
+test('folder: a path is checked before anything changes, and a conversation that cannot be archived stays the bot\'s', async () => {
+  const { shared, agents, calls, warnings, dispose } = await start()
+  const project = mkdtempSync(path.join(os.tmpdir(), 'open-bots-project-'))
+  const file = path.join(project, 'arquivo.txt')
+  writeFileSync(file, 'x')
+  const leader = shared.roster.leader()
+  const first = leader.sessionId
+  withLog(agents, first, [])
+  const before = calls.create.length
+  const refuse = (folder, why) => assert.rejects(shared.roster.startIn(leader.id, { sessionId: first, folder }), why)
+  await refuse('projetos/site', /caminho completo/)
+  await refuse(path.join(project, 'nao-existe'), /não existe ou não é uma pasta/)
+  await refuse(file, /não existe ou não é uma pasta/)
+  await refuse(path.join(home, 'bots'), /dados do plugin/)
+  await refuse(home, /dados do plugin/)
+  await refuse(`${path.parse(project).root}${'x'.repeat(1001)}`, /passa de 1000 caracteres/)
+  await refuse(42, /Diga a pasta/)
+  assert.equal(calls.create.length, before, 'no conversation is created for a refused folder')
+  assert.deepEqual(shared.roster.get(leader.id).recentFolders, [])
+
+  // Without the archive module the untouched conversation is kept among the earlier ones, with a notice.
+  const moved = await shared.roster.startIn(leader.id, { sessionId: first, folder: project })
+  assert.deepEqual(moved.previousSessions, [first])
+  assert.ok(warnings.some((message) => /não foi arquivada e ficou entre as anteriores/.test(message)))
+  rmSync(project, { recursive: true, force: true })
+  dispose()
+})
+
+test('folder: no tool of the bot chooses it, and the stored list of recent folders is kept small and clean', async () => {
+  const { shared, agents, dispose } = await start()
+  tools.apply({ effect: (execute) => execute() }, {}, shared)
+  // Choosing the folder moves what the bot may write without asking: it is the person's, on screen.
+  assert.deepEqual(agents.get(shared.roster.leader().sessionId).tools, BOT_TOOLS)
+  assert.ok(!readFileSync(new URL('../../src/host/tools.js', import.meta.url), 'utf8').includes('startIn'))
+  const stored = parseBot({ id: 'b1', name: 'Ana', recentFolders: ['/a', 7, '', '/b', '/c', '/d', '/e', '/f', `/${'x'.repeat(1001)}`] })
+  assert.deepEqual(stored.recentFolders, ['/a', '/b', '/c', '/d', '/e'])
+  assert.deepEqual(parseBot({ id: 'b1', name: 'Ana', recentFolders: 'nada' }).recentFolders, [])
+  assert.deepEqual(parseBot({ id: 'b1', name: 'Ana' }).recentFolders, [])
+  assert.equal(samePath(`${home}${path.sep}`, home), true)
+  assert.equal(samePath(home, path.join(home, 'bots')), false)
+  assert.equal(samePath('', home), false)
+  assert.equal(isInside(path.join(home, 'bots', 'x'), home), true)
+  assert.equal(isInside(home, home), true)
+  assert.equal(isInside(`${home}-outra`, home), false)
+  assert.equal(isInside(path.dirname(home), home), false)
+  dispose()
 })

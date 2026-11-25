@@ -12,7 +12,8 @@ Checked by unit tests (408), by the runtime tests against DeepSeek Harness 0.2.1
 0.2.3-alpha.2, by a trial with a real model on `dsh web` 0.2.2-rc.1 (a test Git repository: the
 project's instructions reach the bot, a file it writes lands in the repository with no approval, a
 write outside is refused, persona and memory tools present) and on the real screen at 1,320, 768,
-640, 375 and 320 px. Not checked: the native folder chooser of the Desktop, and a phone.
+640, 375 and 320 px. Checked after the release (2026-11-25, by the user on the Desktop 0.2.2-rc.1):
+the native folder chooser, and a conversation born in a real repository. Not checked: a phone.
 
 ### Folder
 

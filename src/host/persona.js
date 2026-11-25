@@ -5,10 +5,89 @@
 
 export const PERSONA_LIMITS = { botProfile: 4000, userProfile: 2000 }
 
-function clip(text, max) {
+/**
+ * The parts of a bot's persona, in the order they go into the prompt. The persona stays one text file
+ * (persona.md) that a person can read and edit by hand; a part is what follows a `## <title>` line
+ * with one of these titles. Each part has its own room, so a long list of work procedures never
+ * pushes out who the bot is.
+ *
+ * Why these parts (pilot of 2026-11-25): a persona of one sentence made a bot act like a person in
+ * 25% of the replies; written by situation, in 81% to 89%. Sections against running text made no
+ * measurable difference to the model: the parts are for whoever writes and maintains the persona,
+ * and for the settings card, which shows one field for each.
+ */
+export const PERSONA_PARTS = [
+  { id: 'quem', title: 'Quem eu sou', limit: 1500 },
+  { id: 'fala', title: 'Como eu falo', limit: 1000 },
+  { id: 'situacoes', title: 'O que eu faço em cada situação', limit: 3000 },
+  { id: 'trabalho', title: 'Meu trabalho', limit: 4000 },
+]
+/**
+ * The text before the first known title: the whole persona of a bot written before the parts
+ * existed. It keeps its place, first, and its room (PERSONA_LIMITS.botProfile), so that bot's prompt
+ * does not change.
+ */
+export const FREE_PART = { id: 'livre', title: 'Texto livre', limit: PERSONA_LIMITS.botProfile }
+
+const lf = (text) => String(text ?? '').replace(/\r\n/g, '\n')
+const foldTitle = (title) => title.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+const KNOWN_TITLES = new Map(PERSONA_PARTS.map((part) => [foldTitle(part.title), part]))
+/** The part a `## <title>` line opens, or undefined: any other title is text of the part it is in. */
+const partOfLine = (line) => KNOWN_TITLES.get(foldTitle(/^##\s+(.+?)\s*$/.exec(line)?.[1] ?? ''))
+
+/** A part by its id, the free text included. */
+export const personaPart = (id) => (id === FREE_PART.id ? FREE_PART : PERSONA_PARTS.find((part) => part.id === id))
+
+/** Whether the text has a line that opens a part: such a line cannot be inside the text of a part. */
+export const hasPartTitle = (text) => lf(text).split('\n').some((line) => partOfLine(line))
+
+/** The persona file split into its parts: `{ livre, quem, fala, situacoes, trabalho }`, each trimmed. */
+export function parsePersona(text = '') {
+  const lines = { [FREE_PART.id]: [] }
+  for (const part of PERSONA_PARTS) lines[part.id] = []
+  let current = FREE_PART.id
+  for (const line of lf(text).split('\n')) {
+    const part = partOfLine(line)
+    if (part) {
+      current = part.id
+      // The same title twice: the second block joins the first.
+      if (lines[current].length) lines[current].push('')
+    } else lines[current].push(line)
+  }
+  return Object.fromEntries(Object.entries(lines).map(([id, list]) => [id, list.join('\n').trim()]))
+}
+
+/** The parts back into the text of the file: the free text first, then each part under its title. */
+export function formatPersona(parts) {
+  const blocks = []
+  if (parts[FREE_PART.id]?.trim()) blocks.push(parts[FREE_PART.id].trim())
+  for (const part of PERSONA_PARTS) if (parts[part.id]?.trim()) blocks.push(`## ${part.title}\n${parts[part.id].trim()}`)
+  return blocks.join('\n\n')
+}
+
+/** The first part of this persona text that is over its room, with its size, or undefined. */
+export function personaOverLimit(text) {
+  const parts = parsePersona(text)
+  for (const part of [FREE_PART, ...PERSONA_PARTS]) {
+    if (parts[part.id].length > part.limit) return { ...part, size: parts[part.id].length }
+  }
+  return undefined
+}
+
+function clip(text, max, title) {
   const clean = text.trim()
   if (clean.length <= max) return clean
-  return `${clean.slice(0, max).trimEnd()}\n(cortado: passou de ${max} caracteres; resuma o perfil)`
+  return title
+    ? `${clean.slice(0, max).trimEnd()}\n(cortado: "${title}" passou de ${max} caracteres; resuma esta parte)`
+    : `${clean.slice(0, max).trimEnd()}\n(cortado: passou de ${max} caracteres; resuma o perfil)`
+}
+
+/** The bot's profile as it goes into the prompt: each part within its room, in the fixed order. */
+function renderProfile(text) {
+  const parts = parsePersona(text)
+  const clipped = { [FREE_PART.id]: clip(parts[FREE_PART.id], FREE_PART.limit) }
+  for (const part of PERSONA_PARTS) clipped[part.id] = clip(parts[part.id], part.limit, part.title)
+  return formatPersona(clipped)
 }
 
 const RULES = [
@@ -60,7 +139,7 @@ export function buildPersona({ bot, botProfile = '', userProfile = '' }) {
     identity,
     'Você é um bot duradouro: tem nome, perfil e memória próprios, e conversa com o usuário nesta conversa.',
   ]
-  const own = clip(botProfile, PERSONA_LIMITS.botProfile)
+  const own = renderProfile(botProfile)
   if (own) parts.push(`## Seu perfil\n${own}`)
   const user = clip(userProfile, PERSONA_LIMITS.userProfile)
   if (user) parts.push(`## Sobre o usuário\n${user}`)

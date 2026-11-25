@@ -275,16 +275,21 @@ test('bot settings: the reasoning level sits next to a chosen model, the brain h
     else if (tree && typeof tree === 'object') (found.push(tree), nodes(tree.children, found))
     return found
   }
+  let drawn
   const draw = async (bot) => {
     let tree
     await render((props) => (tree = BotSettings(props)), { bot, state: { permissionModes: [] }, store, onClose() {} })
-    return nodes(tree).filter((node) => node.type === 'select')
+    drawn = nodes(tree)
+    return drawn.filter((node) => node.type === 'select')
   }
   const levels = (select) => nodes(select.children).filter((node) => node.type === 'option').map((option) => option.props.value)
   const event = (value) => ({ currentTarget: { value } })
   // On the user's default, no level: a level belongs to a chosen model.
   let selects = await draw({ id: 'lia', name: 'Lia', model: null, brain: null })
   assert.equal(selects.filter((select) => /Raciocínio/.test(select.props['aria-label'] ?? '')).length, 0)
+  // The persona has its place in the card, under its own label (0.2.6).
+  assert.ok(drawn.some((node) => node.type === exports.internals.PersonaField && node.props.bot.id === 'lia'))
+  assert.ok(drawn.some((node) => node.type === 'span' && node.children.join('') === 'Persona'))
   // A chosen model that offers levels: they show next to it, with its default named; the brain too.
   selects = await draw({ id: 'lia', name: 'Lia', model: { provider: 'ds', model: 'think', reasoningEffort: 'low' }, brain: { provider: 'ds', model: 'pro' } })
   const conversation = selects.find((select) => select.props['aria-label'] === 'Raciocínio do modelo de Lia')
@@ -312,6 +317,89 @@ test('bot settings: the reasoning level sits next to a chosen model, the brain h
   const stale = selects.find((select) => select.props['aria-label'] === 'Raciocínio do cérebro de Lia')
   assert.equal(stale.props.value, 'low')
   assert.deepEqual(levels(stale), ['', 'high', 'max', 'low'])
+})
+
+test('bot settings: the persona has one field for each part, the free text only when there is one, and saves what changed', async () => {
+  const { react, render } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  vm.runInNewContext(source, { window, document: { baseURI: 'dsh-app://app/' }, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise }, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { BotSettings, PersonaField } = exports.internals
+  const partsWith = (texts) =>
+    [['quem', 'Quem eu sou', 1500], ['fala', 'Como eu falo', 1000], ['situacoes', 'O que eu faço em cada situação', 3000], ['trabalho', 'Meu trabalho', 4000]].map(([id, title, limit]) => ({ id, title, limit, text: texts[id] ?? '' }))
+  const personas = {
+    lia: { parts: partsWith({ quem: 'Sou a Lia.' }), livre: { id: 'livre', title: 'Texto livre', limit: 4000, text: '' } },
+    ana: { parts: partsWith({}), livre: { id: 'livre', title: 'Texto livre', limit: 4000, text: 'Jeito antigo.' } },
+  }
+  const acts = []
+  const store = {
+    act: async (action, fields) => {
+      acts.push([action, fields])
+      if (action !== 'setPersonaPart') return personas[fields.id]
+      if (fields.parte === 'trabalho') throw new Error('O texto de uma parte não leva o título de outra parte.')
+      personas[fields.id] = { ...personas[fields.id], parts: personas[fields.id].parts.map((part) => (part.id === fields.parte ? { ...part, text: fields.texto.trim() } : part)) }
+      return { changed: true, persona: personas[fields.id] }
+    },
+  }
+  const nodes = (tree, found = []) => {
+    if (Array.isArray(tree)) tree.forEach((child) => nodes(child, found))
+    else if (tree && typeof tree === 'object') (found.push(tree), nodes(tree.children, found))
+    return found
+  }
+  let all
+  const draw = async (id = 'lia') => {
+    let tree
+    await render((props) => (tree = PersonaField(props)), { bot: { id, name: id }, store, regionId: 'r', disabled: false })
+    all = nodes(tree)
+  }
+  const areas = () => all.filter((node) => node.type === 'textarea')
+  const button = () => all.find((node) => node.type === 'button')
+  const status = () => all.find((node) => node.props.role === 'status').children.join('')
+  const event = (value) => ({ currentTarget: { value } })
+
+  await draw()
+  // The fields come from the page's own context, so they are compared as plain data.
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+  assert.deepEqual(plain(acts), [['persona', { id: 'lia' }]], 'the persona is read once, when the card opens')
+  assert.deepEqual(areas().map((area) => area.props.id), ['r-persona-quem', 'r-persona-fala', 'r-persona-situacoes', 'r-persona-trabalho'], 'no free text field for a bot without free text')
+  assert.equal(areas()[0].props.value, 'Sou a Lia.')
+  assert.equal(button().props.disabled, true, 'nothing to save yet')
+  assert.ok(all.some((node) => node.type === 'p' && node.children.join('') === '10 de 1500 caracteres'))
+
+  areas()[2].props.onChange(event('- Ele desabafa: primeiro acolho.'))
+  await draw()
+  assert.equal(button().props.disabled, false)
+  await button().props.onClick()
+  await draw()
+  assert.deepEqual(plain(acts.at(-1)), ['setPersonaPart', { id: 'lia', parte: 'situacoes', texto: '- Ele desabafa: primeiro acolho.', motivo: 'editada no painel' }])
+  assert.equal(status(), 'Persona guardada. Vale a partir da próxima mensagem.')
+  assert.equal(button().props.disabled, true, 'saved: nothing pending')
+
+  // Over its room: the button stays off and the status says why; nothing is sent.
+  areas()[1].props.onChange(event('f'.repeat(1001)))
+  await draw()
+  assert.equal(button().props.disabled, true)
+  assert.equal(status(), 'Um campo passou do tamanho.')
+  areas()[1].props.onChange(event(''))
+  // A refusal from the plugin becomes the message, and the text typed stays in the field.
+  areas()[3].props.onChange(event('## Quem eu sou\nx'))
+  await draw()
+  await button().props.onClick()
+  await draw()
+  assert.equal(status(), 'O texto de uma parte não leva o título de outra parte.')
+  assert.equal(areas()[3].props.value, '## Quem eu sou\nx')
+
+  // A bot written before the parts: its text shows in a field of its own, last.
+  await draw('ana')
+  assert.deepEqual(areas().map((area) => area.props.id), ['r-persona-quem', 'r-persona-fala', 'r-persona-situacoes', 'r-persona-trabalho', 'r-persona-livre'])
+  assert.equal(areas()[4].props.value, 'Jeito antigo.')
+
+  assert.equal(typeof BotSettings, 'function')
 })
 
 test('the header of a bot conversation shows the same small brain while it works, and nothing otherwise', () => {

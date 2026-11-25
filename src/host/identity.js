@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { botPaths } from '../shared/paths.js'
 import { parseHistory } from './files.js'
-import { PERSONA_LIMITS } from './persona.js'
+import { FREE_PART, PERSONA_PARTS, formatPersona, hasPartTitle, parsePersona, personaOverLimit, personaPart } from './persona.js'
 
 const count = (text, piece) => text.split(piece).length - 1
 const lf = (text) => text.replace(/\r\n/g, '\n')
@@ -89,13 +89,55 @@ export function createIdentity({ root, files, shared }) {
           if (!novo.trim()) throw new Error('Diga o que acrescentar à persona.')
           after = before.trim() ? `${before.trimEnd()}\n${novo.trim()}\n` : `${novo.trim()}\n`
         }
-        if (after.length > PERSONA_LIMITS.botProfile) {
-          throw new Error(`A persona passaria de ${PERSONA_LIMITS.botProfile} caracteres. Resuma antes de acrescentar.`)
+        // Each part has its own room (persona.js). The free text keeps the old room and says where
+        // new text can go: until 2026-11-25 a full persona only said "summarize".
+        const over = personaOverLimit(after)
+        if (over) {
+          throw new Error(
+            over.id === FREE_PART.id
+              ? `A persona passaria de ${over.limit} caracteres. Resuma antes de acrescentar, ou ponha o texto novo numa parte: comece-o com uma linha "## Meu trabalho" (procedimentos) ou "## O que eu faço em cada situação".`
+              : `A parte "${over.title}" da persona passaria de ${over.limit} caracteres. Resuma antes de acrescentar.`,
+          )
         }
         return { text: after === before ? original : after, before, after }
       })
       if (result.before !== result.after) await record(botId, { kind: 'profile', before: result.before, after: result.after, reason: motivo })
       return { changed: result.before !== result.after }
+    },
+
+    /** The persona as the settings card shows it: one entry for each part, and the free text. */
+    persona(botId) {
+      requireBot(botId)
+      const parts = parsePersona(files.read(botPaths(root, botId).persona))
+      return {
+        parts: PERSONA_PARTS.map((part) => ({ ...part, text: parts[part.id] })),
+        livre: { ...FREE_PART, text: parts[FREE_PART.id] },
+      }
+    },
+
+    /**
+     * Replaces the whole text of one part of the persona (the settings card). The other parts are
+     * kept as they are, and the change goes into the history like any other change of the profile.
+     */
+    async setPersonaPart(botId, { parte, texto = '', motivo = '' }) {
+      requireBot(botId)
+      const part = personaPart(parte)
+      if (!part) throw new Error(`Não existe a parte "${parte}" na persona.`)
+      const clean = lf(String(texto)).trim()
+      if (clean.length > part.limit) throw new Error(`"${part.title}" passa de ${part.limit} caracteres (tem ${clean.length}). Resuma.`)
+      // A title of a part inside the text would move what follows to that part on the next read.
+      if (hasPartTitle(clean)) throw new Error('O texto de uma parte não leva o título de outra parte (uma linha que começa com "## " e o nome dela).')
+      const result = await files.update(botPaths(root, botId).persona, (original) => {
+        const before = lf(original)
+        const parts = parsePersona(before)
+        if (parts[part.id] === clean) return { text: original, before, after: before }
+        parts[part.id] = clean
+        const body = formatPersona(parts)
+        const after = body ? `${body}\n` : ''
+        return { text: after, before, after }
+      })
+      if (result.before !== result.after) await record(botId, { kind: 'profile', before: result.before, after: result.after, reason: motivo })
+      return { changed: result.before !== result.after, persona: this.persona(botId) }
     },
 
     /** Undoes the latest change not yet undone: identity, profile, appearance or voice. */

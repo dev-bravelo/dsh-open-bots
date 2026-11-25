@@ -126,6 +126,22 @@ The Harness has no official data folder for plugins. The root is `DSH_HOME`, or 
   - Accepted: PNG, JPEG, WebP, GIF, detected from the first bytes, source file up to 20 MiB. A link or a network path is refused; so is a relative path.
   - The extension follows the media type the Harness returns. The file name carries a version, so a new photo changes the address.
 - **The photo reaches the interface** through the official `/api/file?path=` route, which already serves local files (`private, no-store`). The bot list carries the address ready.
+- **The parts of the persona.** <a id="the-parts-of-the-persona"></a>`persona.md` stays one text file. A line `## <title>` with one of four titles opens a part, and each part has its own room (0.2.6):
+
+  | Part | Title in the file | Room | What goes in it |
+  |---|---|---|---|
+  | `quem` | `## Quem eu sou` | 1,500 | Who the bot is: age, temperament, values, opinion |
+  | `fala` | `## Como eu falo` | 1,000 | The way of speaking, and what it never says |
+  | `situacoes` | `## O que eu faço em cada situação` | 3,000 | One line for each situation of a conversation |
+  | `trabalho` | `## Meu trabalho` | 4,000 | The procedures of the bot's job |
+  | `livre` | (text before the first known title) | 4,000 | The whole persona of a bot written before the parts existed |
+
+  - Titles are matched without accents or case. Any other `##` title is text of the part it is in. The same title twice joins.
+  - The prompt carries the free text first and then the parts in the order above, whatever the order in the file. A part over its room is cut on its own, with a note naming it, so a long list of procedures never pushes out who the bot is. A persona with no known title goes into the prompt exactly as before.
+  - The settings card shows one field for each part (and the free text, only for a bot that has it), with the size and one button that saves what changed (`persona` and `setPersonaPart` actions; a saved part goes into the history and `bot_undo` undoes it). Until 0.2.6 the persona was nowhere on the screen.
+  - `bot_profile_update` keeps working by passage; a new text that starts with a title of a part goes into that part, and a full free text says so instead of only asking for a summary.
+  - **Why (pilot of 2026-11-25, `verification/2026-11-25-persona-pilot.md`):** a persona of one sentence made a bot act like a person in 25% of the replies; written by situation, in 81% to 89%. Sections against running text made no measurable difference to the model. The parts exist for whoever writes and maintains the persona, and so that the important text is never the one cut.
+  - **Known limit:** if the bot changes its persona while the card is open, the card shows the earlier text until it is opened again.
 - **Hand edits.** The user can correct `persona.md` and `registro/` by hand. On each step the plugin checks only the modification date and size of these files, which is cheap, and rereads what changed.
 
 ### The fact
@@ -417,7 +433,7 @@ All start with `bot_`, to avoid colliding with other memory plugins, and exist o
 | Tool | What it does |
 |---|---|
 | `bot_identity_update` | Changes the bot's own name, title, description, role or method (`name`, `title`, `description`, `role`, `metodo`), only what was asked; renames the conversation with it |
-| `bot_profile_update` | Changes the bot's persona: replaces an exact current passage (`trecho`) with a new text (`novo`), or appends to the end; the passage must appear exactly once; the previous version stays in the history |
+| `bot_profile_update` | Changes the bot's persona: replaces an exact current passage (`trecho`) with a new text (`novo`), or appends to the end (a new text that starts with the title of a part goes into that part); the passage must appear exactly once; the previous version stays in the history |
 | `bot_undo` | Undoes the latest change the bot made to itself (identity, persona, appearance or voice), one at a time. Refuses if the persona was edited by hand after that change |
 | `bot_appearance` | Appearance: shape (`circulo`, `quadrado`, `arredondado`; circle, square, rounded), color (`#rrggbb`), emoji or photo (`foto`). The photo comes from `conversa` ("conversation", the most recent image the user sent there), a complete path of a local file, or a data URL (PNG, JPEG, WebP or GIF), reduced to a thumbnail of at most 256 px and 120 KB; no download from the internet. A conversation image arrives as an attachment reference read by the `attachments` service, which only works if the bot's model accepts images, because the Harness refuses images for text-only models |
 | `bot_memory_write` | Saves a fact: layer (`perfil` or `registro`, profile or record), scope (`bot` or `usuario`, the latter with a reason), topic, subject. Warns about a similar fact |

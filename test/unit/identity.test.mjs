@@ -7,7 +7,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { createFiles, parseHistory } from '../../src/host/files.js'
 import { createIdentity } from '../../src/host/identity.js'
-import { buildPersona, PERSONA_LIMITS } from '../../src/host/persona.js'
+import { buildPersona, formatPersona, hasPartTitle, parsePersona, PERSONA_LIMITS, PERSONA_PARTS, personaOverLimit } from '../../src/host/persona.js'
 import * as prompt from '../../src/host/prompt.js'
 import * as roster from '../../src/host/roster.js'
 import * as tools from '../../src/host/tools.js'
@@ -136,6 +136,97 @@ test('profile: appends, replaces a unique passage, refuses a missing or repeated
   await assert.rejects(update.execute({ trecho: 'Usa exemplos.', novo: 'y' }, exec), /mais de uma vez/)
   await assert.rejects(update.execute({ novo: 'x'.repeat(PERSONA_LIMITS.botProfile) }, exec), /passaria de 4000/)
   assert.equal(parseHistory(shared.files.read(botPaths(home, leader.id).history)).length, 4)
+})
+
+test('persona parts: a persona without the titles is free text, and its prompt is the same as before', () => {
+  // A bot written before the parts existed: other titles are text, not parts.
+  const legacy = 'Fala curto.\n\n## Missão\nCuida da agenda.\n## Regras fixas\n- Nunca atrasa.'
+  assert.deepEqual(parsePersona(legacy), { livre: legacy, quem: '', fala: '', situacoes: '', trabalho: '' })
+  assert.equal(formatPersona(parsePersona(legacy)), legacy)
+  assert.match(buildPersona({ bot: { name: 'Ana' }, botProfile: `${legacy}\r\n` }), /## Seu perfil\nFala curto\.\n\n## Missão\nCuida da agenda\.\n## Regras fixas\n- Nunca atrasa\.\n\n## Regras\n/)
+  assert.equal(personaOverLimit(legacy), undefined)
+})
+
+test('persona parts: the known titles open parts, in any order and spelling, and go out in the fixed order', () => {
+  const text = [
+    'Texto antigo.',
+    '## Meu Trabalho',
+    'Confere antes de mandar.',
+    '### Depois',
+    'Guarda o resultado.',
+    '## quem eu sou',
+    'Sou a Ana, 35 anos.',
+    '## O QUE EU FACO EM CADA SITUACAO',
+    '- Ele desabafa: primeiro acolho.',
+    '## Outra coisa',
+    'fica na parte em que está',
+    '## Quem eu sou',
+    'Tenho opinião.',
+  ].join('\n')
+  const parts = parsePersona(text)
+  assert.equal(parts.livre, 'Texto antigo.')
+  assert.equal(parts.trabalho, 'Confere antes de mandar.\n### Depois\nGuarda o resultado.')
+  assert.equal(parts.quem, 'Sou a Ana, 35 anos.\n\nTenho opinião.', 'the same title twice joins')
+  assert.equal(parts.situacoes, '- Ele desabafa: primeiro acolho.\n## Outra coisa\nfica na parte em que está')
+  assert.equal(parts.fala, '')
+  const out = formatPersona(parts)
+  assert.equal(out, `Texto antigo.\n\n## Quem eu sou\n${parts.quem}\n\n## O que eu faço em cada situação\n${parts.situacoes}\n\n## Meu trabalho\n${parts.trabalho}`)
+  assert.deepEqual(parsePersona(out), parts, 'reading what was written gives the same parts')
+  assert.equal(hasPartTitle('uma linha\n##  como eu falo  '), true)
+  assert.equal(hasPartTitle('## Missão\n### Quem eu sou'), false)
+})
+
+test('persona parts: each part has its own room, and a long list of procedures never cuts who the bot is', () => {
+  const work = PERSONA_PARTS.find((part) => part.id === 'trabalho')
+  const text = `## Quem eu sou\nSou a Ana.\n## Meu trabalho\n${'p'.repeat(work.limit + 50)}`
+  assert.deepEqual(personaOverLimit(text), { ...work, size: work.limit + 50 })
+  const prompt = buildPersona({ bot: { name: 'Ana' }, botProfile: text })
+  assert.match(prompt, /## Seu perfil\n## Quem eu sou\nSou a Ana\.\n\n## Meu trabalho\np+\n\(cortado: "Meu trabalho" passou de 4000 caracteres; resuma esta parte\)/)
+  // Until 0.2.5 everything shared 4,000 characters: this persona has more than that and loses nothing but the tail of the procedures.
+  assert.ok(text.length > PERSONA_LIMITS.botProfile)
+})
+
+test('persona parts: a full free text says where new text can go, and a text that opens a part goes into it', async () => {
+  const { shared, exec, home, leader } = await setup()
+  const update = tools.botProfileUpdate(shared)
+  const file = botPaths(home, leader.id).persona
+  writeFileSync(file, 'x'.repeat(PERSONA_LIMITS.botProfile - 10))
+  await assert.rejects(update.execute({ novo: 'Mais uma regra de conduta.' }, exec), /passaria de 4000 caracteres\. Resuma antes de acrescentar, ou ponha o texto novo numa parte: comece-o com uma linha "## Meu trabalho"/)
+  await update.execute({ novo: '## Meu trabalho\n- Confere a agenda antes de marcar.' }, exec)
+  assert.equal(shared.identity.persona(leader.id).parts.find((part) => part.id === 'trabalho').text, '- Confere a agenda antes de marcar.')
+  await assert.rejects(update.execute({ novo: `## Como eu falo\n${'f'.repeat(1001)}` }, exec), /A parte "Como eu falo" da persona passaria de 1000 caracteres/)
+  assert.match(update.description, /"## Quem eu sou", "## Como eu falo", "## O que eu faço em cada situação" e "## Meu trabalho"/)
+})
+
+test('persona parts: the settings card reads the parts and replaces one whole, with history and undo', async () => {
+  const { shared, home, leader } = await setup()
+  const file = botPaths(home, leader.id).persona
+  writeFileSync(file, 'Jeito antigo.\r\n')
+  const read = shared.identity.persona(leader.id)
+  assert.deepEqual(read.parts.map((part) => [part.id, part.title, part.limit, part.text]), [
+    ['quem', 'Quem eu sou', 1500, ''],
+    ['fala', 'Como eu falo', 1000, ''],
+    ['situacoes', 'O que eu faço em cada situação', 3000, ''],
+    ['trabalho', 'Meu trabalho', 4000, ''],
+  ])
+  assert.deepEqual(read.livre, { id: 'livre', title: 'Texto livre', limit: 4000, text: 'Jeito antigo.' })
+
+  const saved = await shared.identity.setPersonaPart(leader.id, { parte: 'situacoes', texto: '  - Ele cumprimenta: cumprimento de volta.\r\n- Ele desabafa: primeiro acolho.  ', motivo: 'editada no painel' })
+  assert.equal(saved.changed, true)
+  assert.equal(saved.persona.parts[2].text, '- Ele cumprimenta: cumprimento de volta.\n- Ele desabafa: primeiro acolho.')
+  assert.equal(shared.files.read(file), 'Jeito antigo.\n\n## O que eu faço em cada situação\n- Ele cumprimenta: cumprimento de volta.\n- Ele desabafa: primeiro acolho.\n', 'the other parts stay')
+  assert.equal((await shared.identity.setPersonaPart(leader.id, { parte: 'situacoes', texto: saved.persona.parts[2].text })).changed, false, 'the same text changes nothing')
+  await shared.identity.setPersonaPart(leader.id, { parte: 'livre', texto: '' })
+  assert.equal(shared.files.read(file), '## O que eu faço em cada situação\n- Ele cumprimenta: cumprimento de volta.\n- Ele desabafa: primeiro acolho.\n', 'an emptied part leaves the file')
+
+  await assert.rejects(shared.identity.setPersonaPart(leader.id, { parte: 'humor', texto: 'x' }), /Não existe a parte "humor"/)
+  await assert.rejects(shared.identity.setPersonaPart(leader.id, { parte: 'fala', texto: 'f'.repeat(1001) }), /"Como eu falo" passa de 1000 caracteres \(tem 1001\)/)
+  await assert.rejects(shared.identity.setPersonaPart(leader.id, { parte: 'quem', texto: 'Sou a Ana.\n## Meu trabalho\nx' }), /não leva o título de outra parte/)
+
+  const history = shared.identity.history(leader.id)
+  assert.deepEqual(history.map((entry) => [entry.kind, entry.reason]), [['profile', 'editada no painel'], ['profile', '']])
+  await shared.identity.undo(leader.id)
+  assert.equal(shared.files.read(file), 'Jeito antigo.\n\n## O que eu faço em cada situação\n- Ele cumprimenta: cumprimento de volta.\n- Ele desabafa: primeiro acolho.\n', 'undo brings the free text back')
 })
 
 test('a profile hand-edited on Windows (CRLF) still accepts replacing a multi-line passage', async () => {

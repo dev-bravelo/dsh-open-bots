@@ -51,7 +51,7 @@ Everything is plain text under the data root, `<Harness home>/open-bots/` (`~/.d
 
 | Layer | File | In the prompt | Written by |
 |---|---|---|---|
-| Persona of the bot | `bots/<id>/persona.md` | always, in the persona prefix; cut at 4,000 characters | the user and the bot (`bot_profile_update`), with a reason; `bot_undo` undoes it |
+| Persona of the bot | `bots/<id>/persona.md` | always, in the persona prefix; each part within its own room (see [the parts of the persona](architecture.md#the-parts-of-the-persona)) | the user (the settings card, or by hand) and the bot (`bot_profile_update`), with a reason; `bot_undo` undoes it |
 | Persona about the user | `usuario/persona.md` | always, after the bot's persona; cut at 2,000 characters | by hand, or filled by the migration; no tool writes it |
 | Facts of the bot | `bots/<id>/registro/<topic>.md` | whole while they fit, then by relevance | `bot_memory_write` |
 | Facts of the user (every bot reads them) | `usuario/registro/<topic>.md` | the same | `bot_memory_write` with `alcance: usuario` and a reason |
@@ -357,7 +357,7 @@ answered 28 of 28 against 22 of 28 for the search.
 | The user's layer eats the whole-memory budget | 21 user facts with 5,054 characters of text, out of 6,000: a bot with 6 facts of its own (1,170 characters) is already on search | The mode that answered 28 of 28 is off for every bot that is actually used |
 | One bucket for three kinds of memory | Facts (a preference), episodes (what was done on a given day, with which settings) and procedures (the steps of a recurring job, in parts) share the same topics | The research separates semantic, episodic and procedural memory (CoALA); a procedure fits a skill, which the bot already supports in `bots/<id>/skills/`. LongMemEval found that compressing conversations into facts alone loses information, and that indexing the original exchanges by their facts recalls better |
 | Topic names differ by an accent | Two topic files of the same bot whose names differ only by an accent | `topicName` lowercases but keeps accents |
-| The persona is near its cut | 3,932 of 4,000 characters in the largest bot | The next rule added to the persona cuts its end |
+| The persona is near its cut | 3,932 of 4,000 characters in the largest bot | The next rule added to the persona cuts its end. Since 0.2.6 the persona has parts with their own room, and a full free text says where new text can go |
 
 **Research used.** LongMemEval (Wu et al., ICLR 2025): five abilities (information extraction,
 multi-session reasoning, temporal reasoning, knowledge updates, abstention), and time-aware query

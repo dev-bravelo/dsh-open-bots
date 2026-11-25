@@ -283,6 +283,7 @@ window.__ModuleLoader__.load({
 .dob-inline .dob-select{min-width:0;flex:1 1 200px}
 .dob-inline .dob-select.dob-speed{flex:0 0 auto;width:auto}
 textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
+.dob-persona{display:grid;gap:14px}.dob-persona-part{display:grid;gap:4px}.dob-persona-title{font-weight:600}.dob-persona textarea.dob-input{width:100%;box-sizing:border-box}
 .dob-help{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .dob-warn{color:var(--dsw-alias-state-warn-label)}
 .dob-error{color:var(--dsw-alias-state-error-primary)}
@@ -727,6 +728,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         ),
         h('label', { className: 'dob-label', htmlFor: `${regionId}-voz` }, 'Voz'),
         h(VoiceField, { bot, store, regionId, disabled: busy }),
+        h('span', { className: 'dob-label' }, 'Persona'),
+        h(PersonaField, { bot, store, regionId, disabled: busy }),
         confirming
           ? h(
               'div',
@@ -1700,6 +1703,102 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 
     const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
     const speedLabel = (speed) => `${String(speed).replace('.', ',')}x${speed === 1 ? ' (normal)' : ''}`
+
+    /** What each part of the persona is for, by the part's id on the host (persona.js). */
+    const PERSONA_HELP = {
+      quem: 'Quem o bot é: idade, temperamento, valores, opinião.',
+      fala: 'O jeito de falar: tamanho das frases, tom, o que nunca diz.',
+      situacoes:
+        'Uma linha por situação: quando a pessoa cumprimenta, pede uma tarefa, desabafa, pergunta do bot, pede algo vago ou pede algo que vai dar errado. É a parte que mais muda o comportamento.',
+      trabalho: 'Procedimentos do ofício: o que fazer antes, durante e depois de uma tarefa.',
+      livre: 'Persona escrita antes de existirem as partes. Continua valendo; passe o texto para os campos acima quando quiser.',
+    }
+
+    /**
+     * The bot's persona in the settings: one field for each part, with its room, and one button that
+     * saves what changed. The free text only shows for a bot that has it. Until 0.2.6 the persona
+     * was nowhere on the screen: only the bot itself, or a hand on the file, could change it.
+     */
+    function PersonaField({ bot, store, regionId, disabled }) {
+      const [persona, setPersona] = React.useState({ loading: true })
+      const [drafts, setDrafts] = React.useState({})
+      const [message, setMessage] = React.useState({ text: '', error: false })
+      const [saving, setSaving] = React.useState(false)
+      React.useEffect(() => {
+        let live = true
+        Promise.resolve()
+          .then(() => store.act('persona', { id: bot.id }))
+          .then(
+            (value) => live && (setPersona(value ? { value } : { error: 'o plugin não devolveu a persona' }), setDrafts({})),
+            (error) => live && setPersona({ error: error.message }),
+          )
+        return () => {
+          live = false
+        }
+      }, [bot.id, store])
+
+      if (persona.error) return h('div', { className: 'dob-field' }, h('p', { className: 'dob-help dob-error' }, `Não consegui ler a persona: ${persona.error}`))
+      if (!persona.value) return h('div', { className: 'dob-field' }, h('p', { className: 'dob-help' }, 'Carregando a persona…'))
+
+      const fields = [...persona.value.parts, ...(persona.value.livre.text ? [{ ...persona.value.livre, title: 'Texto livre (formato antigo)' }] : [])]
+      const textOf = (part) => drafts[part.id] ?? part.text
+      const changed = fields.filter((part) => textOf(part).trim() !== part.text)
+      const over = fields.some((part) => textOf(part).trim().length > part.limit)
+
+      async function save() {
+        setSaving(true)
+        setMessage({ text: 'Guardando a persona…', error: false })
+        try {
+          for (const part of changed) {
+            const result = await store.act('setPersonaPart', { id: bot.id, parte: part.id, texto: textOf(part), motivo: 'editada no painel' })
+            // Each saved part leaves the drafts, so a failure on the next one keeps only what is not saved yet.
+            setPersona({ value: result.persona })
+            setDrafts((current) => {
+              const { [part.id]: _saved, ...rest } = current
+              return rest
+            })
+          }
+          setMessage({ text: 'Persona guardada. Vale a partir da próxima mensagem.', error: false })
+        } catch (error) {
+          setMessage({ text: error.message, error: true })
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      return h(
+        'div',
+        { className: 'dob-field dob-persona' },
+        fields.map((part) => {
+          const size = textOf(part).trim().length
+          const fieldId = `${regionId}-persona-${part.id}`
+          return h(
+            'div',
+            { key: part.id, className: 'dob-persona-part' },
+            h('label', { className: 'dob-persona-title', htmlFor: fieldId }, part.title),
+            h('p', { className: 'dob-help' }, PERSONA_HELP[part.id] ?? ''),
+            h('textarea', {
+              id: fieldId,
+              className: 'dob-input',
+              rows: part.id === 'situacoes' ? 6 : 3,
+              value: textOf(part),
+              disabled: disabled || saving,
+              onChange: (event) => {
+                const value = event.currentTarget.value
+                setDrafts((current) => ({ ...current, [part.id]: value }))
+              },
+            }),
+            h('p', { className: `dob-help${size > part.limit ? ' dob-error' : ''}` }, `${size} de ${part.limit} caracteres`),
+          )
+        }),
+        h(
+          'div',
+          { className: 'dob-inline' },
+          h('button', { type: 'button', className: 'dob-secondary', disabled: disabled || saving || !changed.length || over, onClick: save }, saving ? 'Guardando…' : 'Guardar persona'),
+          h('span', { className: `dob-status${message.error ? ' dob-error' : ''}`, role: 'status' }, over ? 'Um campo passou do tamanho.' : message.text),
+        ),
+      )
+    }
 
     /** The bot's voice in the settings: the voice (the cast first), the speed and a sample to listen to. */
     function VoiceField({ bot, store, regionId, disabled }) {
@@ -4191,7 +4290,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

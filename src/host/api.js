@@ -48,6 +48,8 @@ const ACTIONS = {
   updateIdentity: (_roster, p, shared) =>
     shared.identity.updateIdentity(p.id, Object.fromEntries(['name', 'title', 'description', 'role', 'metodo'].filter((f) => p[f] !== undefined).map((f) => [f, p[f]])), p.motivo),
   updateProfile: (_roster, p, shared) => shared.identity.updateProfile(p.id, { trecho: p.trecho, novo: p.novo, motivo: p.motivo }),
+  persona: (_roster, p, shared) => shared.identity.persona(p.id),
+  setPersonaPart: (_roster, p, shared) => shared.identity.setPersonaPart(p.id, { parte: p.parte, texto: p.texto, motivo: p.motivo }),
   undo: (_roster, p, shared) => shared.identity.undo(p.id),
   setAppearance: async (roster, p, shared) => {
     if (!roster.get(p.id)) throw new Error('Bot não encontrado.')

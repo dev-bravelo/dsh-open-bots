@@ -253,7 +253,7 @@ export function botProfileUpdate(shared) {
   return defineTool({
     name: 'bot_profile_update',
     description:
-      'Muda a sua persona: o seu jeito de ser e as regras fixas que o usuário pediu. Para trocar, mande o trecho atual exato e o novo; para acrescentar, mande só o novo. Use no mesmo turno do pedido, sem pedir confirmação.',
+      'Muda a sua persona: o seu jeito de ser e as regras fixas que o usuário pediu. Para trocar, mande o trecho atual exato e o novo; para acrescentar, mande só o novo. A persona pode ter partes, cada uma sob um título: "## Quem eu sou", "## Como eu falo", "## O que eu faço em cada situação" e "## Meu trabalho" (procedimentos); um texto novo que começa com um desses títulos entra nessa parte. Use no mesmo turno do pedido, sem pedir confirmação.',
     parameters: {
       novo: { type: 'string', required: true, description: 'Texto novo. Vazio, com um trecho, apaga o trecho.' },
       trecho: { type: 'string', description: 'Trecho atual da persona a trocar, copiado exatamente. Sem ele, o texto novo vai para o fim.' },

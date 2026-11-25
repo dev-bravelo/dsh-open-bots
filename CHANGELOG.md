@@ -6,6 +6,25 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-11-25
+
+Checked by unit tests (399) and by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.2.
+
+### Persona
+
+- **The persona has parts, and the settings card shows them.** `persona.md` stays one text file; a line
+  `## Quem eu sou`, `## Como eu falo`, `## O que eu faço em cada situação` or `## Meu trabalho` opens a
+  part, and each part has its own room (1,500, 1,000, 3,000 and 4,000 characters). A long list of
+  procedures no longer pushes out who the bot is. A persona without these titles is free text and goes
+  into the prompt exactly as before.
+- **A new "Persona" section in the bot settings:** one field for each part, with its size, and one button
+  that saves what changed. Until now the persona was nowhere on the screen: only the bot itself, or a
+  hand on the file, could change it.
+- **A full persona says where new text can go.** `bot_profile_update` used to answer only "summarize"
+  at 4,000 characters; a new text that starts with the title of a part now goes into that part.
+- Why: in a pilot, a persona of one sentence made a bot act like a person in 25% of the replies, and one
+  written by situation in 81% to 89%; sections against running text made no difference to the model.
 ## [0.2.5] - 2026-11-25
 
 Checked by unit tests (393) and by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and

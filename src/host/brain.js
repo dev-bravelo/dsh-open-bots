@@ -822,11 +822,11 @@ export function createBrain(ctx, config, shared) {
     // one chosen, or none, it is dropped, with the note that spoke of it.
     const known = chosenDown.get(bot.id)
     const down = known && options && known.model === label(options) ? known : undefined
-    if (!down) {
-      chosenDown.delete(bot.id)
+    if (known && !down) chosenDown.delete(bot.id)
+    if (!options) {
       state.modelNote = ''
+      return undefined
     }
-    if (!options) return undefined
     // It failed a call a little while ago: the bot's model does the work until the rest ends.
     if (down && down.until > Date.now()) {
       noteFallback(bot, state, options, down.reason)
@@ -834,8 +834,10 @@ export function createBrain(ctx, config, shared) {
     }
     try {
       await ctx.llm.resolveCallConfig(options, signal)
-      // Tried again after a rest: the note stays until it does a piece of work (chosenWorked), so a model
-      // that keeps failing is announced once, and not at every retry.
+      // After a failed call, the note stays until the model does a piece of work (chosenWorked): one that
+      // keeps failing is announced once, and not at every retry. With no failed call on record, the note
+      // spoke of a configuration that now resolves, or of another model.
+      if (!down) state.modelNote = ''
       return options
     } catch (error) {
       noteFallback(bot, state, options, String(error?.message ?? error))
@@ -1110,13 +1112,13 @@ export function createBrain(ctx, config, shared) {
       const got = await work(bot, state, input, parseConsolidation, { system: consolidationRules(), timeLimit: CONSOLIDATE_TIME_LIMIT, tokens: CONSOLIDATE_TOKENS, what: 'a arrumação' })
       if (!got || disposed) return
       const { found, route, insteadOf } = got
-      consolidationRest.delete(key(due.topic))
       const texts = new Map(due.facts.map((fact) => [fact.id, fact.text]))
       const done = await applyConsolidation(found, { memory, bot, topic: due.topic, facts: due.facts })
       // What was superseded leaves the topic file, read on every turn, for the archive (memory.archive).
       await memory.archive?.(bot.id, due.topic)
       const after = memory.topics(bot.id).find((item) => item.topic === due.topic)?.facts.length ?? 0
       await memory.mark(bot.id, due.topic, after, { mais: found.cheio })
+      consolidationRest.delete(key(due.topic))
       log(bot.id, consolidationEntry({ model: label(route), insteadOf, ms: Date.now() - startedAt, topic: due.topic, before: due.facts.length, after, done, textOf: (id) => texts.get(id) }))
     } catch (error) {
       if (disposed) return
@@ -1124,10 +1126,13 @@ export function createBrain(ctx, config, shared) {
       if (due) {
         // In use (2026-11-25): a topic the model could not consolidate was tried again every ten minutes,
         // for as long as the conversation went on. Each failure in a row doubles the rest, up to a day.
-        const failures = (consolidationRest.get(key(due.topic))?.failures ?? 0) + 1
+        // The count is the topic's on this model: another model chosen for the brain starts from one.
+        const prior = consolidationRest.get(key(due.topic))
+        const failures = (prior?.model === plannedModel ? prior.failures : 0) + 1
         wait = Math.min(PAUSE_MS * 2 ** (failures - 1), CONSOLIDATE_REST_MAX)
-        consolidationRest.set(key(due.topic), { until: Date.now() + wait, failures, model: plannedModel })
-        log(bot.id, failureEntry({ what: 'consolidation', reason: `tema "${due.topic}": ${error?.message ?? error}`, model: error?.model, restUntil: Date.now() + wait }))
+        const until = Date.now() + wait
+        consolidationRest.set(key(due.topic), { until, failures, model: plannedModel })
+        log(bot.id, failureEntry({ what: 'consolidation', reason: `tema "${due.topic}": ${error?.message ?? error}`, model: error?.model, restUntil: until }))
       }
       warn(`a arrumação ${due ? `do tema "${due.topic}" ` : ''}da memória de ${bot.name} falhou${due ? ` e espera ${Math.round(wait / 60_000)} minutos` : ''}: ${error?.message ?? error}`)
     } finally {

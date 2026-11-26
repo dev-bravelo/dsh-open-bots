@@ -285,6 +285,20 @@ test('brain model: the roster one, the setting one or the bot one; one that does
   assert.equal(broken.started[0].spec.request.agentOptions, undefined, 'on the bot model')
   assert.match(broken.shared.brain.contextFor(broken.bot), /O modelo escolhido para o seu cérebro \(sem-rota\/x\) não respondeu agora .*usa o seu modelo/)
   assert.match(broken.warnings.at(-1), /usa o modelo do bot: sem-rota\/x não respondeu/)
+  // One warning per reason, not one per piece of work: the configuration keeps failing at every pause and task.
+  broken.shared.brain.heard(broken.bot, header('deepseek', 'deepseek-v4-flash'))
+  for (let n = 0; n < 3; n++) {
+    exchange(broken, 'Oi.', 'Oi!')
+    await settle()
+  }
+  await brainTask(broken.shared).execute({ tarefa: 'Pesquisar de novo.' }, broken.exec)
+  assert.equal(broken.warnings.filter((message) => /usa o modelo do bot: sem-rota\/x não respondeu/.test(message)).length, 1)
+  assert.match(broken.shared.brain.contextFor(broken.bot), /sem-rota\/x\) não respondeu agora/, 'the bot keeps being told')
+  // The configuration resolves again (another model chosen): the note leaves.
+  broken.bot.brain = { provider: 'nvidia', model: 'nemotron' }
+  exchange(broken, 'Oi.', 'Oi!')
+  await settle()
+  assert.doesNotMatch(broken.shared.brain.contextFor(broken.bot), /não respondeu agora/)
 })
 
 test('brain model with a reasoning level the model does not offer: the brain keeps the model, without the level, and is not refused', async () => {
@@ -1782,10 +1796,12 @@ test('a topic that fails on the chosen model and on the bot\'s rests all the sam
   exchange(h, 'Tudo bem?', 'Tudo.')
   await settle()
   assert.equal(asked().length, 2, 'the topic rests: the next pause does not ask again')
-  // Another model chosen for the brain: the topic is tried again at once.
+  // Another model chosen for the brain: the topic is tried again at once, and its count starts from one.
   bot.brain = { provider: 'nvidia', model: 'outro' }
-  unreadable = false
+  const entries = journalOf(shared)
   exchange(h, 'E aí?', 'Tudo certo.')
   await settle()
-  assert.deepEqual(asked().slice(2), ['outro'])
+  assert.deepEqual(asked().slice(2, 4), ['outro', 'outro'])
+  const failure = entries.filter((entry) => entry.kind === 'failure').at(-1)
+  assert.ok(failure.restUntil - Date.now() <= PAUSE_MS, 'the first failure on the new model rests the short time')
 })

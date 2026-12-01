@@ -122,7 +122,10 @@ address: `git config user.email <id>+<login>@users.noreply.github.com`.
 2. **Fix the cause, in the plugin.** A plugin defect is never fixed by tweaking a profile or a
    machine. The plugin does not change a model's configuration in the middle of a conversation.
    When a rule comes from a real case, the comment says the case and the date, without personal
-   data.
+   data. Before a rule, limit, tool or stored field enters the part every bot receives, ask
+   whether it is true for any bot, any model, any language and any environment; if it is not,
+   it goes to its layer ([docs/layers.md](docs/layers.md)). Name nothing of the user's
+   environment (a tool, server, skill or model that is not the plugin's).
 3. **Test.** Each fix gets a test that fails without it. When a change depends on a provider,
    prove it on the API with a small call, only when the maintainer asks for calls that spend
    credits.

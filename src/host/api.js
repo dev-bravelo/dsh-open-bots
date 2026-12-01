@@ -85,7 +85,11 @@ const ACTIONS = {
   voiceKeep: (_roster, p, shared) => speechOf(shared).keep(p.id, { previa: p.previa, nome: p.nome, motivo: p.motivo ?? 'prévia escolhida no painel' }),
   // Rooms of bots (meeting.js): create, read, the person's message, and one member's turn.
   rooms: (_roster, _p, shared) => meetingOf(shared).rooms.list(),
-  room: (_roster, p, shared) => meetingOf(shared).rooms.get(p.id) ?? null,
+  room: (_roster, p, shared) => {
+    const room = meetingOf(shared).rooms.get(p.id)
+    return room ? { ...room, ocupada: meetingOf(shared).busy(p.id) } : null
+  },
+  roomSay: (_roster, p, shared) => meetingOf(shared).say(p.id, p.texto, { respondeA: p.respondeA }),
   roomCreate: (roster, p, shared) => meetingOf(shared).rooms.create({ nome: p.nome, membros: p.membros, nomes: (p.membros ?? []).map((id) => roster.get(id)?.name).filter(Boolean) }),
   roomPost: (_roster, p, shared) => meetingOf(shared).rooms.post(p.id, { de: USER, texto: p.texto, respondeA: p.respondeA }),
   roomTurn: (_roster, p, shared) => meetingOf(shared).turn(p.id, p.bot),

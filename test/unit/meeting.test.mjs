@@ -21,21 +21,37 @@ function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) =
   const agents = new Map()
   const created = []
   const prompts = []
+  const cancelled = []
   const makeAgent = (sessionId) => {
     const events = []
+    let stop
+    const end = (reason) => {
+      events.push({ type: 'turn/end', data: { reason } })
+      agent.status = 'idle'
+      stop = undefined
+    }
     const agent = {
       id: sessionId,
       status: 'idle',
       session: { snapshotEvents: () => events },
+      cancel: () => stop?.(),
       followup(message) {
         const text = message.content.map((part) => part.text).join('')
         prompts.push({ sessionId, text })
         agent.status = 'running'
         events.push({ type: 'user/message', data: message })
+        let settled = false
+        stop = () => {
+          if (settled) return
+          settled = true
+          end({ kind: 'aborted' })
+        }
         Promise.resolve(reply(text, sessionId)).then((answer) => {
+          if (settled) return
+          settled = true
+          if (answer && typeof answer === 'object') return end({ kind: 'error', error: { message: answer.erro } })
           if (answer) events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: answer }] } } })
-          events.push({ type: 'turn/end', data: {} })
-          agent.status = 'idle'
+          end({ kind: 'completed' })
         })
       },
     }
@@ -51,6 +67,10 @@ function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) =
         return { sessionId }
       },
       rename: async () => {},
+      cancel: ({ sessionId }) => {
+        cancelled.push(sessionId)
+        agents.get(sessionId)?.cancel()
+      },
     },
   }
   const shared = {
@@ -64,7 +84,7 @@ function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) =
   let ids = 0
   const rooms = createRooms({ root, files: createFiles(), exists: (id) => bots.has(id), newId: () => `sala${++ids}` })
   const meeting = createMeeting(ctx, shared, { rooms, root, pollMs: 5, guardMs: 2000 })
-  return { meeting, rooms, created, prompts, works, agents, done: () => rmSync(root, { recursive: true, force: true }) }
+  return { meeting, rooms, created, prompts, works, agents, cancelled, done: () => rmSync(root, { recursive: true, force: true }) }
 }
 
 test('the turn prompt says the room, who is in it, and the new messages with who spoke and which are its own', () => {
@@ -186,6 +206,63 @@ test('a turn never starts while an earlier one still runs in the member conversa
     assert.match(again.mensagem.texto, /De novo/)
     assert.equal(created.length, 2)
     assert.equal(works.has(first), false)
+  } finally {
+    done()
+  }
+})
+
+test('the conversation: bots answer each other for at most two more rounds, the last one closing, and stop when everyone passes', async () => {
+  // Each bot always speaks: the conversation goes the whole way and no further.
+  const { meeting, rooms, prompts, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? 'Ana diz' : 'Bia diz') })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: '@todos, ideias?' })
+    const rounds = await meeting.converse(id)
+    assert.equal(rounds.length, 3, 'the reaction plus two rounds between bots')
+    assert.equal(prompts.length, 6)
+    assert.equal(prompts.filter((p) => p.text.includes('está fechando')).length, 2, 'only the last round is closing')
+    assert.equal(meeting.busy(id), false)
+  } finally {
+    done()
+  }
+  // Everyone passes after the first answer: one round with speech, one where all pass, and it stops.
+  const quiet = setup({ reply: (text) => (text.includes('[#1]') && text.includes('Você é Ana') ? 'Só eu' : PASS) })
+  try {
+    const { id } = await quiet.rooms.create({ membros: ['ana', 'bia'] })
+    await quiet.rooms.post(id, { de: USER, texto: 'Ana?' })
+    const rounds = await quiet.meeting.converse(id)
+    // Second round: Ana has nothing new (her own answer is already hers); Bia hears it and passes.
+    assert.deepEqual(rounds.map((r) => r.map((x) => x.desfecho)), [['falou', 'passou'], ['nada', 'passou']])
+  } finally {
+    quiet.done()
+  }
+})
+
+test('a turn that ends in a model error fails with the reason, not as an empty answer', async () => {
+  const { meeting, rooms, done } = setup({ reply: () => ({ erro: 'limite de uso do provedor' }) })
+  try {
+    const { id } = await rooms.create({ membros: ['ana'] })
+    await rooms.post(id, { de: USER, texto: 'Oi' })
+    const result = await meeting.turn(id, 'ana')
+    assert.deepEqual([result.desfecho, result.motivo], ['falhou', 'limite de uso do provedor'])
+  } finally {
+    done()
+  }
+})
+
+test('the person writing again stops the turns running and starts a new conversation with the new message', async () => {
+  let calls = 0
+  const { meeting, rooms, prompts, cancelled, done } = setup({ reply: () => (++calls === 1 ? new Promise(() => {}) : 'Ok') })
+  try {
+    const { id } = await rooms.create({ membros: ['ana'] })
+    await meeting.say(id, 'Primeira')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(meeting.busy(id), true)
+    await meeting.say(id, 'Esquece, outra coisa')
+    assert.equal(cancelled.length, 1, 'the running turn was stopped')
+    for (let i = 0; i < 100 && meeting.busy(id); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.match(prompts.at(-1).text, /Esquece, outra coisa/)
+    assert.deepEqual(rooms.get(id).fio.map((m) => m.texto), ['Primeira', 'Esquece, outra coisa', 'Ok'])
   } finally {
     done()
   }

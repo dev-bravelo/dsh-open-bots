@@ -5,18 +5,20 @@
 // Uso:
 //   node scripts/ensaio.mjs [--home <folder>] [--cli <path to the dsh CLI>]
 //
-// Defaults: the test folder is <temp>/dsh-open-bots-ensaio. The CLI comes from DSH_CLI or from
-// the place where the app installs the CLI on Windows and Mac.
+// Defaults: the test folder is dev/ensaio in this repository (outside Git). The CLI comes from DSH_CLI
+// or from the place where the app installs the CLI on Windows and Mac.
 //
-// Model: the .env in the root (template in .env.example, outside Git) gives the route, the model and
+// Model: the .env in the root (template in .env.example, outside Git) gives the route, its models and
 // the key. The trial run writes the route into the test profile with apiKeyEnv, and the key reaches the
-// test Harness only through the environment variable, with no vault. Without ENSAIO_MODEL_ID, the test
-// profile stays as it is.
+// test Harness only through the environment variable: either ENSAIO_API_KEY, or ENSAIO_API_KEY_REF, the
+// name of a key in the everyday Harness vault, read here and never written or printed. Without
+// ENSAIO_MODEL_ID, the test profile stays as it is.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runSync, start } from './run.mjs'
+import { vaultKey } from './vault.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2)
@@ -37,7 +39,7 @@ function defaultCli() {
 const envFile = path.join(root, '.env')
 if (existsSync(envFile)) process.loadEnvFile(envFile)
 
-const home = path.resolve(option('--home') ?? path.join(os.tmpdir(), 'dsh-open-bots-ensaio'))
+const home = path.resolve(option('--home') ?? path.join(root, 'dev', 'ensaio'))
 const cli = option('--cli') ?? defaultCli()
 if (!existsSync(cli)) throw new Error(`Harness CLI not found at ${cli}; use --cli or DSH_CLI`)
 
@@ -64,8 +66,12 @@ if (added.status !== 0) throw new Error('could not install the package in the te
 
 const q = JSON.stringify
 
-/** An OpenAI route from pi-ai with one model; the key arrives through the keyEnv variable. */
-function routeLines(id, { baseURL, model, images, hasKey }, keyEnv) {
+/**
+ * An OpenAI route from pi-ai with its models; the key arrives through the keyEnv variable. A route
+ * named like a provider in the pi-ai catalog (nvidia, for one) also takes the catalog's memory and
+ * reply limits for each model; a value written here wins over the catalog.
+ */
+function routeLines(id, { baseURL, models, hasKey }, keyEnv) {
   return [
     `      ${id}:`,
     '        api: openai-completions',
@@ -73,9 +79,27 @@ function routeLines(id, { baseURL, model, images, hasKey }, keyEnv) {
     // The pi-ai OpenAI route requires a credential; a local server without a key gets a placeholder.
     ...(hasKey ? [`        apiKeyEnv: ${keyEnv}`] : ['        headers:', '          Authorization: "Bearer local"']),
     '        models:',
-    `          - id: ${q(model)}`,
-    ...(images ? ['            input: [ text, image ]'] : []),
+    ...models.flatMap((model) => [
+      `          - id: ${q(model.id)}`,
+      ...(model.images ? ['            input: [ text, image ]'] : []),
+      ...(model.contextWindow ? [`            contextWindow: ${model.contextWindow}`] : []),
+      ...(model.maxTokens ? [`            maxTokens: ${model.maxTokens}`] : []),
+    ]),
   ]
+}
+
+/** One model from "id" plus options after ";": image, ctx=<tokens> (memory), max=<tokens> (reply). */
+function parseModel(spec, images = false) {
+  const [id, ...options] = spec.split(';').map((part) => part.trim())
+  if (!id) throw new Error(`the model ${spec} has no id before its options`)
+  const model = { id, images }
+  for (const option of options.filter(Boolean)) {
+    const [name, value = ''] = option.split('=').map((part) => part.trim())
+    if (name === 'image' && !value) model.images = true
+    else if ((name === 'ctx' || name === 'max') && /^\d+$/.test(value)) model[name === 'ctx' ? 'contextWindow' : 'maxTokens'] = Number(value)
+    else throw new Error(`unknown option "${option}" in the model ${spec} (use image, ctx=<tokens> or max=<tokens>)`)
+  }
+  return model
 }
 
 /**
@@ -90,12 +114,12 @@ function modelPatch(main, brain) {
     '  name: "@deepseek-ai/dsh-llm-pi-ai"',
     '  config:',
     '    providers:',
-    ...routeLines('ensaio', main, 'ENSAIO_API_KEY'),
-    ...(brain ? routeLines('cerebro', brain, 'ENSAIO_CEREBRO_API_KEY') : []),
+    ...routeLines(main.provider, main, 'ENSAIO_API_KEY'),
+    ...(brain ? routeLines(brain.provider, brain, 'ENSAIO_CEREBRO_API_KEY') : []),
     '- id: agent-default-model',
     '  name: "@deepseek-ai/dsh-agent-default-model"',
     '  config:',
-    '    provider: ensaio',
+    `    provider: ${main.provider}`,
     `    model: ${q(main.model)}`,
     // With ENSAIO_CEREBRO_PADRAO=nao, the route stays in the catalog without becoming everyone's brain:
     // the brain uses the bot's model (decision 17), and switching through conversation (bot_model,
@@ -121,27 +145,41 @@ function searchLines() {
   return ['- id: web', '  config:', '    searchProvider: brave-search', '    fetchProvider: http']
 }
 
-/** Route from the .env with the given prefix, or null without a model. */
-function routeFromEnv(prefix) {
+/**
+ * Route from the .env with the given prefix, or null without a model. <prefix>_MODEL_ID is the default
+ * model; <prefix>_MODELS adds more to the same route, separated by commas. The key, from
+ * <prefix>_API_KEY or from the vault by the name in <prefix>_API_KEY_REF, goes into the test Harness's
+ * environment only.
+ */
+function routeFromEnv(prefix, provider) {
   const model = process.env[`${prefix}_MODEL_ID`]?.trim()
   if (!model) return null
   const baseURL = process.env[`${prefix}_BASE_URL`]?.trim()
   if (!baseURL) throw new Error(`${prefix}_MODEL_ID needs ${prefix}_BASE_URL in the .env (see .env.example)`)
+  const first = parseModel(model, /^(1|true|sim|yes)$/i.test(process.env[`${prefix}_MODEL_IMAGES`]?.trim() ?? ''))
+  const more = (process.env[`${prefix}_MODELS`] ?? '').split(',').map((spec) => spec.trim()).filter(Boolean).map((spec) => parseModel(spec))
+  const ref = process.env[`${prefix}_API_KEY_REF`]?.trim()
+  if (!process.env[`${prefix}_API_KEY`]?.trim() && ref) env[`${prefix}_API_KEY`] = vaultKey(ref)
+  const name = process.env[`${prefix}_PROVIDER`]?.trim() || provider
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error(`${prefix}_PROVIDER takes letters, digits, - and _: ${name}`)
   return {
-    model,
+    provider: name,
+    model: first.id,
+    models: [first, ...more.filter((one) => one.id !== first.id)],
     baseURL,
-    hasKey: Boolean(process.env[`${prefix}_API_KEY`]?.trim()),
-    images: /^(1|true|sim|yes)$/i.test(process.env[`${prefix}_MODEL_IMAGES`]?.trim() ?? ''),
+    hasKey: Boolean(env[`${prefix}_API_KEY`]?.trim()),
     asDefault: !/^(0|false|nao|não|no)$/i.test(process.env[`${prefix}_PADRAO`]?.trim() ?? ''),
   }
 }
 
-const main = routeFromEnv('ENSAIO')
-const brain = routeFromEnv('ENSAIO_CEREBRO')
+const main = routeFromEnv('ENSAIO', 'ensaio')
+const brain = routeFromEnv('ENSAIO_CEREBRO', 'cerebro')
 if (brain && !main) throw new Error('ENSAIO_CEREBRO_MODEL_ID also needs ENSAIO_MODEL_ID in the .env')
+if (brain && brain.provider === main.provider) throw new Error(`the brain route needs its own name, not ${main.provider}`)
 if (main) {
   writeFileSync(path.join(home, 'profiles', 'web', 'cordis.patch.yml'), modelPatch(main, brain))
-  const describe = (route) => `${route.model} at ${route.baseURL} (key ${route.hasKey ? 'set' : 'missing'}${route.images ? ', accepts images' : ''})`
+  const describe = (route) =>
+    `route ${route.provider} at ${route.baseURL} (key ${route.hasKey ? 'set' : 'missing'}), default ${route.model}; models: ${route.models.map((one) => `${one.id}${one.images ? ' (images)' : ''}`).join(', ')}`
   console.log(`Trial run model: ${describe(main)}`)
   if (brain) console.log(`${brain.asDefault ? 'Brain model' : 'Extra route in the catalog (the brain uses the bot model)'}: ${describe(brain)}`)
 } else {

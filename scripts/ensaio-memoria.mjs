@@ -7,7 +7,8 @@
 //   node --import ./test/harness-loader.mjs scripts/ensaio-memoria.mjs
 //
 // Model: the root .env (template in .env.example) or the environment: ENSAIO_BASE_URL, ENSAIO_MODEL_ID,
-// ENSAIO_API_KEY and, optionally, ENSAIO_REASONING (the reasoning_effort sent to the route). It spends
+// ENSAIO_API_KEY (or ENSAIO_API_KEY_REF, the name of the key in the Harness vault) and, optionally,
+// ENSAIO_REASONING (the reasoning_effort sent to the route). It spends
 // route credits: 28 questions and 12 utterances, one short call each.
 //
 // The trial run's memory is small and goes in whole, as in the plugin. ENSAIO_MEMORIA=busca turns off
@@ -26,6 +27,7 @@ import { createFiles } from '../src/host/files.js'
 import { createMemory } from '../src/host/memory.js'
 import { buildPersona } from '../src/host/persona.js'
 import * as tools from '../src/host/tools.js'
+import { vaultKey } from './vault.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -40,7 +42,8 @@ function loadEnv() {
 loadEnv()
 const baseURL = process.env.ENSAIO_BASE_URL?.trim()
 const model = process.env.ENSAIO_MODEL_ID?.trim()
-const key = process.env.ENSAIO_API_KEY?.trim()
+const keyRef = process.env.ENSAIO_API_KEY_REF?.trim()
+const key = process.env.ENSAIO_API_KEY?.trim() || (keyRef ? vaultKey(keyRef) : undefined)
 const reasoning = process.env.ENSAIO_REASONING?.trim()
 const onlySearch = process.env.ENSAIO_MEMORIA?.trim() === 'busca'
 if (!baseURL || !model) throw new Error('Fill in ENSAIO_BASE_URL and ENSAIO_MODEL_ID in the .env (see .env.example).')

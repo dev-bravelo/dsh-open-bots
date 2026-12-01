@@ -114,6 +114,8 @@ window.__ModuleLoader__.load({
         speaks: cached?.speaks === true,
         modules: [],
         notices: [],
+        /** Requests between bots, running and lately ended (messages.js board). */
+        requests: [],
         /** Notices born in the screen itself, such as a rejected name. */
         localNotices: [],
         online: true,
@@ -135,7 +137,7 @@ window.__ModuleLoader__.load({
         },
         getSnapshot: () => state,
         botBySession: (sessionId) => (state.bots ?? []).find((bot) => bot.sessionId === sessionId),
-        /** The bot that owns a conversation, including one of its old conversations. */
+        /** The bot that owns a conversation, including one of its old conversations (a work conversation is shown by ExchangeChip). */
         botForSession: (sessionId) => (state.bots ?? []).find((bot) => bot.sessionId === sessionId || bot.previousSessions?.includes(sessionId)),
         /** The voices a bot can use, with the current one (the first query already gives a voice to a bot without one). */
         async voices(botId) {
@@ -163,6 +165,7 @@ window.__ModuleLoader__.load({
                 speaks: body.speaks === true,
                 modules: body.modules ?? [],
                 notices: body.notices ?? [],
+                requests: Array.isArray(body.requests) ? body.requests : [],
                 online: true,
                 loaded: true,
                 fresh: true,
@@ -755,11 +758,36 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       )
     }
 
-    /** Second line of a bot: working, the start of the last message, or the model and the permission. */
-    function metaOf(bot, running) {
+    /** How long an answered request stays as a bot's second line, unless it says something newer. */
+    const EXCHANGE_RECENT_MS = 24 * 60 * 60_000
+
+    /**
+     * What a bot is doing with the other bots, from the requests board: answering one (live), waiting
+     * for one (live), or, lately, having answered one, so the person sees that bots talked.
+     */
+    function activityOf(bot, state, now = Date.now()) {
+      const requests = state.requests ?? []
+      const nameOf = (id) => (state.bots ?? []).find((other) => other.id === id)?.name ?? 'outro bot'
+      const running = requests.filter((request) => request.estado === 'andamento')
+      const answering = running.find((request) => request.para === bot.id)
+      if (answering) return { live: true, text: `Respondendo a ${nameOf(answering.de)}…` }
+      const waiting = running.find((request) => request.de === bot.id)
+      if (waiting) return { live: true, text: `Esperando ${nameOf(waiting.para)}…` }
+      const answered = requests.filter((request) => request.para === bot.id && request.fim).at(-1)
+      if (!answered) return null
+      const at = Date.parse(answered.fim)
+      if (!(now - at < EXCHANGE_RECENT_MS) || (bot.lastMessage?.at && Date.parse(bot.lastMessage.at) > at)) return null
+      const verb = answered.estado === 'respondida' ? 'Respondeu a' : 'Não conseguiu responder a'
+      return { live: false, text: `↩ ${verb} ${nameOf(answered.de)}${answered.estado === 'respondida' && answered.resposta ? `: ${answered.resposta.replace(/\s+/g, ' ')}` : ''}` }
+    }
+
+    /** Second line of a bot: working, talking to another bot, the start of the last message, or the model and the permission. */
+    function metaOf(bot, running, activity) {
       if (running) return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), 'Trabalhando…')
+      if (activity?.live) return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), activity.text)
       // The failure is explained by the bot or the leader; here there is only a signal, with the reason in the title.
       if (bot.failure) return h('span', { className: 'dob-fail', title: bot.failure.reason }, h('span', { className: 'dob-dot dob-dot-fail', 'aria-hidden': true }), 'Não respondeu agora')
+      if (activity) return activity.text
       if (bot.lastMessage?.text) return bot.lastMessage.text
       return [bot.sessionId ? null : 'Sem conversa ainda', bot.model ? bot.model.model : 'Modelo padrão', bot.permission ? permissionLabel(bot.permission) : null].filter(Boolean).join(' · ')
     }
@@ -768,7 +796,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
     const FLASH_MS = 8000
 
     /** The leader highlighted at the top: big photo with the badge, name, title and last message. */
-    function LeaderHero({ bot, running, current, expanded, onToggle, onOpen, newChat, children }) {
+    function LeaderHero({ bot, running, activity, current, expanded, onToggle, onOpen, newChat, children }) {
       const toggleRef = React.useRef(null)
       return h(
         'section',
@@ -778,7 +806,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           { type: 'button', className: `dob-hero-open${current ? ' dob-current' : ''}`, disabled: !bot.sessionId, onClick: onOpen, title: bot.description || undefined },
           h('span', { className: 'dob-hero-face' }, h(Avatar, { bot, size: 64 }), h('span', { className: 'dob-star', title: 'Líder' }, h(StarIcon))),
           h('span', { className: 'dob-hero-name' }, bot.name, bot.title ? h('span', { className: 'dob-title' }, ` · ${bot.title}`) : null, h('span', { className: 'dob-hidden' }, ', líder')),
-          h('span', { className: 'dob-meta' }, metaOf(bot, running)),
+          h('span', { className: 'dob-meta' }, metaOf(bot, running, activity)),
         ),
         h(
           'div',
@@ -795,7 +823,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       )
     }
 
-    function BotRow({ bot, running, current, expanded, onToggle, onOpen, newChat, children }) {
+    function BotRow({ bot, running, activity, current, expanded, onToggle, onOpen, newChat, children }) {
       const gearRef = React.useRef(null)
       return h(
         'li',
@@ -811,7 +839,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
               'span',
               { className: 'dob-text' },
               h('span', { className: 'dob-name' }, bot.name, bot.title ? h('span', { className: 'dob-title' }, ` · ${bot.title}`) : null),
-              h('span', { className: 'dob-meta' }, metaOf(bot, running)),
+              h('span', { className: 'dob-meta' }, metaOf(bot, running, activity)),
             ),
           ),
           newChat('icone'),
@@ -870,6 +898,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           key: bot.id,
           bot,
           running: running(bot.sessionId),
+          activity: activityOf(bot, state),
           current: last === bot.id,
           expanded: expanded === bot.id,
           onToggle: () => setExpanded((shown) => (shown === bot.id ? null : bot.id)),
@@ -1117,7 +1146,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                 },
                 h('span', { className: 'dob-col-face' }, h(Avatar, { bot: leader, size: 52 }), h('span', { className: 'dob-star', title: 'Líder' }, h(StarIcon))),
                 h('span', { className: 'dob-col-hero-name' }, leader.name, leader.title ? h('span', { className: 'dob-title' }, ` · ${leader.title}`) : null, h('span', { className: 'dob-hidden' }, ', líder')),
-                running(leader) || leader.failure ? h('span', { className: 'dob-meta' }, metaOf(leader, running(leader))) : null,
+                running(leader) || leader.failure || activityOf(leader, state)?.live ? h('span', { className: 'dob-meta' }, metaOf(leader, running(leader), activityOf(leader, state))) : null,
               )
             : null,
           others.length
@@ -1143,7 +1172,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                         'span',
                         { className: 'dob-col-text' },
                         h('span', { className: 'dob-name' }, bot.name, bot.title ? h('span', { className: 'dob-title' }, ` · ${bot.title}`) : null),
-                        h('span', { className: 'dob-meta' }, metaOf(bot, running(bot))),
+                        h('span', { className: 'dob-meta' }, metaOf(bot, running(bot), activityOf(bot, state))),
                       ),
                     ),
                   ),
@@ -1178,6 +1207,99 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         bot.title ? h('span', null, bot.title) : null,
       )
     }
+
+    /** The words of one request to another bot, by its state, as the asking side sees it. */
+    function exchangeText(request, name) {
+      if (request.estado === 'andamento') return `Mandando mensagem a ${name}…`
+      if (request.estado === 'respondida') return `${name} respondeu`
+      if (request.estado === 'falhou') return `${name} não conseguiu responder`
+      if (request.estado === 'perdido') return `O pedido a ${name} se perdeu`
+      return `O pedido a ${name} foi interrompido`
+    }
+
+    /**
+     * The conversation between bots at the end of the turn that asked (official slot
+     * conversation.chat.turnTail, outside the turn's folded steps): one discreet line per request,
+     * with the other bot's photo, live while it works, and the request, the answer and the work
+     * conversation when opened (2026-12-01: without it, the conversation between bots was invisible).
+     */
+    function ExchangeLine({ store, openSession, sessionId, turn, seq }) {
+      const state = useStore(store)
+      const [open, setOpen] = React.useState(null)
+      const { number } = turnOf(turn, seq)
+      const items = (state.requests ?? []).filter((request) => request.conversa === sessionId && request.turno === number)
+      if (!items.length) return null
+      const botOf = (id) => (state.bots ?? []).find((bot) => bot.id === id)
+      return h(
+        'div',
+        { className: 'dob-xchg', role: 'group', 'aria-label': 'Conversa com outros bots neste turno' },
+        items.map((request) => {
+          const other = botOf(request.para)
+          const name = other?.name ?? 'outro bot'
+          const live = request.estado === 'andamento'
+          const shown = open === request.numero
+          const panelId = `dob-xchg-${sessionId}-${request.numero}`
+          return h(
+            'div',
+            { key: request.numero, className: 'dob-xchg-item', 'data-state': request.estado },
+            h(
+              'button',
+              { type: 'button', className: 'dob-xchg-row', 'aria-expanded': shown, 'aria-controls': panelId, onClick: () => setOpen(shown ? null : request.numero) },
+              other ? h(Avatar, { bot: other, size: 18 }) : null,
+              live ? h('span', { className: 'dob-dot', 'aria-hidden': true }) : null,
+              h('span', { className: 'dob-xchg-text' }, exchangeText(request, name)),
+              h('span', { className: 'dob-xchg-num' }, `#${request.numero}`),
+              h('span', { className: shown ? 'dob-xchg-chev dob-xchg-chev-open' : 'dob-xchg-chev', 'aria-hidden': true }, h(ChevronIcon)),
+            ),
+            shown
+              ? h(
+                  'div',
+                  { id: panelId, className: 'dob-xchg-panel' },
+                  h('p', { className: 'dob-xchg-label' }, 'Pedido'),
+                  h('p', { className: 'dob-xchg-body' }, request.pedido),
+                  request.resposta ? h('p', { className: 'dob-xchg-label' }, request.estado === 'respondida' ? `Resposta de ${name}` : 'Motivo') : null,
+                  request.resposta ? h('p', { className: 'dob-xchg-body' }, request.resposta) : null,
+                  live ? h('p', { className: 'dob-xchg-body dob-xchg-wait' }, `${name} ainda está trabalhando; a resposta chega nesta conversa.`) : null,
+                  request.trabalho && openSession ? h('button', { type: 'button', className: 'dob-xchg-open', onClick: () => openSession(request.trabalho) }, `Abrir a conversa de trabalho de ${name}`) : null,
+                )
+              : null,
+          )
+        }),
+      )
+    }
+
+    /**
+     * In the header of a bot's own conversation, the last request it got from another bot: live while
+     * it answers, then for a while after. A click opens the work conversation. In the work
+     * conversation itself, who asked. Nothing enters the conversation with the person.
+     */
+    function ExchangeChip({ store, openSession, sessionId, now = Date.now() }) {
+      const state = useStore(store)
+      const requests = state.requests ?? []
+      const nameOf = (id) => (state.bots ?? []).find((bot) => bot.id === id)?.name ?? 'outro bot'
+      const botOf = (id) => (state.bots ?? []).find((bot) => bot.id === id)
+      const work = requests.find((request) => request.trabalho === sessionId)
+      if (work) {
+        const asker = botOf(work.de)
+        return h('span', { className: 'dob-xchg-chip', title: work.pedido }, asker ? h(Avatar, { bot: asker, size: 16 }) : null, h('span', { className: 'dob-xchg-chip-text' }, `Pedido #${work.numero} de ${nameOf(work.de)}`))
+      }
+      const bot = (state.bots ?? []).find((candidate) => candidate.sessionId === sessionId || candidate.previousSessions?.includes(sessionId))
+      if (!bot) return null
+      const last = requests.filter((request) => request.para === bot.id && (request.estado === 'andamento' || now - Date.parse(request.fim) < EXCHANGE_CHIP_MS)).at(-1)
+      if (!last) return null
+      const asker = botOf(last.de)
+      const live = last.estado === 'andamento'
+      const text = live ? `Respondendo a ${nameOf(last.de)}…` : `${last.estado === 'respondida' ? 'Respondeu a' : 'Pedido de'} ${nameOf(last.de)} · #${last.numero}`
+      return h(
+        'button',
+        { type: 'button', className: 'dob-xchg-chip', title: `${last.pedido}\n(abrir a conversa de trabalho)`, onClick: openSession ? () => openSession(last.trabalho) : undefined },
+        asker ? h(Avatar, { bot: asker, size: 16 }) : null,
+        live ? h('span', { className: 'dob-dot', 'aria-hidden': true }) : null,
+        h('span', { className: 'dob-xchg-chip-text' }, text),
+      )
+    }
+    /** How long the header keeps showing a request a bot answered. */
+    const EXCHANGE_CHIP_MS = 30 * 60_000
 
     /** "Nova conversa" in the header of a bot's conversation, right after its photo. */
     function HeaderNewChat({ store, openSession, sessionId }) {
@@ -4262,6 +4384,38 @@ registerProcessor('open-bots-mic', OpenBotsMic)
       )
     }
 
+    /**
+     * The conversation between bots in the chat and the header: a discreet event line, in the theme's
+     * tokens, quieter than the answer and louder than nothing.
+     */
+    const EXCHANGE_CSS = `
+.dob-xchg{display:flex;flex-direction:column;gap:2px;max-width:680px;margin:10px 0 2px}
+.dob-xchg-row{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-height:28px;padding:2px 8px 2px 4px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}
+.dob-xchg-row:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+.dob-xchg-row:focus-visible,.dob-xchg-chip:focus-visible,.dob-xchg-open:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
+.dob-xchg-item[data-state="andamento"] .dob-xchg-text{color:var(--dsw-alias-label-secondary)}
+.dob-xchg-item[data-state="falhou"] .dob-xchg-text,.dob-xchg-item[data-state="perdido"] .dob-xchg-text,.dob-xchg-item[data-state="interrompida"] .dob-xchg-text{color:var(--dsw-alias-state-warn-primary)}
+.dob-xchg-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-xchg-num{flex:none;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.dob-xchg-chev{display:inline-flex;flex:none;transition:transform .15s ease}
+.dob-xchg-chev svg{width:12px;height:12px}
+.dob-xchg-chev-open{transform:rotate(90deg)}
+.dob-xchg-panel{margin:4px 0 6px 30px;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-markdown-code-block);font-size:13px;line-height:19px;color:var(--dsw-alias-label-secondary)}
+.dob-xchg-label{margin:0 0 2px;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.dob-xchg-body{margin:0 0 10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;color:var(--dsw-alias-label-primary)}
+.dob-xchg-wait{color:var(--dsw-alias-label-secondary)}
+.dob-xchg-open{display:inline-flex;align-items:center;height:28px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer}
+.dob-xchg-open:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dob-xchg .dob-dot,.dob-xchg-chip .dob-dot{flex:none;display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary);animation:dob-xpulse 1.6s ease-in-out infinite}
+@keyframes dob-xpulse{50%{opacity:.3}}
+.dob-xchg-chip{display:inline-flex;align-items:center;gap:6px;max-width:240px;height:26px;margin-left:6px;padding:0 9px 0 5px;border:.5px solid var(--dsw-alias-border-l1);border-radius:13px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer}
+span.dob-xchg-chip{cursor:default}
+button.dob-xchg-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dob-xchg-chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:640px){.dob-xchg-chip{max-width:150px}}
+@media (prefers-reduced-motion:reduce){.dob-xchg .dob-dot,.dob-xchg-chip .dob-dot{animation:none}.dob-xchg-chev{transition:none}}
+`
+
     /** The strip's style: only the theme's tokens, except over media (dark scrim, white controls). */
     const MEDIA_CSS = `
 .dob-media-probe{display:block;height:1px;pointer-events:none}
@@ -4338,7 +4492,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
         if (typeof document.createElement !== 'function') return () => speaker.stop()
         const style = document.createElement('style')
         style.dataset.plugin = PANEL_ID
-        style.textContent = LISTEN_CSS + LIVE_CSS + HEAD_CSS + MEDIA_CSS
+        style.textContent = LISTEN_CSS + LIVE_CSS + HEAD_CSS + MEDIA_CSS + EXCHANGE_CSS
         document.head.appendChild(style)
         return () => {
           speaker.stop()
@@ -4370,6 +4524,20 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
         ctx.slots.register(
           { name: 'conversation.session.header.actions', id: 'dsh-open-bots-nova-conversa', order: -29, inject: () => ({ store, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
           HeaderNewChat,
+        ),
+      )
+      // The conversation between bots: a mark in the header of the bot that answered, and a line at the
+      // end of the turn that asked (outside the turn's folded steps, before the media).
+      ctx.slots.inject('conversation.session.header.actions', () =>
+        ctx.slots.register(
+          { name: 'conversation.session.header.actions', id: 'dsh-open-bots-pedido', order: -28, inject: () => ({ store, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
+          ExchangeChip,
+        ),
+      )
+      ctx.slots.inject('conversation.chat.turnTail', () =>
+        ctx.slots.register(
+          { name: 'conversation.chat.turnTail', id: 'dsh-open-bots-conversa-entre-bots', order: 40, inject: (sessionId) => ({ store, sessionId, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
+          ExchangeLine,
         ),
       )
       // The folder of a bot's conversation, in the composer's tool row, after the access mode. The
@@ -4452,7 +4620,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

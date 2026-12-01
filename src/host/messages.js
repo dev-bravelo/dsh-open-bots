@@ -35,6 +35,21 @@ export const MAX_HOPS = 6
 export const CHAIN_WINDOW_MS = 10 * 60_000
 export const MESSAGE_LIMIT = 8000
 const SUMMARY_LIMIT = 120
+/** Ended requests kept for the screen, and for how long. */
+export const DONE_LIMIT = 300
+const DONE_DAYS = 14
+/** How much of an answer the screen shows. */
+export const ANSWER_PREVIEW = 600
+
+/** The turn running in a conversation: the latest record that carries a turn number. */
+function currentTurn(agent) {
+  const events = agent?.session?.snapshotEvents?.() ?? []
+  for (let i = events.length - 1; i >= 0; i--) {
+    const turn = events[i]?.data?.turn
+    if (Number.isInteger(turn)) return turn
+  }
+  return undefined
+}
 
 const textOf = (blocks) =>
   (blocks ?? [])
@@ -89,12 +104,18 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
    * while the plugin kept running, hands its running requests over through shared.
    */
   let previous = []
+  /**
+   * Requests that already ended, newest last, for the screen: who asked whom, in which conversation
+   * and turn, the outcome and the start of the answer (a few hundred, a few days).
+   */
+  let done = []
   let disposed = false
   if (file) {
     try {
       const data = JSON.parse(files.read(file) || '{}')
       lastNumber = Number(data.ultimo) || 0
       previous = Array.isArray(data.pendentes) ? data.pendentes : []
+      done = Array.isArray(data.feitos) ? data.feitos.filter((item) => item && typeof item === 'object') : []
     } catch {
       warn('o registro de pedidos entre bots estava ilegível e recomeçou')
     }
@@ -111,17 +132,25 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     trabalho: request.childId,
     de: request.from.id,
     conversa: request.sessionId,
+    turno: request.turn,
     para: request.target.id,
     pedido: request.summary,
     saltos: request.hops,
     inicio: new Date(request.startedAt).toISOString(),
   })
 
+  /** An ended request joins the list the screen shows; the oldest leave past the limits. */
+  function remember(record) {
+    const horizon = now() - DONE_DAYS * 86_400_000
+    done = [...done.filter((item) => item.numero !== record.numero), record].filter((item) => Date.parse(item.fim) >= horizon).slice(-DONE_LIMIT)
+    shared.pulse?.bump()
+  }
+
   /** The requests still running go to disk, so a restart can tell whoever asked (messages after a restart: later). */
   function persist() {
     if (!file || disposed) return
     const pending = [...previous, ...[...requests.values()].map(recordOf)]
-    const text = `${JSON.stringify({ ultimo: lastNumber, pendentes: pending }, null, 1)}\n`
+    const text = `${JSON.stringify({ ultimo: lastNumber, pendentes: pending, feitos: done }, null, 1)}\n`
     // One write after the other: the last state is the one that stays.
     saving = saving.then(() => files.write(file, text)).catch((error) => warn(`o registro de pedidos entre bots não foi gravado: ${error?.message ?? error}`))
   }
@@ -194,7 +223,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     const parent = ctx.agents.get(sessionId)
     if (!parent) throw new Error('Esta conversa não está ativa agora.')
     const childId = randomUUID()
-    const request = { number: ++lastNumber, childId, from, target, sessionId, body, summary: summaryOf(body), hops, startedAt: now() }
+    // The turn it was asked in: the screen shows the request at the end of that turn.
+    const request = { number: ++lastNumber, childId, from, target, sessionId, turn: currentTurn(parent), body, summary: summaryOf(body), hops, startedAt: now() }
     shared.roster.addWork(childId, target.id)
     openers.set(childId, { hops, from: from.id })
     // Counted as running from now: the same request made again while this one opens is not opened twice.
@@ -223,6 +253,7 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     // Stopped while it was being born (its bot deleted): it stops now, and its result says why.
     if (request.stopped) request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} não parou: ${error?.message ?? error}`))
     persist()
+    shared.pulse?.bump()
     watch(request)
     // Settles once, whatever happens: the result, an error, or the guard.
     request.outcome = request.activation.result
@@ -233,9 +264,11 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
       .then((result) => {
         clearInterval(request.watch)
         requests.delete(request.number)
+        const outcome = outcomeOf(result, request.stopped)
+        remember({ ...recordOf(request), estado: outcome.outcome, resposta: (outcome.answer || outcome.reason || '').slice(0, ANSWER_PREVIEW), fim: new Date(now()).toISOString() })
         persist()
         request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} terminou, mas não foi liberada: ${error?.message ?? error}`))
-        return outcomeOf(result, request.stopped)
+        return outcome
       })
     return request
   }
@@ -328,8 +361,21 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
       await deliver(target, [text], { fromSessionId, hops: hopsFor(target.sessionId) })
     },
 
-    /** Requests still running (for the tests and, later, the screen). */
+    /** Requests still running (for the tests). */
     pending: () => [...requests.values()].map(({ number, from, target, summary, startedAt }) => ({ number, from: from.name, to: target.name, summary, startedAt })),
+
+    /**
+     * What the screen shows (docs/architecture.md, "Bot talks to bot"): the requests running and the
+     * ones that ended lately, newest last. Who asked (de), from which conversation and turn, to whom
+     * (para), the work conversation, the state and the start of the answer.
+     */
+    board: () => [
+      ...done.map(({ numero, trabalho, de, conversa, turno, para, pedido, estado, resposta, inicio, fim }) => ({ numero, trabalho, de, conversa, turno, para, pedido, estado, resposta, inicio, fim })),
+      ...[...requests.values()].map((request) => {
+        const { numero, trabalho, de, conversa, turno, para, pedido, inicio } = recordOf(request)
+        return { numero, trabalho, de, conversa, turno, para, pedido, estado: 'andamento', inicio }
+      }),
+    ],
 
     /** A deleted bot: the requests it made or was asked are interrupted. */
     forgetBot(botId) {
@@ -358,7 +404,12 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
           if (!asker || asker.id !== item.de || shared.roster.isWork?.(item.conversa)) continue
           const label = `#${item.numero} a ${target?.name ?? 'um bot apagado'} ("${item.pedido}")`
           const work = target ? ctx.agents.get(item.trabalho) : undefined
+          const ended = (estado, resposta) => {
+            remember({ ...item, estado, resposta: String(resposta ?? '').slice(0, ANSWER_PREVIEW), fim: new Date(now()).toISOString() })
+            persist()
+          }
           if (!work) {
+            ended('perdido', 'o app ou o plugin reiniciou antes da resposta')
             await deliver(asker, [`[Aviso do plugin] O pedido ${label} se perdeu: o app ou o plugin reiniciou antes da resposta. Se ainda precisar, peça de novo.`], { fromSessionId: item.trabalho, hops: 1, sessionId: item.conversa })
             continue
           }
@@ -372,6 +423,7 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
               const events = work.session?.snapshotEvents?.() ?? []
               const last = [...events].reverse().find((event) => event?.type === 'assistant/message' && textOf(event.data?.message?.content))
               const answer = textOf(last?.data?.message?.content)
+              ended('respondida', answer)
               return deliver(asker, [`Resposta de ${target.name} ao pedido #${item.numero} (bot):`, `Pedido: ${item.pedido}`, answer || '(terminou sem responder em texto)'], { fromSessionId: item.trabalho, hops: 1, sessionId: item.conversa })
             })
             .catch((error) => warn(`a resposta ao pedido #${item.numero} não chegou depois do reinício: ${error?.message ?? error}`))

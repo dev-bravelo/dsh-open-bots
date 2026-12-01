@@ -50,6 +50,28 @@ test('the factory returns a module with name, inject and apply, and only asks fo
   assert.equal(typeof exports.apply, 'function')
 })
 
+test('the conversation between bots in the list: answering and waiting live, then "answered" until something newer', () => {
+  const internals = moduleOf().internals
+  // The module runs in its own realm: its objects are copied into this one before comparing.
+  const activityOf = (...args) => {
+    const value = internals.activityOf(...args)
+    return value ? { ...value } : value
+  }
+  const { exchangeText } = internals
+  const bots = [{ id: 'ana', name: 'Ana' }, { id: 'bia', name: 'Bia' }]
+  const now = Date.parse('2026-12-01T20:00:00Z')
+  const running = { bots, requests: [{ numero: 1, de: 'ana', para: 'bia', estado: 'andamento' }] }
+  assert.deepEqual(activityOf(bots[1], running, now), { live: true, text: 'Respondendo a Ana…' })
+  assert.deepEqual(activityOf(bots[0], running, now), { live: true, text: 'Esperando Bia…' })
+  const ended = { bots, requests: [{ numero: 1, de: 'ana', para: 'bia', estado: 'respondida', resposta: 'Pronto.\nFeito.', fim: '2026-12-01T19:59:00Z' }] }
+  assert.deepEqual(activityOf(bots[1], ended, now), { live: false, text: '↩ Respondeu a Ana: Pronto. Feito.' })
+  assert.equal(activityOf({ ...bots[1], lastMessage: { text: 'depois', at: '2026-12-01T19:59:30Z' } }, ended, now), null, 'a newer message of its own wins')
+  assert.equal(activityOf(bots[1], ended, now + 25 * 3600_000), null, 'only lately')
+  assert.equal(exchangeText({ estado: 'andamento' }, 'Bia'), 'Mandando mensagem a Bia…')
+  assert.equal(exchangeText({ estado: 'respondida' }, 'Bia'), 'Bia respondeu')
+  assert.equal(exchangeText({ estado: 'perdido' }, 'Bia'), 'O pedido a Bia se perdeu')
+})
+
 test('apply registers the icon, the panel, the bots column, the header badge and the voice section', async () => {
   const exports = moduleOf()
   const registrations = []
@@ -83,6 +105,8 @@ test('apply registers the icon, the panel, the bots column, the header badge and
       ['sidebar.workspaces', undefined, 'BotsColumn'],
       ['conversation.session.header.actions', 'dsh-open-bots-bot', 'HeaderBadge'],
       ['conversation.session.header.actions', 'dsh-open-bots-nova-conversa', 'HeaderNewChat'],
+      ['conversation.session.header.actions', 'dsh-open-bots-pedido', 'ExchangeChip'],
+      ['conversation.chat.turnTail', 'dsh-open-bots-conversa-entre-bots', 'ExchangeLine'],
       ['conversation.input.left', 'dsh-open-bots-pasta', 'FolderControl'],
       ['conversation.chat.assistant-actions', 'dsh-open-bots-ouvir', 'ListenAction'],
       ['conversation.chat.turnTail', 'dsh-open-bots-midia', 'MediaStrip'],

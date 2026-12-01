@@ -296,8 +296,8 @@ export function botSend(shared) {
       if (!shared.messages) throw new Error('As mensagens entre bots estão indisponíveis agora. Tente de novo em instantes.')
       // The asking conversation, not the bot's record: it may be an earlier conversation or a work conversation.
       const result = await shared.messages.send(bot, args.para, args.mensagem, { wait: args.esperar !== false, sessionId: exec.agent.id, signal: exec.signal })
-      if (result.outcome === 'respondida') return result.answer ? `Resposta de ${result.target}:
-${result.answer}` : `${result.target} terminou o turno sem responder em texto.`
+      if (result.outcome === 'respondida') return result.answer ? `Resposta de ${result.target} (pedido #${result.number}):
+${result.answer}` : `${result.target} terminou o pedido #${result.number} sem responder em texto.`
       if (result.outcome === 'recibo') {
         return `Pedido #${result.number} entregue a ${result.target}, que ainda está trabalhando. A resposta entra sozinha nesta conversa como "Resposta de ${result.target} ao pedido #${result.number}", uma vez só: não há nada a consultar nem a repetir. Se o usuário estiver esperando, diga que ${result.target} está cuidando disso.`
       }

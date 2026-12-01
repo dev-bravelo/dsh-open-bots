@@ -155,6 +155,8 @@ export function apply(ctx, config, shared) {
       bots: roster
         ? roster.list().map((bot) => ({ ...bot, photoUrl: photoUrl(root, bot), photoLargeUrl: photoLargeUrl(root, bot), failure: shared.failures?.get(bot.id) ?? null }))
         : null,
+      // Requests between bots, running and lately ended, so the screen shows the conversation between them.
+      requests: shared.messages?.board?.() ?? [],
     })
   })
   route(MODELS_PATH, 'dsh-open-bots: rota de modelos', async () => {

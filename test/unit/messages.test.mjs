@@ -331,7 +331,9 @@ test('replaced while running (a service reloaded): the old instance stops writin
   // A request from the recovered work conversation still counts its chain and refuses asking back.
   await assert.rejects(next.send(shared.roster.get('bia'), 'Ana', 'Volta?', { sessionId: starts[0].spec.childId }), /já volta para Ana/)
   // The replaced instance wrote nothing after it was disposed: the last state is the new one's.
-  assert.deepEqual(JSON.parse(written.get('C:/dados/pedidos.json')), { ultimo: 1, pendentes: [] })
+  const last = JSON.parse(written.get('C:/dados/pedidos.json'))
+  assert.equal(last.ultimo, 1)
+  assert.deepEqual(last.pendentes, [])
 })
 
 test('inside a work conversation, the same request still running is waited on, not answered "in progress"', async () => {
@@ -359,6 +361,25 @@ test('requests a previous run left stay in the file until they get their outcome
   assert.deepEqual(JSON.parse(written.get('C:/dados/pedidos.json')).pendentes.map((item) => item.numero), [3, 4], 'the old one is not dropped by a new write')
   finish('Ok.')
   await settle()
+})
+
+test('the board for the screen: a request running, then ended, with the turn it was asked in, the state and the start of the answer', async () => {
+  let finish
+  const { ctx, shared, ana, agents } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  agents.get('s-ana').events.push({ type: 'turn/start', data: { turn: 3 } }, { type: 'tool/call', data: { turn: 3, step: 1 } })
+  let bumps = 0
+  shared.pulse = { bump: () => bumps++ }
+  const messages = createMessages(ctx, shared, { waitMs: 10 })
+  await messages.send(ana, 'Bia', 'Pesquisa longa?')
+  const [running] = messages.board()
+  assert.deepEqual({ ...running, trabalho: typeof running.trabalho }, { numero: 1, trabalho: 'string', de: 'ana', conversa: 's-ana', turno: 3, para: 'bia', pedido: 'Pesquisa longa?', estado: 'andamento', inicio: running.inicio })
+  finish('Achei.')
+  await settle()
+  const [ended] = messages.board()
+  assert.equal(ended.estado, 'respondida')
+  assert.equal(ended.resposta, 'Achei.')
+  assert.equal(typeof ended.fim, 'string')
+  assert.ok(bumps >= 2, 'the screen is told when a request opens and when it ends')
 })
 
 test('requests still running go to a file, and the numbering continues after a restart', async () => {
@@ -459,7 +480,7 @@ test('bot_send: asks from the calling conversation, returns the answer, reports 
   const { ctx, shared, starts, agents } = setup()
   shared.messages = createMessages(ctx, shared)
   const tool = tools.botSend(shared)
-  assert.equal(await tool.execute({ para: 'Bia', mensagem: 'Cor?' }, { agent: { id: 's-ana' } }), 'Resposta de Bia:\nAzul.')
+  assert.equal(await tool.execute({ para: 'Bia', mensagem: 'Cor?' }, { agent: { id: 's-ana' } }), 'Resposta de Bia (pedido #1):\nAzul.')
   assert.equal(starts[0].spec.request.parent, agents.get('s-ana'))
   assert.match(await tool.execute({ para: 'Bia', mensagem: 'Aviso.', esperar: false }, { agent: { id: 's-ana' } }), /Entregue a Bia/)
   await assert.rejects(tool.execute({ para: 'Bia', mensagem: 'Oi' }, { agent: { id: 'session-comum' } }), /não é de um bot/)

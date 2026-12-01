@@ -6,6 +6,25 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-01
+
+Checked by unit tests and on `dsh web` 0.2.2 with a real model and two bots: the line at the end of
+the asking turn ("Mandando mensagem a …" live, then "… respondeu #k", opened with the request and the
+answer), the list ("Esperando …" and "Respondendo a …" live, then "↩ Respondeu a …") and the mark in
+the header of the bot that answered, in screenshots at 1320 and 760 px. Not checked: the live mark in
+the header while the other bot works, and the button that opens the work conversation.
+
+### Changed
+
+- **The conversation between bots is visible.** Before, one bot asking another left no sign for the
+  person, and it looked as if nothing had happened. Now the asking turn ends with a discreet line with
+  the other bot's photo ("Mandando mensagem a Bia…", then "Bia respondeu · #3"; opened: the request,
+  the answer and a button to the work conversation); the bots list shows "Respondendo a …" and
+  "Esperando …" while it runs and "↩ Respondeu a …" after; and the header of the bot that answered
+  shows a mark for a while. Nothing enters the conversation with the person.
+- `pedidos.json` also keeps the requests that ended lately (300 at most, 14 days), for the screen.
+- The answer `bot_send` returns names the request number.
+
 ## [0.4.0] - 2026-12-01
 
 Checked by unit tests (360), by an independent review of the whole change (its findings fixed,

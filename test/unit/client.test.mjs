@@ -87,7 +87,6 @@ test('apply registers the icon, the panel, the bots column, the header badge and
       ['conversation.chat.assistant-actions', 'dsh-open-bots-ouvir', 'ListenAction'],
       ['conversation.chat.turnTail', 'dsh-open-bots-midia', 'MediaStrip'],
       ['conversation.view', 'dsh-open-bots-voz', 'VoiceView'],
-      ['conversation.view', 'dsh-open-bots-cerebro', 'BrainView'],
       ['conversation.composer', 'dsh-open-bots-voz', 'VoiceComposer'],
       ['plugins.detail.section', 'dsh-open-bots-voz', 'VoiceDetailSection'],
       ['plugins.bundle.config', 'dsh-open-bots', 'VoiceConfigPage'],
@@ -234,28 +233,7 @@ test('bot second line: the start of the last message; without it, the model and 
   assert.equal(metaOf({ sessionId: '', model: null }, false), 'Sem conversa ainda · Modelo padrão')
 })
 
-test('while the brain works, a small brain comes before the status, with its meaning for whoever does not see it', () => {
-  const react = { ...fakeReact, Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) }
-  const exports = load().registered[0].factory((name) => {
-    if (name === 'react') return react
-    throw new Error(`the Client part does not ask for ${name}`)
-  })
-  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
-  const { metaOf } = exports.internals
-  const bot = { sessionId: 's1', lastMessage: { text: 'Já vi os voos.' } }
-  assert.equal(metaOf(bot, false), 'Já vi os voos.', 'without the brain working, only the status')
-  const shown = metaOf({ ...bot, brainWorking: true }, false)
-  assert.equal(shown.type, 'fragment')
-  const [mark, status] = shown.children
-  const drawn = mark.type(mark.props)
-  assert.equal(drawn.props.className, 'dob-brain')
-  assert.equal(drawn.props.title, 'O cérebro está trabalhando')
-  assert.equal(drawn.props.role, 'img')
-  assert.equal(drawn.props['aria-label'], 'Cérebro trabalhando', 'screen readers hear it')
-  assert.equal(status, 'Já vi os voos.', 'the status stays, after the brain')
-})
-
-test('bot settings: the reasoning level sits next to a chosen model, the brain has its own model and level, and a change keeps only a level the new model offers', async () => {
+test('bot settings: the reasoning level sits next to a chosen model, and a change keeps only a level the new model offers', async () => {
   const { react, render } = hookedReact()
   react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
   const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
@@ -287,38 +265,37 @@ test('bot settings: the reasoning level sits next to a chosen model, the brain h
   const levels = (select) => nodes(select.children).filter((node) => node.type === 'option').map((option) => option.props.value)
   const event = (value) => ({ currentTarget: { value } })
   // On the user's default, no level: a level belongs to a chosen model.
-  let selects = await draw({ id: 'lia', name: 'Lia', model: null, brain: null })
+  let selects = await draw({ id: 'lia', name: 'Lia', model: null })
   assert.equal(selects.filter((select) => /Raciocínio/.test(select.props['aria-label'] ?? '')).length, 0)
   // The persona has its place in the card, under its own label (0.2.6).
   assert.ok(drawn.some((node) => node.type === exports.internals.PersonaField && node.props.bot.id === 'lia'))
   assert.ok(drawn.some((node) => node.type === 'span' && node.children.join('') === 'Persona'))
-  // A chosen model that offers levels: they show next to it, with its default named; the brain too.
-  selects = await draw({ id: 'lia', name: 'Lia', model: { provider: 'ds', model: 'think', reasoningEffort: 'low' }, brain: { provider: 'ds', model: 'pro' } })
+  // A chosen model that offers levels: they show next to it, with its default named.
+  selects = await draw({ id: 'lia', name: 'Lia', model: { provider: 'ds', model: 'think', reasoningEffort: 'low' } })
   const conversation = selects.find((select) => select.props['aria-label'] === 'Raciocínio do modelo de Lia')
-  const brain = selects.find((select) => select.props['aria-label'] === 'Raciocínio do cérebro de Lia')
   assert.deepEqual(levels(conversation), ['', 'low', 'high'])
   assert.equal(conversation.props.value, 'low')
-  assert.deepEqual(levels(brain), ['', 'high', 'max'])
-  assert.equal(brain.props.value, '')
-  brain.props.onChange(event('max'))
   conversation.props.onChange(event(''))
-  // A new brain model keeps the level only if it offers it: think has no "max".
-  const brainModel = selects.find((select) => select.props.id?.endsWith('-cerebro'))
-  assert.equal(brainModel.props.value, 'ds/pro')
-  brainModel.props.onChange(event('ds/think'))
-  brainModel.props.onChange(event(''))
+  // A new model keeps the level only if it offers it: pro has no "low", think has.
+  const model = selects.find((select) => select.props.id?.endsWith('-modelo'))
+  assert.equal(model.props.value, 'ds/think')
+  model.props.onChange(event('ds/pro'))
+  model.props.onChange(event('ds/think'))
+  model.props.onChange(event(''))
   await new Promise((resolve) => setTimeout(resolve, 5))
   assert.deepEqual(JSON.parse(JSON.stringify(acts)), [
-    ['setBrainModel', { id: 'lia', model: { provider: 'ds', model: 'pro', reasoningEffort: 'max' } }],
     ['setModel', { id: 'lia', model: { provider: 'ds', model: 'think' } }],
-    ['setBrainModel', { id: 'lia', model: { provider: 'ds', model: 'think' } }],
-    ['setBrainModel', { id: 'lia', model: null }],
+    ['setModel', { id: 'lia', model: { provider: 'ds', model: 'pro' } }],
+    ['setModel', { id: 'lia', model: { provider: 'ds', model: 'think', reasoningEffort: 'low' } }],
+    ['setModel', { id: 'lia', model: null }],
   ])
   // A saved level the model does not offer is shown as it is, never as the default.
-  selects = await draw({ id: 'lia', name: 'Lia', model: null, brain: { provider: 'ds', model: 'pro', reasoningEffort: 'low' } })
-  const stale = selects.find((select) => select.props['aria-label'] === 'Raciocínio do cérebro de Lia')
+  selects = await draw({ id: 'lia', name: 'Lia', model: { provider: 'ds', model: 'pro', reasoningEffort: 'low' } })
+  const stale = selects.find((select) => select.props['aria-label'] === 'Raciocínio do modelo de Lia')
   assert.equal(stale.props.value, 'low')
   assert.deepEqual(levels(stale), ['', 'high', 'max', 'low'])
+  // No brain field in the card (0.3.0).
+  assert.equal(selects.some((select) => select.props.id?.endsWith('-cerebro')), false)
 })
 
 test('bot settings: the persona has one field for each part, the free text only when there is one, and saves what changed', async () => {
@@ -553,33 +530,6 @@ test('folder control: shows where the conversation works and, before the first m
   all = await cold.draw()
   assert.equal(textOf(button(all)), 'Pasta')
 })
-test('the header of a bot conversation shows the same small brain while it works, a struck one when the person turned it off, and nothing otherwise', () => {
-  const { react } = hookedReact()
-  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
-  const exports = load().registered[0].factory((name) => {
-    if (name === 'react') return react
-    throw new Error(`the Client part does not ask for ${name}`)
-  })
-  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
-  const { HeaderBadge } = exports.internals
-  let bot = { id: 'b1', name: 'Lia', title: 'Viagens', sessionId: 's1' }
-  const store = { subscribe: () => () => {}, getSnapshot: () => ({}), botBySession: () => bot, botForSession: () => bot, act: async () => {} }
-  const marks = (tree) => tree.children.filter((child) => child?.type?.name === 'BrainMark' && child.type().props.className === 'dob-brain')
-  assert.equal(marks(HeaderBadge({ store, sessionId: 's1' })).length, 0)
-  bot = { ...bot, brainWorking: true }
-  assert.equal(marks(HeaderBadge({ store, sessionId: 's1' })).length, 1)
-  // Turned off: a still, struck brain in the same seat, saying where to turn it on; work wins while a task ends.
-  const offMarks = (tree) => tree.children.filter((child) => child?.type?.name === 'BrainOffMark').map((child) => child.type().props)
-  assert.equal(offMarks(HeaderBadge({ store, sessionId: 's1' })).length, 0)
-  bot = { ...bot, brainMode: 'off' }
-  assert.equal(offMarks(HeaderBadge({ store, sessionId: 's1' })).length, 0, 'still working: the work shows')
-  bot = { ...bot, brainWorking: false }
-  const [off] = offMarks(HeaderBadge({ store, sessionId: 's1' }))
-  assert.deepEqual([off.className, off.role, off['aria-label']], ['dob-brain-off', 'img', 'Cérebro desligado'])
-  assert.match(off.title, /Para ligar, abra a aba Cérebro\./)
-  assert.equal(marks(HeaderBadge({ store, sessionId: 's1' })).length, 0)
-})
-
 test('voice section: where the key comes from and the sentence for each result, in simple words', () => {
   const { keySourceLabel, keyResultMessage: fromClient } = moduleOf().internals
   // The object is born in the screen's context: compares by content.
@@ -2025,193 +1975,3 @@ test('no two style blocks give the same class its own top-level look', () => {
 
 /** A value made inside the script's own context, as a plain one of this context. */
 const plain = (value) => JSON.parse(JSON.stringify(value))
-
-test('the Cérebro tab: one sentence per piece of work, quiet when nothing changed and a warning when it went wrong', () => {
-  const { brainLine } = moduleOf().internals
-  const item = (action, outcome = 'done') => ({ action, outcome })
-  assert.deepEqual(plain(brainLine({ kind: 'review', read: 3, items: [item('save'), item('correct'), item('guide', 'refused')] })), { text: 'Revisou 3 falas: guardou 1 fato, corrigiu 1 resposta e teve 1 sugestão barrada.', quiet: false, warn: false })
-  assert.equal(brainLine({ kind: 'review', read: 5, items: [item('save'), item('save'), item('supersede'), item('supersede'), item('guide')] }).text, 'Revisou 5 falas: guardou 2 fatos, deu 2 fatos por superados e deixou 1 técnica de condução.')
-  assert.equal(brainLine({ kind: 'review', read: 1, items: [item('supersede')] }).text, 'Revisou 1 fala: deu 1 fato por superado.')
-  assert.deepEqual(plain(brainLine({ kind: 'review', read: 2 })), { text: 'Revisou 2 falas: nada a guardar.', quiet: true, warn: false })
-  assert.deepEqual(plain(brainLine({ kind: 'review', read: 1, items: [item('save', 'kept')] })), { text: 'Revisou 1 fala: o que achou já estava guardado.', quiet: true, warn: false })
-  assert.equal(brainLine({ kind: 'consolidation', topic: 'trabalho', before: 6, after: 4, items: [item('merge')] }).text, 'Arrumou o tema “trabalho”: de 6 fatos para 4.')
-  assert.deepEqual(plain(brainLine({ kind: 'consolidation', topic: 'trabalho', before: 6, after: 6, items: [item('merge', 'refused')] })), { text: 'Arrumou o tema “trabalho”: 1 junção barrada.', quiet: true, warn: false })
-  assert.equal(brainLine({ kind: 'consolidation', topic: 'geral', before: 3, after: 3 }).text, 'Arrumou o tema “geral”: nada a juntar.')
-  assert.deepEqual(plain(brainLine({ kind: 'task', state: 'ready', task: 'preço do Kling hoje', ms: 41_000 })), { text: 'Tarefa pronta em 41 s: “preço do Kling hoje”.', quiet: false, warn: false })
-  assert.deepEqual(plain(brainLine({ kind: 'task', state: 'timeout', task: 'previsão', ms: 300_000 })), { text: 'Tarefa passou do tempo em 5 min 00 s: “previsão”.', quiet: false, warn: true })
-  assert.equal(brainLine({ kind: 'task', state: 'canceled', task: 'previsão', ms: 9000 }).text, 'Tarefa cancelada: “previsão”.')
-  assert.equal(brainLine({ kind: 'task', state: 'ready', task: 'Qual é a capital do Paraná. ', ms: 900 }).text, 'Tarefa pronta em 0,9 s: “Qual é a capital do Paraná”.', 'the sentence ends once')
-  assert.equal(brainLine({ kind: 'task', state: 'needs-authorization', task: 'comprar', ms: 800 }).warn, true)
-  const until = new Date(2026, 10, 25, 17, 40).getTime()
-  assert.deepEqual(plain(brainLine({ kind: 'failure', what: 'review', reason: 'fora do ar', restUntil: until })), { text: 'A revisão das falas falhou e descansa até 17:40.', quiet: false, warn: true })
-  assert.equal(brainLine({ kind: 'failure', what: 'consolidation', reason: 'x' }).text, 'A arrumação da memória falhou.')
-  assert.deepEqual(plain(brainLine({ kind: 'switch', to: 'off' })), { text: 'Você desligou o cérebro.', quiet: false, warn: false })
-  assert.equal(brainLine({ kind: 'switch', to: 'on' }).text, 'Você ligou o cérebro.')
-})
-
-test('the Cérebro tab: the proof under a line, with each thing by its name and the reason of what was barred', () => {
-  const { brainDetails } = moduleOf().internals
-  const review = plain(
-    brainDetails({
-      kind: 'review',
-      items: [
-        { action: 'save', outcome: 'done', text: 'Prefere vídeos de 20 s.', topic: 'trabalho', subject: 'duração' },
-        { action: 'supersede', outcome: 'done', id: 'f-1' },
-        { action: 'correct', outcome: 'done', subject: 'duração', wrong: 'Eram 15 s.', right: 'São 20 s.', proof: 'a pessoa disse 20' },
-        { action: 'guide', outcome: 'refused', why: 'traz frase pronta', subject: 'ritmo', when: 'só perguntou', how: 'devolver' },
-      ],
-    }),
-  )
-  assert.deepEqual(review, [
-    { outcome: 'done', label: 'Guardou', text: 'Prefere vídeos de 20 s.', pairs: [['Tema', 'trabalho · duração']] },
-    { outcome: 'done', label: 'Deu por superado', text: 'fato f-1', pairs: [] },
-    { outcome: 'done', label: 'Corrigiu', text: 'duração', pairs: [['Estava', 'Eram 15 s.'], ['O certo', 'São 20 s.'], ['Prova', 'a pessoa disse 20']] },
-    { outcome: 'refused', label: 'Barrado: técnica de condução', text: 'ritmo', pairs: [['Quando', 'só perguntou'], ['Como', 'devolver'], ['Motivo', 'traz frase pronta']] },
-  ])
-  const merged = plain(brainDetails({ kind: 'consolidation', items: [{ action: 'merge', outcome: 'done', text: 'Usa Figma e Canva.', topic: 'trabalho', from: [{ id: 'f-1', text: 'Usa Figma.' }, { id: 'f-2' }] }] }))
-  assert.deepEqual(merged, [{ outcome: 'done', label: 'Juntou em um', text: 'Usa Figma e Canva.', pairs: [['Tema', 'trabalho'], ['No lugar de', 'Usa Figma. · fato f-2']] }])
-  assert.deepEqual(plain(brainDetails({ kind: 'task', task: 'Horário.', for: 'use', summary: 'Abre às 9h.' }))[0].pairs, [['Pedido', 'Horário.'], ['Para', 'uso do próprio bot, sem contar a você'], ['Resumo', 'Abre às 9h.']])
-  assert.deepEqual(plain(brainDetails({ kind: 'task', task: 'Horário.', for: 'tell', reason: 'error: sem rede' }))[0].pairs, [['Pedido', 'Horário.'], ['Para', 'contar a você'], ['Motivo', 'error: sem rede']])
-  assert.deepEqual(plain(brainDetails({ kind: 'failure', reason: 'fora do ar' })), [{ outcome: 'refused', label: '', text: '', pairs: [['Motivo', 'fora do ar']] }])
-  assert.deepEqual(plain(brainDetails({ kind: 'review', read: 2 })), [], 'a review that found nothing has nothing to open')
-})
-
-test('the Cérebro tab: what the brain is doing now, when the review runs, days, durations and pages', () => {
-  const { brainNow, brainCadence, brainDay, brainTook, brainMerge } = moduleOf().internals
-  const idle = { working: false, reviewing: false, pending: 0, tasks: [], reviewRest: null, taskRest: null, cadence: { every: 5, afterMs: 300_000 } }
-  assert.deepEqual(plain(brainNow(null)), { text: 'O cérebro deste bot não está ligado agora.', working: false, warn: false })
-  assert.equal(brainNow(idle).text, 'Parado. Nenhuma fala desta conversa espera revisão.')
-  assert.equal(brainNow({ ...idle, pending: 1 }).text, 'Parado. 1 fala desta conversa espera a próxima revisão.')
-  assert.equal(brainNow({ ...idle, pending: 3 }).text, 'Parado. 3 falas desta conversa esperam a próxima revisão.')
-  assert.deepEqual(plain(brainNow({ ...idle, working: true, reviewing: true })), { text: 'Trabalhando agora: revisando as últimas falas.', working: true, warn: false })
-  assert.equal(brainNow({ ...idle, working: true, tasks: [{ task: 'previsão do tempo' }, { task: 'outra' }] }).text, 'Trabalhando agora numa tarefa: “previsão do tempo”, e em mais 1.')
-  const until = new Date(2026, 10, 25, 17, 40).getTime()
-  assert.deepEqual(plain(brainNow({ ...idle, pending: 2, reviewRest: { until, reason: 'x' } })), { text: 'A revisão das falas descansa até 17:40, depois de falhar duas vezes seguidas. 2 falas desta conversa esperam a volta.', working: false, warn: true })
-  assert.equal(brainNow({ ...idle, taskRest: { until, reason: 'x' } }).warn, true)
-  assert.equal(brainCadence(idle), 'A revisão roda quando a conversa descansa 5 minutos, ou a cada 5 falas.')
-  assert.equal(brainCadence({ cadence: { every: 1, afterMs: 60_000 } }), 'A revisão roda depois de cada fala.')
-  assert.equal(brainCadence(null), '')
-  // Off by the person's choice: said in words, with no cadence; a task it had started still shows as work.
-  assert.deepEqual(plain(brainNow({ ...idle, off: true })), { text: 'Desligado. O bot trabalha sozinho: o cérebro não lê nem gasta.', working: false, warn: false })
-  assert.equal(brainCadence({ ...idle, off: true }), '')
-  assert.equal(brainNow({ ...idle, off: true, working: true, tasks: [{ task: 'previsão' }] }).text, 'Trabalhando agora numa tarefa: “previsão”.')
-
-  const now = new Date(2026, 10, 25, 17, 0).getTime()
-  assert.equal(brainDay(new Date(2026, 10, 25, 0, 5).getTime(), now), 'Hoje')
-  assert.equal(brainDay(new Date(2026, 10, 24, 23, 55).getTime(), now), 'Ontem')
-  assert.equal(brainDay(new Date(2026, 10, 3, 12, 0).getTime(), now), '3 de novembro')
-  assert.equal(brainDay(new Date(2025, 11, 31, 12, 0).getTime(), now), '31 de dezembro de 2025')
-  assert.deepEqual([800, 9_940, 41_000, 125_000, -1, NaN].map((ms) => brainTook(ms)), ['0,8 s', '9,9 s', '41 s', '2 min 05 s', '', ''])
-
-  // A fresh first page comes over what the person already opened: the older pages stay under it.
-  const entry = (id, at) => ({ id, at })
-  const before = { entries: [entry('c', 3), entry('b', 2), entry('a', 1)], more: true }
-  const merged = plain(brainMerge(before, { status: null, entries: [entry('d', 4), entry('c', 3)], more: true, since: 1 }))
-  assert.deepEqual(merged.entries.map((item) => item.id), ['d', 'c', 'b', 'a'])
-  assert.equal(merged.more, true)
-  assert.deepEqual(plain(brainMerge(null, { entries: [entry('a', 1)], more: false })).entries.map((item) => item.id), ['a'])
-  assert.deepEqual(plain(brainMerge(before, { entries: [], more: false, since: null })).entries, [], 'an emptied journal shows empty')
-})
-
-test('the Cérebro tab asks its route for the conversation, and for the page before an entry', async () => {
-  const calls = []
-  const store = moduleOf().internals.createStore(async (url) => {
-    calls.push(String(url))
-    return calls.length === 3 ? reply({ error: 'esta conversa não é de um bot' }, 404) : reply({ status: null, entries: [], more: false, since: null })
-  })
-  await store.brain('s 1')
-  await store.brain('s 1', 'j-abc')
-  assert.deepEqual(calls, ['dsh-app://app/api/open-bots/brain?session=s%201', 'dsh-app://app/api/open-bots/brain?session=s%201&before=j-abc'])
-  await assert.rejects(store.brain('s-outra'), /esta conversa não é de um bot/)
-})
-
-test('the Cérebro tab turns the bot\'s brain off and on: the choice shows at once, goes to the plugin once, and a refusal changes nothing', async () => {
-  const { react } = hookedReact()
-  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
-  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
-  const document = { baseURI: 'dsh-app://app/', visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
-  const context = { window, document, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console, JSON, Promise }
-  vm.runInNewContext(source, context, { filename: 'client.js' })
-  const exports = window.entry.factory((name) => {
-    if (name === 'react') return react
-    throw new Error(`the Client part does not ask for ${name}`)
-  })
-  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
-  const { BrainView } = exports.internals
-  const nodes = (tree, found = []) => {
-    if (Array.isArray(tree)) tree.forEach((child) => nodes(child, found))
-    else if (tree && typeof tree === 'object') (found.push(tree), nodes(tree.children, found))
-    return found
-  }
-  const textOf = (node) => nodes(node).flatMap((one) => one.children.filter((child) => typeof child === 'string')).join('')
-  const idle = { working: false, reviewing: false, pending: 0, tasks: [], reviewRest: null, taskRest: null, cadence: { every: 5, afterMs: 300_000 } }
-  /** One tab on screen. The plugin keeps the mode; `refuse` makes it refuse a change. */
-  function screen({ brainMode = null } = {}) {
-    const bot = { id: 'lia', name: 'Lia', sessionId: 's1', brainMode }
-    const acts = []
-    const state = { off: brainMode === 'off', refuse: '' }
-    const store = {
-      subscribe: () => () => {},
-      botForSession: () => bot,
-      act: async (action, fields) => {
-        acts.push([action, fields])
-        if (state.refuse) throw new Error(state.refuse)
-        state.off = fields.mode === 'off'
-        return { id: fields.id }
-      },
-      brain: async () => ({ status: { ...idle, off: state.off }, entries: state.off ? [{ id: 'j-1', at: Date.UTC(2026, 10, 25, 20), kind: 'switch', to: 'off' }] : [], more: false, since: null }),
-    }
-    const one = hookedReactFor(react)
-    let tree
-    const draw = async () => {
-      await one.render((props) => (tree = BrainView(props)), { sessionId: 's1', store })
-      return nodes(tree)
-    }
-    return { acts, bot, state, draw }
-  }
-  const group = (all) => all.find((node) => node.props.className === 'dob-brainlog-switch')
-  const buttons = (all) => group(all).children.flat().filter((node) => node?.type === 'button')
-  const pressed = (all) => buttons(all).map((node) => [textOf(node), node.props['aria-pressed']])
-  const now = (all) => textOf(all.find((node) => node.props.className === 'dob-brainlog-now'))
-  const hints = (all) => all.filter((node) => node.props.className === 'dob-brainlog-hint').map(textOf)
-
-  const on = screen()
-  let all = await on.draw()
-  assert.equal(group(all).props.role, 'group')
-  assert.equal(group(all).props['aria-label'], 'Cérebro deste bot')
-  assert.deepEqual(pressed(all), [['Ligado', true], ['Desligado', false]])
-  assert.equal(now(all), 'Parado. Nenhuma fala desta conversa espera revisão.')
-  assert.deepEqual(hints(all), ['A revisão roda quando a conversa descansa 5 minutos, ou a cada 5 falas.', 'Ligado ou desligado: vale para este bot, em todas as conversas dele.'])
-  // Each state says what it does to whoever points at it, and the off one carries the struck icon.
-  assert.deepEqual(buttons(all).map((node) => node.props.title), ['Revisa as falas, arruma a memória e faz as tarefas que o bot passa.', 'Não lê e não gasta. O bot trabalha sozinho.'])
-  assert.deepEqual(buttons(all).map((node) => node.children[0].props.off === true), [false, true])
-
-  // The state already chosen: nothing is asked.
-  await buttons(all)[0].props.onClick()
-  assert.deepEqual(on.acts, [])
-
-  // Off: one request for the bot; the tab answers before the list of bots brings the change.
-  await buttons(all)[1].props.onClick()
-  all = await on.draw()
-  assert.deepEqual(JSON.parse(JSON.stringify(on.acts)), [['setBrainMode', { id: 'lia', mode: 'off' }]])
-  assert.deepEqual(pressed(all), [['Ligado', false], ['Desligado', true]])
-  assert.equal(now(all), 'Desligado. O bot trabalha sozinho: o cérebro não lê nem gasta.')
-  assert.deepEqual(hints(all), ['Vale para este bot, em todas as conversas dele. Uma tarefa que o cérebro já tinha começado termina.'], 'no cadence while it is off')
-  assert.match(textOf(all.find((node) => node.props.className === 'dob-brainlog-what')), /Você desligou o cérebro\./)
-  // The list brings it; turned on somewhere else later, the tab follows the list.
-  on.bot.brainMode = 'off'
-  all = await on.draw()
-  assert.deepEqual(pressed(all), [['Ligado', false], ['Desligado', true]])
-  on.bot.brainMode = null
-  all = await on.draw()
-  assert.deepEqual(pressed(all), [['Ligado', true], ['Desligado', false]])
-
-  // A refusal from the plugin is said, and the choice stays where it was.
-  const refused = screen()
-  all = await refused.draw()
-  refused.state.refuse = 'Bot não encontrado.'
-  await buttons(all)[1].props.onClick()
-  all = await refused.draw()
-  assert.deepEqual(pressed(all), [['Ligado', true], ['Desligado', false]])
-  assert.equal(textOf(all.find((node) => node.props.role === 'alert')), 'Não deu para atualizar agora: Bot não encontrado.')
-})

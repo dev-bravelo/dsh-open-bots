@@ -65,7 +65,7 @@ Since the owner can always start an ordinary conversation, the plugin does not f
 
 - **Which conversations:** a root conversation the person creates (not a subagent, not a child of a bot conversation, not one the roster created itself), from any entry point: "New Session", the shortcut, the blank screen, fork, Automation.
 - **When:** on `agent/created`, which the roster already listens to, so the persona, the memory, the tools, the bot's model and its permission mode are in place before the first step. The agent loop announces a new conversation with `source: "startup"` and a reopened one with `"resume"`; a reopened conversation is adopted only while it is a blank draft (no message yet), because the Harness reopens the draft it left.
-- **A draft becomes current with the person's first message.** Until then it is the bot's (in `previousSessions`) and the real conversation stays current, with its brain and its messages from other bots. An unused draft leaves the list when a newer one comes, so drafts do not pile up. A conversation that already has messages (a fork, the Automation) becomes current at once.
+- **A draft becomes current with the person's first message.** Until then it is the bot's (in `previousSessions`) and the real conversation stays current, with its messages from other bots. An unused draft leaves the list when a newer one comes, so drafts do not pile up. A conversation that already has messages (a fork, the Automation) becomes current at once.
 - **Its title:** the bot's name, which pins it, as for the conversations the roster creates. The Harness's automatic title would otherwise read, on screen, as the person renaming the bot.
 - **To which bot:** the bot whose conversation was open last, or the leader ([decision](#decisions-for-the-maintainer)). The header lets the person move the conversation to another bot.
 - **What adoption does:** the conversation joins the bot's list (`previousSessions`, or `sessionId` when it is the newest), the scope attaches, the bot's model and permission mode apply, as for any bot conversation. The folder the person picked stays.
@@ -90,7 +90,7 @@ Opening a conversation is `ctx.uiWorkspace.openSession`, as the panel does today
 **Built in slice 2 (option 1, the list only):**
 
 - **Top:** the label "Bots", the search (name or title, ignoring case and accents; Esc closes it and gives the keyboard back to its button) and "+", a new conversation with the bot that is open, or with the leader.
-- **The leader** in front, compact as in the reference: a 52 px photo with a star and "name · title"; under it only a live state (working, a failure, its brain at work), never the start of its last message. When it is the open bot, the mark hugs the photo and the name (2026-11-12: a full-width 117 px block read as out of proportion on the Desktop).
+- **The leader** in front, compact as in the reference: a 52 px photo with a star and "name · title"; under it only a live state (working or a failure), never the start of its last message. When it is the open bot, the mark hugs the photo and the name (2026-11-12: a full-width 117 px block read as out of proportion on the Desktop).
 - **Geometry of the Harness sidebar:** the column keeps the list's right padding (`--dsh-sidebar-inline-padding`), and rows are painted 3 px inside the edges (`--dsh-sidebar-paint-inset`) with 12 px corners and the photo where the Harness puts its icons (`--dsh-sidebar-row-padding`), so the open bot lines up with "Plugins" and "Bots" above.
 - **One row per bot:** a 36 px photo, "name · title", and the second line the Bots page already uses (working, "Não respondeu agora", the start of the last message, or the model).
   - Working counts any of the bot's conversations, an older one included.
@@ -124,7 +124,7 @@ On the first open in bots-only mode, a one-time card in the Bots page lists them
 
 ### Other creators
 
-- **Subagents, the brain and Agent Teams members:** children of a bot conversation; they stay inside it, as today.
+- **Subagents and Agent Teams members:** children of a bot conversation; they stay inside it, as today.
 - **Routines** (planned module): every routine belongs to a bot. Until then, a conversation the Automation creates is adopted like any other.
 
 ## Experience
@@ -204,11 +204,7 @@ The column the plugin draws speaks plain Portuguese and never shows the Harness'
 
 - **Host:** `roster.js` (adoption, a conversation in a folder, moving a conversation to another bot), `api.js` (routes for the list and the card), `archive.js` (reused as is).
 - **Interface:** `client.js` (the bots column in `sidebar.workspaces` or `sidebar`, the header with the folder chip and the "Conversas" menu, the folder choice, the one-time card).
-- **Not touched by this front, but affected:** the brain, the model and the permission modules work on the bot's **current** conversation only (`bot.sessionId`). The older conversations now stay the bot's, with persona and tools, but:
-  - the brain ignores their exchanges and resets when the current conversation changes (`brain.js`, the state follows `bot.sessionId`);
-  - changing the bot's model or mode reaches only the current one.
-
-  The rule to settle with the brain's work, before phase 2: **the bot is the identity, the conversation is the unit of work**, with the brain's state per conversation (the board already is). Those files belong to the brain's work; this front does not change them.
+- **Not touched by this front, but affected:** the model and the permission modules work on the bot's **current** conversation only (`bot.sessionId`). The older conversations now stay the bot's, with persona and tools, but changing the bot's model or mode reaches only the current one. The rule: **the bot is the identity, the conversation is the unit of work**.
 - **Untouched and unaffected:** memory, voice, media and messages (messages go to the current conversation, as before).
 
 ## Phases

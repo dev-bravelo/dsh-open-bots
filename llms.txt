@@ -2,23 +2,19 @@
 
 > A DeepSeek Harness plugin that gives the Harness lasting bots: each has its own name, photo,
 > persona, method, memory, voice and model, changes by conversation ("from now on your name is
-> Ana"), and runs on any model in the user's catalog. Behind each bot, a hidden brain subagent
-> follows the conversation: it searches ahead, leaves fact notes and, for guiding roles
-> (therapist, teacher, coach), conduct notes the bot applies in its own words without mentioning
-> the brain. It also offers dictation, a voice per bot and live voice conversations with the
+> Ana"), and runs on any model in the user's catalog. Bots talk to each other and hand long work to
+> a Harness subagent. It also offers dictation, a voice per bot and live voice conversations with the
 > user's own speech service. Keys are referenced by name from the Harness vault and never asked
 > for in a chat. The interface and the text sent to models are in Brazilian Portuguese for now.
 
 ## Start here
 
-- [README.md](README.md): what it does, the brain, voice, responsible use, requirements,
+- [README.md](README.md): what it does, voice, responsible use, requirements,
   step-by-step installation, configuration, credentials, where data lives, compatibility
 - [AGENTS.md](AGENTS.md): mandatory rules for AI agents and contributors (no secrets, no personal
   data, English only, only plugin APIs, no breakage on Harness updates, simplicity)
 - [docs/architecture.md](docs/architecture.md): modules, data, flows, prompt and cache, the
   `bot_*` tools, security rules, package and tests
-- [docs/brain.md](docs/brain.md): the brain: board, triage, tasks, the resident brain, guiding
-  roles, budgets and fallback
 - [docs/memory.md](docs/memory.md): memory layers, the fact, saving rules and search
 - [docs/voice-mode.md](docs/voice-mode.md): dictation, speech, the live voice conversation loop
 

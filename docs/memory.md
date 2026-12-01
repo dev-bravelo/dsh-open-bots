@@ -37,7 +37,7 @@ that something was stored. Two more marks appeared the same day:
 1. **The persona is identity and conduct, not memory.** Every fact goes to the record.
 2. **The plugin hands the fact to the bot.** The bot does not have to guess that it exists.
 3. **Nothing supersedes automatically.** The model says which fact replaces which; the plugin
-   informs and does not lock (the same stance as the [brain](brain.md)).
+   informs and does not lock.
 4. **A fact has an origin and a status.** Without them there is no way to judge a contradiction.
 5. **`bot` is the default scope; `usuario` is the exception,** for a rule all bots must follow,
    with a recorded reason.
@@ -60,15 +60,16 @@ Everything is plain text under the data root, `<Harness home>/open-bots/` (`~/.d
   interpolation, and its text does not change while nothing changes, so the provider's prompt
   cache keeps working. Text beyond the cut is dropped with a note asking for a summary. The
   README's "profile" is this persona.
-- **Superseded, not deleted, by the brain:** the brain's `memoria_esquecer` marks a fact as
-  `superado` (it leaves the contexts and the search, and writing `ativo` in the file brings it
-  back); only the bot's `bot_memory_forget`, on a request, deletes the line.
+- **Superseded facts from before 0.3.0:** the brain used to mark a fact as `superado` instead of
+  deleting it. Such a line stays out of the contexts and the search, and writing `ativo` in the file
+  brings it back. Since 0.3.0 nothing writes `superado`; the bot's `bot_memory_forget`, on a request,
+  deletes the line.
 - **Rules and lessons** live in the `regras` topic (how the person wants to be treated, and what the
-  bot learned from its mistakes, written by the brain or the bot). They come first in every context,
+  bot learned from its mistakes, written by the bot). They come first in every context,
   in their own block ("Regras e lições ... valem sempre"), as asks and not as information: in the
   whole memory, before the topics; above the whole-memory size, **all of them while they fit in
   6,000 characters** (`RULES_CHARS`), in the order they were written, and the word search does not
-  repeat them (2026-11-11, [brain direction](brain.md#direction-2026-11-11)). The room was 1,500
+  repeat them (2026-11-11). The room was 1,500
   characters until 2026-11-25: in one installation a bot with 15 rules (3,953 characters) received 4
   per message and broke rules it had been taught that were not in that message; with 6,000 it
   receives the 15, and the memory it gets per message went from 1,962 to 4,651 characters. When
@@ -106,42 +107,36 @@ One line per fact:
 | date | the day it was saved |
 | text | one sentence, in the user's words |
 | `f-3k9q2a` | the id: `f-` and eight characters; `bot_memory_forget` finds a fact by it |
-| `origem` | where it came from: `c-<first 8 hex digits of the conversation id>`, `cerebro` when the brain saved it, `migrado` for a line from before this format |
+| `origem` | where it came from: `c-<first 8 hex digits of the conversation id>`, `cerebro` when the brain saved it (before 0.3.0), `migrado` for a line from before this format |
 | `assunto` | the axis of comparison, one or two words in the user's words; it feeds the search and the similar-fact check |
 | `ativo` / `superado` | only `ativo` enters the prompt, the search and `bot_memory_recall` |
 
 - The parser reads a line without the new fields as `ativo`, origin `migrado`, empty subject.
   `;` and `)` are removed from field values.
 - **Sizes, and no refusal for size** (since 2026-11-24). A fact's line holds up to 400 characters, and
-  a topic about 30,000 of active facts, `registro/perfil.md` included (superseded lines do not count,
-  since 2026-11-12). Neither refuses a save any more. In the session logs of one installation, the two
-  refusals appeared 33 times against 375 successful saves, and each one was a fact cut short or lost,
-  the brain's included: its review dropped a refused item without telling anyone.
+  a topic has no size. Until then a longer fact and a topic past 30,000 characters were refused: in
+  the session logs of one installation, the two
+  refusals appeared 33 times against 375 successful saves, and each one was a fact cut short or lost.
   - **A text longer than a line is kept whole.** The whole text goes to `registro/corpo/<id>.md`,
     as it came, and the line holds its beginning, cut at a sentence or a word and closed with `…`,
     with the marker `corpo` among its fields. The search reads the whole text; the turn receives the
     line, with a note that the whole text comes with `bot_memory_recall` and the id; forgetting the
     fact deletes both. The body file comes first on a save, so a stop in the middle leaves a body
     without a line, never a line without its text; a body deleted by hand leaves the line.
-  - **A topic past its size takes the fact** and is left due for the brain's consolidation at the
-    bot's next rest (`mais` in `consolidacao.json`). Only the save that crosses the size does that:
-    a topic the consolidation could not shrink is not sent back to it at every save. The user's
-    layer has no consolidation yet: there, crossing the size only logs a warning.
-  - **What a consolidation does with them.** A fact with a body is not offered to it (it rewrites
-    lines from what it reads, and would drop the body), and a merge longer than a line is refused.
+  - **A topic has no size limit** and nothing tidies it (decision of 2026-12-01, when the brain and
+    its consolidation left in 0.3.0). Above the whole-memory size the turn receives the search, so a
+    large topic costs no more per message.
   - **The similar-fact check** compares a text longer than a line by subject only: against a long
     text, almost any short fact shares enough words.
   - The only refusals left are an empty text, a wrong layer or scope, and anything that looks like
     a secret.
 - **One file per topic name:** a topic whose name differs from an existing one only by accents or
   case goes to the existing file (2026-11-12; a bot had two files for the same topic).
-- **The archive:** after a consolidation by the brain, the superseded facts of that topic move to
-  `registro/arquivo/<topic>.md`, outside every context and search; a line is brought back by copying
-  it to the topic file as `ativo`.
+- **The archive from before 0.3.0:** the brain's consolidation moved superseded facts to
+  `registro/arquivo/<topic>.md`, which nothing reads; a line is brought back by copying it to the
+  topic file as `ativo`.
 - **No duplicates:** the same text (ignoring accents and case) already active in the same file is
   not saved again; the answer returns the existing id.
-- **`superado` is written only by the brain** (its review, its tasks' `memoria_esquecer` and its
-  consolidation, since 2026-11-11); the bot's own tools save and forget. See [brain.md](brain.md).
 
 ## Small memory goes in whole
 
@@ -160,7 +155,7 @@ While the active memory of the bot and the user together fits in **6,000 charact
   dates and ids. Over the limit, the turn falls back to the search below. `fullChars: 0` turns
   the whole-memory path off, to measure the search alone.
 - **The text is identical on every message** while nothing is saved. The Harness joins all dynamic
-  contexts (this one, the brain's notes, plugin notices) into one block and puts it into the
+  contexts (this one, plugin notices) into one block and puts it into the
   conversation again only when the block changes (the "runtime context" projection in the
   `dsh-agent-loop` code of 0.2.1-rc.3). So the whole memory enters once; the cost is one new copy
   per saved fact or plugin notice, until the conversation is compacted. The 6,000-character
@@ -225,8 +220,6 @@ turn's context.
   delivered per message.
 - **It is a dynamic context** (`open-bots:memoria`, order 300, after the Harness's own contexts at
   100 to 210), not part of the persona, so the persona's cache is untouched.
-- **The brain reads the same memory** without taking the next turn's facts away from the bot: its
-  read looks (`peek`) and does not mark facts as delivered.
 
 `bot_memory_recall` stays for a directed search: the same search, up to 20 results, with id,
 scope and topic.
@@ -271,7 +264,7 @@ is information, not a request.
 **Scope.** `alcance: usuario` without a reason falls back to `bot`, and the answer says so.
 Shared memory is the exception.
 
-**Similar facts.** In an early trial of the brain, a conversation saved "the user is vegetarian"
+**Similar facts.** In an early trial run (2026-11-03), a conversation saved "the user is vegetarian"
 four times in different words, and refusing identical text caught none of them. Now
 `bot_memory_write` first looks for an active fact the bot already sees that says almost the same
 thing: the same subject (ignoring accents and case), or at least two meaningful words in common
@@ -281,7 +274,7 @@ precisa gravar; se é outro fato ou mudou, chame de novo com o mesmo texto e ele
 "Similar to a fact already saved: … If it is the same, no need to save; if it is another fact or
 it changed, call again with the same text and it is saved."). Sending the same text again saves
 it, so the plugin informs and the model decides. The memory remembers the last 200 warned texts
-per bot and origin. The brain goes through the same check with origin `cerebro`.
+per bot and origin.
 
 A fact that changed is saved as a new fact; the old one stays active until `bot_memory_forget`
 removes it. Marking it `superado` is planned.
@@ -334,6 +327,9 @@ In the trial run on 2026-11-02, whole memory answered 28 of 28 and the search al
 
 ## Review against real use and the research (2026-11-12)
 
+> **Historical record.** Written while the plugin had a brain; the brain, its consolidation and its
+> archive left in 0.3.0 (2026-12-01). The current behavior is in the sections above.
+
 Read-only measurement of the memory on this machine (6 bots and the user's layer, plugin 0.2.0
 with the brain), with the code of `memory.js` and `facts.js`, compared with what agent-memory
 research reports. Bot ids and private contents stay out; the numbers are what matter.
@@ -364,14 +360,14 @@ multi-session reasoning, temporal reasoning, knowledge updates, abstention), and
 expansion improving temporal recall by about 7 to 11%. Mem0 (Chhikara et al., 2025): for each new
 fact, the similar memories are retrieved and the model decides add, update, delete or nothing. Zep
 and Graphiti (2025): facts with a validity window, invalidated instead of deleted. Letta's
-sleep-time compute and Anthropic's memory consolidation, as in [the brain's direction](brain.md):
+sleep-time compute and Anthropic's memory consolidation, as in the brain's direction (`docs/brain.md`, removed in 0.3.0, in the Git history):
 the reorganization happens while the conversation rests, over the stored memory, not only the
 latest exchanges.
 
 **Directions.** The maintainer left the choices to the plugin's author (2026-11-12). In order:
 (1) in sleep time, the brain consolidates a whole topic of the bot that grew: contradictions and
 duplicates superseded, a day's log turned into the current state, the file kept under its limit
-([the brain's consolidation](brain.md#consolidation-of-a-topic)); done in code, measured in its
+(the brain's consolidation); done in code, measured in its
 trial (30 facts to 20 with nothing lost, in six runs on two models), not yet installed. (5) With it, the size limit counts only the active facts, the superseded
 facts of a consolidated topic move to an archive file, and a new topic whose name differs from an
 existing one only by accents or case goes to the existing file. (2), first part, done: the rules
@@ -404,6 +400,5 @@ would show whether the bot saved.
 
 ## Out of scope
 
-A turn layer, session files with an expiry, automatic supersession (except the brain's, since
-2026-11-11, in [brain.md](brain.md)), a `forcar` (force) option in
+A turn layer, session files with an expiry, automatic supersession, a `forcar` (force) option in
 the secret filter, a memory panel before the bridge, and migration by script.

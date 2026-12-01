@@ -27,13 +27,13 @@ The plugin does not choose the environment, does not manage it and does not know
 
 | Layer | What it holds | Where it lives |
 |---|---|---|
-| **Core** | The mechanics true for every bot: identity, memory, the brain, permission, bot-to-bot messages | The shared rules and the modules of each mechanic |
+| **Core** | The mechanics true for every bot: identity, memory, permission, bot-to-bot messages | The shared rules and the modules of each mechanic |
 | **Role** | The conduct and method of one kind of work, as data of the bot | The bot's record and files, never the shared rules or the code |
 | **Budget** | One policy that gives every size limit that depends on the model, from the model's context window | One module; the others ask it |
 | **Language** | Neutral keys in the structure; the text shown to the person and to the model in one table per language | One table; code compares keys, never displayed text |
 | **Adapters** | Providers and the Harness, each declaring what it supports | One module per provider or contract |
 
-A piece that needs a condition (the brain is on, a voice service is set, the bot is the leader) says the condition, and is sent or offered only when it holds.
+A piece that needs a condition (a voice service is set, the bot is the leader) says the condition, and is sent or offered only when it holds.
 
 ## The entry question
 
@@ -59,7 +59,6 @@ The real case that led to the rule is still written next to it, with the date an
 
 **Budget.**
 - One module answers "how much fits" for every limit that depends on the model.
-- There are two windows: the conversation model's (persona, memory, board) and the brain model's (review, consolidation). They can be different models.
 - The window comes from the Harness model catalog. When the catalog does not give it, today's numbers apply, so no bot gets worse.
 - A limit with a reason that is not the model stays a fixed number, with the reason in its comment: the definition of a fact, the size of a file a person edits, protection against a stalled provider.
 - A limit that is the person's spending is a setting.

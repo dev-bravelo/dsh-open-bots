@@ -810,5 +810,5 @@ Harness 0.2.1-rc.3 (`@deepseek-ai` packages):
 - the microphone and the absence of a CSP in the app's `main.js`.
 
 Related documents: [architecture.md](architecture.md) for modules, prompt and cache;
-[brain.md](brain.md) for the hidden subagent; [memory.md](memory.md) for how the transcribed
+[memory.md](memory.md) for how the transcribed
 speech reaches the memory search.

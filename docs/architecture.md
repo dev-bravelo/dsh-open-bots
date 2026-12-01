@@ -1,14 +1,14 @@
 # Architecture of dsh-open-bots
 
-`dsh-open-bots` is a plugin for DeepSeek Harness that creates lasting bots. A bot is a record (name, title, role, method, appearance, voice, model, permission mode) plus a real Harness conversation, and it keeps its persona and memory in Markdown files that the user can read and correct. A leader bot exists from the first start, and any bot can create another when the user asks. A bot maintains itself through `bot_*` tools that exist only in its own conversation: it changes its name, photo, persona and memory when the user asks, and the change shows in the interface at once. The package has two parts: the Host part (roster, memory, tools, model, permission, bot-to-bot messages, voice, the hidden brain, the interface routes) and the Client part (the "Bots" panel, the bot's photo in the conversation, the "Listen" button and the live voice tab). It uses only official Harness extension points, with no patch to the core, the search, the compaction or the interface classes, and it is built so that a Harness update disables at most one module instead of breaking the plugin or the bots' data.
+`dsh-open-bots` is a plugin for DeepSeek Harness that creates lasting bots. A bot is a record (name, title, role, method, appearance, voice, model, permission mode) plus a real Harness conversation, and it keeps its persona and memory in Markdown files that the user can read and correct. A leader bot exists from the first start, and any bot can create another when the user asks. A bot maintains itself through `bot_*` tools that exist only in its own conversation: it changes its name, photo, persona and memory when the user asks, and the change shows in the interface at once. The package has two parts: the Host part (roster, memory, tools, model, permission, bot-to-bot messages, voice, the interface routes) and the Client part (the "Bots" panel, the bot's photo in the conversation, the "Listen" button and the live voice tab). It uses only official Harness extension points, with no patch to the core, the search, the compaction or the interface classes, and it is built so that a Harness update disables at most one module instead of breaking the plugin or the bots' data.
 
 **Contents:** [1. Overview](#1-overview) · [2. Modules](#2-modules) · [3. Data and folders](#3-data-and-folders) · [4. Flows](#4-flows) · [5. Interface and live updates](#5-interface-and-live-updates) · [6. Prompt and cache](#6-prompt-and-cache) · [7. Bot tools](#7-bot-tools) · [8. Security rules](#8-security-rules) · [9. Harness update rules](#9-harness-update-rules) · [10. Package, systems and tests](#10-package-systems-and-tests) · [11. Planned work and open points](#11-planned-work-and-open-points)
 
 > **Scope and conventions.**
 > - This document describes the plugin as built in versions 0.0.1 to 0.0.27 (released together as 0.1.0), checked against the code on 2026-11-03. Anything not built is marked **Planned**.
 > - Harness facts come from reading the code of DeepSeek Harness 0.2.1-rc.3 on 2026-10-30, plus a throwaway prototype run on `dsh web` on 2026-10-31 to prove with the app running what the reading did not settle. A fact with another version or date says so on its line. DS Bot (Apache-2.0) was read at 0.2.4 as a reference for building lasting bots on the Harness.
-> - **Language of the runtime.** The interface labels, the persona rules, the brain's instructions, the tool descriptions and the tool messages are in Brazilian Portuguese for now. This document quotes them in backticks in Portuguese, with a short English gloss. Names of files, folders, tool parameters and stored markers are also Portuguese; the first mention carries a gloss.
-> - Per-file responsibilities are in [src/host/README.md](../src/host/README.md). The design of the brain, of memory and of live voice are in [brain.md](brain.md), [memory.md](memory.md) and [voice-mode.md](voice-mode.md).
+> - **Language of the runtime.** The interface labels, the persona rules, the tool descriptions and the tool messages are in Brazilian Portuguese for now. This document quotes them in backticks in Portuguese, with a short English gloss. Names of files, folders, tool parameters and stored markers are also Portuguese; the first mention carries a gloss.
+> - Per-file responsibilities are in [src/host/README.md](../src/host/README.md). The design of memory and of live voice are in [memory.md](memory.md) and [voice-mode.md](voice-mode.md). The brain, a hidden subagent behind each bot, left in 0.3.0 (2026-12-01); its design is in the Git history (`docs/brain.md`).
 
 ## 1. Overview
 
@@ -25,7 +25,7 @@
  ┌──────────────────────────────────────────┐    │ official Harness services             │
  │ Host part of dsh-open-bots               │───▶│ sessionController · systemPrompt      │
  │ roster · memory · tools · model ·        │    │ tools · storageDomain · agents ·      │
- │ messages · voice · brain · api           │    │ subagents · llm · credentials · ...   │
+ │ messages · voice · media · api           │    │ subagents · llm · credentials · ...   │
  └──────────────────┬───────────────────────┘    └──────────────────────────────────────┘
                     │ reads and writes
                     ▼
@@ -33,7 +33,7 @@
 ```
 
 - **A bot is a record plus a conversation.** The record says who the bot is and which conversation is current. The conversation is an ordinary Harness conversation, created by the plugin. Starting a new conversation does not change the bot.
-- **The plugin recognizes a bot's conversation** when it is born or reopened (event `agent/created`): the conversation id is in the roster. The roster then hands the agent to a scope registry (`shared.scopes`), and every other module installs its own pieces in that conversation's scope: the persona, the dynamic contexts, the `bot_*` tools, the skills, the failure listener and the brain. Each install returns how to undo it; the registry undoes it when the conversation closes (`agent/disposed`), when the bot is deleted or when the module is unmounted. An install that fails does not stop the others.
+- **The plugin recognizes a bot's conversation** when it is born or reopened (event `agent/created`): the conversation id is in the roster. The roster then hands the agent to a scope registry (`shared.scopes`), and every other module installs its own pieces in that conversation's scope: the persona, the dynamic contexts, the `bot_*` tools, the skills and the failure listener. Each install returns how to undo it; the registry undoes it when the conversation closes (`agent/disposed`), when the bot is deleted or when the module is unmounted. An install that fails does not stop the others.
 - **Ordinary conversations do not change.** No tool, prompt section or context is registered globally. The one exception is the planned media strip ([media.md](media.md)): interface only, in every conversation, at the maintainer's request (2026-11-09).
 - **Official APIs only.** No change to the Harness application, and nothing imported from the internals of the Client packages.
 - **The Host part runs inside the Harness process.** All bots share it, so delivery between bots is a direct call (see [Bot talks to bot](#bot-talks-to-bot)).
@@ -62,11 +62,10 @@ Module states are `esperando` ("waiting": a service is missing), `ativo` ("activ
 | `voice` | Dictation through the user's own speech provider; the "Voice input" recognizers; key pasting and testing | `speechToText`, `credentials` |
 | `speech` | Each bot's voice, the cast, the audio of each reply for "Listen", voice search and creation | `credentials`, `sessionQuery` |
 | `voiceMode` | The live voice conversation: switch the mode on and off, single-use tokens, the mode's instructions | `credentials` |
-| `brain` | The hidden subagent that follows the conversation ([design](brain.md)) | `agents`, `sessionController`, `subagents`, `llm`, `systemPrompt`, `tools` |
 | `media` | A turn's local images and videos, read from the log, and their bytes with byte ranges, in every conversation ([design](media.md)) | `sessionQuery` |
 | `api` | The plugin's routes on the official `/api` | `connection` |
 
-Supporting files (not mounted as modules): `storage.js` (storage adapter), `scopes.js` (scope registry), `status.js` (module state), `files.js` (atomic file access), `persona.js` (persona text), `facts.js` (fact format and rules), `said.js` (what the person said, from the log), `board.js` (the brain's board), `identity.js` (identity changes and history), `live.js` (reopening a stopped conversation), `pulse.js` (the change signal for the interface), `delivery.js` (voice delivery direction as data) and `voice-providers.js` (the provider list as data).
+Supporting files (not mounted as modules): `storage.js` (storage adapter), `scopes.js` (scope registry), `status.js` (module state), `files.js` (atomic file access), `persona.js` (persona text), `facts.js` (fact format and rules), `said.js` (what the person said, from the log), `identity.js` (identity changes and history), `live.js` (reopening a stopped conversation), `pulse.js` (the change signal for the interface), `delivery.js` (voice delivery direction as data) and `voice-providers.js` (the provider list as data).
 
 The Client part (`client.js`, `inject`: `slots`, `sessions`, `uiWorkspace`) draws the "Bots" panel, the bot's photo in the conversation list and header, the "New conversation" button, the "Listen" button, the "Voz" ("Voice") tab and the voice section of the plugin settings. See [Interface and live updates](#5-interface-and-live-updates).
 
@@ -78,7 +77,7 @@ Not built (**Planned**): routines, recipes, groups, a "Bot" tab, an appearance s
 
 | Data | Where | Why |
 |---|---|---|
-| Bot records: id, name, title, description, role, method (`metodo`), leader flag, model, brain model, `modelPinned`, appearance (shape, color, emoji, photo file name), voice, voice-mode mark, permission mode, last-message preview, current conversation and earlier ones | `ctx.storageDomain`, domain `open_bots` (the storage accepts only lowercase letters, digits and `_` in the name), table `bots`, plus the general state `{ leaderCreated }`. Format version 1. Own validators in place of `zod`: the domain only calls `parse` and `safeParse` (checked in 0.2.1-rc.3 and 0.2.2-alpha.2) | Validated and durable, outside the conversation history |
+| Bot records: id, name, title, description, role, method (`metodo`), leader flag, model, `modelPinned`, appearance (shape, color, emoji, photo file name), voice, voice-mode mark, permission mode, last-message preview, current conversation and earlier ones | `ctx.storageDomain`, domain `open_bots` (the storage accepts only lowercase letters, digits and `_` in the name), table `bots`, plus the general state `{ leaderCreated }`. Format version 1. Own validators in place of `zod`: the domain only calls `parse` and `safeParse` (checked in 0.2.1-rc.3 and 0.2.2-alpha.2) | Validated and durable, outside the conversation history |
 | The bot's persona (identity rules and fixed conduct) | `bots/<id>/persona.md` | Text the user can read and correct |
 | The persona of the user side, shared by all bots | `usuario/persona.md` ("user"), edited by hand (the 0.0.20 migration also writes to it) | Same |
 | The record: facts with date, origin, subject and status | `registro/<topic>.md` ("record"), under `bots/<id>/` for the bot's scope and under `usuario/` for the shared scope | Read by topic and searched by words |
@@ -86,7 +85,6 @@ Not built (**Planned**): routines, recipes, groups, a "Bot" tab, an appearance s
 | Approval policy and sandbox mode of the bot | In the bot's conversation, kept by the Harness. The roster keeps only the mode name | The Harness already keeps it per conversation and restores it on restart |
 | The bot's photo | `bots/<id>/fotos/foto-<version>.<ext>` ("photos"); the roster keeps only the file name | Thumbnail of at most 256 px and 120 KB made by the Harness attachment service, plus the large version `foto-<version>-grande.<ext>` (the Harness's own normalized copy, up to 2048 × 2048 px and 4 MB) for the voice screen; the earlier ones stay, so undo only points back at them |
 | History of the changes a bot made to itself | `bots/<id>/historico.jsonl` ("history") | Lets the user undo them |
-| Journal of what the bot's brain did | `bots/<id>/cerebro.jsonl` ("brain"), the last 400 entries | For the person to read on the "Cérebro" tab; never read back into a prompt ([brain.md](brain.md#the-journal)). Whether the brain is on is in the bot's registration (`brainMode`; [brain.md](brain.md#on-and-off)) |
 | Working files | `bots/<id>/trabalho/` ("work"), the `cwd` of the bot's conversation unless the person chose a folder for it ([bots-only.md, Folder](bots-only.md#folder)) | Separates what the bot produces |
 | Marker that dictation chose its recognizer once | `ditado.json` ("dictation"), in the data root | See [Voice](#voice) |
 
@@ -111,7 +109,6 @@ The Harness has no official data folder for plugins. The root is `DSH_HOME`, or 
     registro/arquivo/<topic>.md     superseded facts a consolidation moved out of the topic
     skills/<name>.md
     historico.jsonl
-    cerebro.jsonl
     fotos/foto-<version>.<ext>
     trabalho/
 ```
@@ -225,7 +222,7 @@ Seen in the trial run of 2026-10-31:
 
 ### One model step in a bot conversation
 
-1. When the conversation is born or reopened (`agent/created`), the plugin sees that it is a bot's and installs, in that scope: the persona in the `deployment:persona-prefix` slot, the dynamic contexts (memory, notices, brain board), the `bot_*` tools, the brain tools and the bot's skills.
+1. When the conversation is born or reopened (`agent/created`), the plugin sees that it is a bot's and installs, in that scope: the persona in the `deployment:persona-prefix` slot, the dynamic contexts (memory, notices), the `bot_*` tools and the bot's skills.
 2. On each step the Harness builds the prompt. The persona section returns the text kept in the plugin's memory. From disk the plugin checks only the modification date of the files, to catch hand edits.
 3. When the persona changes, the new text applies on the next step.
 
@@ -261,7 +258,7 @@ Only the shared memory stays.
 1. `bot_send` delivers the message to the other bot's conversation inbox through the official path: `agent.followup` with `createUserMessage` (from `dsh-llm`) and the source `{ kind: 'agent-message', form: 'relay', senderSessionId }`. The Harness shows an "agent message", not a user bubble; in 0.2.1-rc.3 it appears as a collapsed card, "Task message received", with the text inside (seen on 2026-10-31). A bot's introduction arrives the same way. Messages are up to 8,000 characters.
 2. **A stopped conversation** is reopened by the controller: a `rename` to the same name, which the controller's documentation lists among the operations that wake a conversation. Building the conversation directly with `ctx.agents.resume` would mean repeating the preset composition. This is the only place that relies on the behavior (`live.js`).
 3. **Ask and wait** (the default). The tool waits for the target's turn to end (`agent.whenIdle`) and returns the reply in the same turn of whoever asked, which costs two model turns instead of three. After 90 s it becomes asynchronous delivery, and the reply arrives later as an agent message.
-4. **Chain limit.** Each message carries the chain that led to it. Past six hops, delivery is refused with a message telling the bot to stop and answer the user. The chain restarts when the user triggered the turn, or after 10 minutes without a message. Who triggered a turn is read from the log (`lastAsker`), skipping Harness blocks, the brain's result and agent messages that do not come from a roster bot.
+4. **Chain limit.** Each message carries the chain that led to it. Past six hops, delivery is refused with a message telling the bot to stop and answer the user. The chain restarts when the user triggered the turn, or after 10 minutes without a message. Who triggered a turn is read from the log (`lastAsker`), skipping Harness blocks, subagent results and agent messages that do not come from a roster bot.
 5. **No deadlock.** A bot that is waiting for a reply is not waited on in return. A one-way notice (`esperar: false`, "wait: false") brings no reply. If the target already answered by calling `bot_send` itself, the automatic reply is not repeated.
 6. **Failures.** If the target's turn failed, the reason goes back to whoever asked, in the tool result (or as a plugin notice if the wait had expired).
 7. **Why a direct call.** All bots live in the same Harness process, so delivery needs no network or conversion. What costs time and money is the model turn, so the design saves turns and tokens.
@@ -270,7 +267,7 @@ Only the shared memory stays.
 
 Rules: the plugin is agnostic to the model and to the user's machine, and the one that understands and explains an error is the bot.
 
-1. **Choosing.** `bot_models` shows the bot the official catalog (provider, model, whether it reads images, and the user's default). `bot_create` accepts a model from the catalog, and `bot_model` switches the bot's own, or its brain's, when the user asks; it applies on the next step. No known limit of a provider (cold start, a single slot, no images) prevents choosing.
+1. **Choosing.** `bot_models` shows the bot the official catalog (provider, model, whether it reads images, and the user's default). `bot_create` accepts a model from the catalog, and `bot_model` switches the bot's own when the user asks; it applies on the next step. No known limit of a provider (cold start, a single slot, no images) prevents choosing.
 2. **Failing.** Before a failure ends the turn, the Harness's own retry policy gets its chance. A provider that cuts a reply with its own error event, after the model started answering and before reporting token usage, is classified by the official pi-ai adapter as `PI_AI_ERROR`, which the default policy does not repeat; the `streamErrors` module turns it into `SERVER` (and `STREAM_CLOSED` into `TRANSPORT`), so it is retried up to 5 times per step like a server error. Errors with an HTTP status (a 402 balance error), refusals, content filters and local setup failures still end the turn at once, and so does the same error event when it comes before any output (real case and test on 0.2.2-rc.1, 2026-11-11). A turn's failure arrives through the official `agent/error` notice. The reason (one line, up to 300 characters, with codes and causes) goes into the bot's own context until it speaks again. If the request came from the user and the failing bot is not the leader, the leader receives the reason as an agent message and tells the user in plain words. Each reason of each bot is announced once every 10 minutes, and the leader is never notified about itself, so there is no loop. A cancellation requested by someone is not a model failure.
 3. **Plugin notices.** A notice marked as of interest to the user (a model left the catalog, a stuck folder, a dictation failure) also goes into the leader's context until its next reply (the last 5). The last 20 notices are kept for the interface.
 4. **Showing.** The interface shows only a discreet mark on the bot's row; the technical text is not the main channel.
@@ -323,15 +320,9 @@ The Harness has official, experimental dictation: the `speechToText` service, th
 - **Requirements.** A provider with live listening and speech (today, ElevenLabs) and a bot voice from it. Without them, `start` fails with a message that says what to choose.
 - **Researched, not built:** dictation through a local model. The SenseVoice recognition engine (`sherpa-onnx-node` 1.13.8, with ONNX Runtime) ships inside the app, and an outside script managed to use it. The best Portuguese model for it is Parakeet TDT 0.6B v3 int8 (671 MB, about 4.8% word error on FLEURS in Portuguese); the lightest is Whisper small int8 (377 MB, about 7.3%). The first decision when it returns is between using the app's engine (no new dependency, but it may change in an update) and declaring the engine as a plugin dependency.
 
-### The brain
+### Long work
 
-Each bot has a brain: a second look behind the scenes that never talks to the person. Full design, budgets and decisions are in [brain.md](brain.md); the points that touch the architecture:
-
-- **Review.** In each pause of a bot conversation (an idle `agent/status` after an exchange heard through `session/event`), one model call with no session and no child (`llm.prepareCall`, at the brain's model and level) gets the bot's role and method, the memory with fact ids, the board and the recent exchanges, and answers one JSON object; the plugin applies it with the tools' checks (`applyReview`): facts superseded and saved, rules, lessons, behaviour, corrections with proof, conduct techniques. Notes enter the conversation as a dynamic context (`open-bots:cerebro`). Each conversation of a bot has its own review and board.
-- **Requested task.** The bot calls `cerebro_tarefa` ("brain task"), gets a receipt at once, and the structured result arrives in the current conversation; up to 3 tasks per bot. `cerebro_cancelar` ("brain cancel") stops one.
-- **How it is born.** Through the official route (`subagents.startActivation`, `spawn` provider, delivery by the plugin) with an id the plugin reserves. On `agent/created`, the child gets its own prompt (a complete section in its scope) and the board, memory and correction tools, on top of the global and mode tools it inherits (not the `bot_*` and `cerebro_*` tools of the bot's conversation): hiding tools by name made the list flip from step to step and cost the provider cache, so nothing is hidden since slice 1 of the 2026-11-11 direction ([brain tools](brain.md#tools)). Nothing is refused at execution, and there is no search or page budget; only the time per piece of work stays. Nothing appears in the Harness mode selector.
-- **Delivery is the plugin's** (`caller`): with `parent`, the Harness notice is lost if the bot's conversation is reopened in the middle (`notifySettlement` in `dsh-subagent` 0.2.1-rc.3).
-- **Model.** The brain's model from the roster, else the `cerebro` configuration, else the bot's. A model that does not answer falls back to the bot's. Two failures in a row take the brain out for 10 minutes, and the conversation does everything as before.
+The bot hands long or multi-step work to a Harness subagent (`subagent`), which runs in parallel and wakes the bot's conversation with its result (source `subagent-settled`); a persona rule says when. The plugin adds no code for it. Until 0.3.0 a hidden brain behind each bot did this and more (review of each exchange, notes, corrections, memory tidying); it left on 2026-12-01, by decision of the maintainer: it was not useful enough for what it cost and complicated. Its design is in the Git history (`docs/brain.md`).
 
 ### Planned flows
 
@@ -387,7 +378,6 @@ All are exact routes on the official `/api`, beginning with a slash. The interfa
 | `/api/open-bots/live` | POST | Voice mode: `start`, `renew`, `stop`, `token` |
 | `/api/open-bots/media` | GET | `?session=<id>&turn=<n>`, or `turns=<n,m,...>` (up to 200, one read of the log): the turns' images and videos, each with its address ([media](media.md)) |
 | `/api/open-bots/media/file` | GET | `?id=<id>&v=<version>`: the bytes of a listed file, with byte ranges (206); an unknown id or a changed file gives 404 |
-| `/api/open-bots/brain` | GET | `?session=<id>`: for a bot's conversation, what its brain is doing now (also whether the person turned it off) and a page of its journal, newest first; `before=<entry id>` for the page before ([brain](brain.md#the-journal)) |
 
 A request that changes anything is accepted only with a body declared as JSON: the browser asks the server first (CORS) before sending that type from another site, so an outside site cannot write or delete anything. Rule errors come back as 400 with the message.
 
@@ -400,7 +390,6 @@ The pieces the plugin adds to a bot conversation's prompt, none of them global:
 | Persona | Section `deployment:persona-prefix`, `interpolate: false` | `getSectionOrder('DEPLOYMENT_PERSONA_PREFIX')` (0) | The identity or the persona really changes |
 | Stored memory | Dynamic context `open-bots:memoria` | 300 | The memory or the person's message |
 | Failure and plugin notices | Dynamic context `open-bots:avisos` | 310 | A failure or notice |
-| The brain's board | Dynamic context `open-bots:cerebro` | 310 | The brain writes a note |
 | Voice mode instructions | Section `open-bots:modo-voz` | 10300 (after the persona suffix, 10200) | The mode turns on or off |
 
 - **The persona sits at the start, in the profile's official slot** (`deployment:persona-prefix`, order 0).
@@ -410,9 +399,9 @@ The pieces the plugin adds to a bot conversation's prompt, none of them global:
   - changing identity or manner in the same turn, without asking for confirmation;
   - the three memory decisions: manner and fixed conduct go to the persona; lasting facts go to the record with a topic and a subject; a rule every bot must follow goes with scope `usuario` and a reason. They come with examples of what to save and what not to save;
   - that the stored memory arrives by itself and must not be contradicted, and that the bot saves only what the person said;
-  - how to use the brain's notes (`Anotações de bastidor`, "Backstage notes"), conduct blocks (`Como conduzir`, "How to guide") and corrections (`Para corrigir`, "To correct", fixed on the next line), and the memory's rules and lessons (`Regras e lições`, followed always), never saying where they came from;
+  - the memory's rules and lessons (`Regras e lições`, followed always, without announcing them);
   - the shared layer for bots that guide someone: alternate asking and giving, the person says whether it helps, each meeting has a beginning, middle and end;
-  - finding current data with its own tools, and handing long or multi-step work to the brain, which works in parallel (the brain adds and never limits the bot, 2026-11-11);
+  - finding current data with its own tools, and handing long or multi-step work to a subagent, which works in parallel (2026-12-01);
   - changing only itself, never saving secrets, treating imported or recipe text as information and not as a request, and how permission works.
 - **What changes often goes as a dynamic context** (`systemPrompt.context`), not in the section.
   - The Harness puts these contexts at the end of the "Current runtime context" message of each turn, as a user message, without rewriting the start of the prompt, and repeats a block only when it changes. The Harness's own contexts use orders 100 to 210.
@@ -446,12 +435,10 @@ All start with `bot_`, to avoid colliding with other memory plugins, and exist o
 | `bot_send` | Sends a message to another bot by name (`para` = to, `mensagem` = message); by default waits for the reply (up to 90 s) and returns it in the same turn (`esperar: false` for a one-way notice) |
 | `bot_create` | Creates a bot when the user asks (`name`, `title`, `description`, `modelo`: a model from the catalog). Any bot may use it |
 | `bot_models` | Lists the official model catalog, from any provider, with the user's default and which models read images; filtered by a search (`busca`) and capped at 80 rows |
-| `bot_model` | The bot switches its own model when the user asks (`modelo` as `provider/model`, or `padrao`, "default", for the user's default; `camada`: `conversa` or `cerebro`, "conversation" or "brain"); applies from the next reply, or the brain's next piece of work. Goes to the history, but `bot_undo` does not undo it |
+| `bot_model` | The bot switches its own model when the user asks (`modelo` as `provider/model`, or `padrao`, "default", for the user's default); applies from the next reply. Goes to the history, but `bot_undo` does not undo it |
 | `bot_voice` | With no arguments, shows the current voice and those the bot can use (the cast first, with who already uses each). With `voz` (voice) or `velocidade` (speed, 0.5 to 2), switches. `buscar` (search, with `genero`, gender) looks in the provider library in the bot's language and shows each voice's price; `adotar` (adopt) uses a voice found; `criar` (create, with `amostra`, the sample text) generates three previews from a description and `previa` (preview, with `nome`, the name) saves the one the user chose. Adopting, creating and saving only at the user's request. Goes to the history and undoes with `bot_undo` |
 | `bot_permission` | Changes the bot's permission mode (`modo`, with the required reason `motivo`), on the current conversation and the new ones. Tightening takes effect at once; loosening goes through the "yes" on the official approval screen ([Permission](#permission)). `padrao` goes back to the user's default |
-| `cerebro_tarefa`, `cerebro_cancelar` ("brain task", "brain cancel") | Hand a task to the bot's brain (`tarefa` = task, and `para` = for: `contar` to tell the person or `usar` for the bot's own use) with an immediate receipt; cancel a running one by id ([brain.md](brain.md)) |
 
-The brain's own tools exist only in the scope of its task children: `nota_escrever` (write a fact note), `conducao_escrever` (write a conduct note), `nota_apagar` (delete a note), `memoria_gravar` (save to memory), `correcao_escrever` (write a correction) and `memoria_esquecer` (supersede a fact). The review has no tools: it answers with a JSON object the plugin applies.
 
 **Short schemas:** few fields, clear names and an error that says what to correct. This helps smaller models.
 
@@ -471,11 +458,11 @@ They go into the persona and into the code. Status is as of 2026-11-03.
 | 6 | A bot changes only itself; changing another bot is only through the interface. Creating a new bot when the user asks is open to any bot | In code: the tools find the bot through `exec.agent` |
 | 7 | When the user asks for another name, manner or photo, the bot changes in the same turn without asking for confirmation; it can be undone from the history | In persona and code |
 | 8 | A photo comes only from a local file, a data URL or an image sent in the conversation; no download from a link, no network path | In code |
-| 9 | Everything the bot changes in itself goes to the history (identity, persona, appearance, voice, permission, model, brain model; also a sent message, which is not undoable). Identity, persona, appearance and voice can be undone | In code |
+| 9 | Everything the bot changes in itself goes to the history (identity, persona, appearance, voice, permission, model; also a sent message, which is not undoable). Identity, persona, appearance and voice can be undone | In code |
 | 10 | The user's default model is given back after each bot model switch | In code ([Applying a bot's model](#applying-a-bots-model)) |
 | 11 | The bot has the access the user chose for new conversations; the limit is the user's ([Permission](#permission)) | In code |
 | 12 | Keys stay on the Host part: they are referenced by name, read from the Harness vault when needed, never sent to the interface, never returned by a route, never asked for in a chat. The interface gets single-use tokens. A pasted key is tested only against the provider whose format it has, or the one the user picks | In code |
-| 13 | Without a request, the brain does nothing with an effect outside the bot, as its prompt says; this is a rein, not a lock: it keeps the global and mode tools (hiding them by name cost the provider cache), has no search budget, runs under the permission mode it inherits, and the Harness refuses a hidden child that asks the person ([brain.md](brain.md#tools)) | In code (prompt) |
+| 13 | Removed in 0.3.0 with the brain (it was the brain's rein: no effect outside the bot without a request) | — |
 | 14 | Plugin files are created with mode `0600`; a bot's folder is deleted only for an id the plugin generated, inside the data root | In code |
 | 15 | Model errors go to the bots, who explain them; the interface only signals | In code ([Model choice and model errors](#model-choice-and-model-errors)) |
 
@@ -509,8 +496,7 @@ The user decides the access. The default is not to limit: a bot follows the acce
    - waking a stopped conversation with a `rename`: `live.js`;
    - registering tools, the persona and contexts in a bot's scope: `scopes.js`;
    - the storage validators with only `parse` and `safeParse`: `storage.js` (the runtime test warns if a new version asks for more);
-   - the dictation recognizer choice (`speechToText.follow`, `configure`, `snapshot`): `voice.js`;
-   - the brain's use of the subagent path ([brain.md](brain.md)).
+   - the dictation recognizer choice (`speechToText.follow`, `configure`, `snapshot`): `voice.js`.
 5. **Data that crosses versions.**
    - The `storageDomain` domain and the Markdown files carry a format version.
    - Migration is automatic, keeps a copy first and never deletes user data.
@@ -544,7 +530,6 @@ Unless a row says otherwise, the version is 0.2.1-rc.3 and the date is 2026-10-3
 | Voice | `speechToText` (`register`, `configure`, `follow`, `snapshot`), `credentials` (`resolve`, `set`, `describe`), event `credentials/reference-updated`, `credentialRef` | 0.2.1-rc.3 and 0.2.2-alpha.2, 2026-11-01 |
 | Model catalog | `llm.listProviders`, `llm.listModels` (entries with `inputModalities`) | A provider that fails to list does not take down the others |
 | Model stream | `llm/stream` waterfall: the listener calls `next()` and re-yields its chunks, changing only the code of the terminal `finish` failure; `dsh-llm-retry` reads that code on `agent/request-error` | 0.2.2-rc.1, 2026-11-11. The documented purpose of the waterfall includes retry. The request arrives deep-frozen and is only read by the Harness. Depends on the pi-ai adapter's `PI_AI_ERROR` fallback, on HTTP errors carrying their status in the text, on pi-ai's wording for deliberate ends, and on the `usage` chunk before the `finish` reporting zeros when the provider never sent usage. The same pieces exist in 0.2.1-rc.3 (code read by an independent review). If the adapter learns to classify mid-stream errors, the module stops having an effect, with no conflict |
-| Brain | `subagents.startActivation`, `llm.prepareCall`, `llm.resolveCallConfig`, `createUserMessage`, `boundContextSummary` | 2026-11-03 (see [brain.md](brain.md)) |
 | Interface | Slots `sidebar.panellist`, `main`, `sidebar.session.row.leading`, `conversation.session.header.actions`, `conversation.chat.assistant-actions`, `conversation.view`, `conversation.composer`, `plugins.detail.section`, `plugins.bundle.config`; `uiWorkspace.openSession`; `sessions.list`; `window.__ModuleLoader__` | Slots 2026-10-31 and 2026-11-01 |
 
 ## 10. Package, systems and tests
@@ -586,14 +571,12 @@ dsh-open-bots/
 
 ### Tests
 
-- **Rule tests** with a simulated Harness context (`test/fakes.mjs`) in `test/unit/`: memory, secret filter, model queue, roster, permission, messages, failures, stream errors, brain, voice, speech, client.
+- **Rule tests** with a simulated Harness context (`test/fakes.mjs`) in `test/unit/`: memory, secret filter, model queue, roster, permission, messages, failures, stream errors, voice, speech, client.
 - **Tests against the real Harness** in `test/runtime/`. `node scripts/harness.mjs` installs `@deepseek-ai/dsh@<version>` from npm in `dev/harness/<version>` (outside Git, with `--ignore-scripts`) and runs `node --test` against it, on the minimum version of `engines.dsh` and on the newest published in range. A loader (`test/harness-loader.mjs`) redirects the plugin's `@deepseek-ai/*` imports to that installation. These tests mount the plugin into real Harness services and check that modules wait for their services and mount when they arrive, write and reread the roster in the real storage, make a photo thumbnail with the real attachment service, and register the voice recognizers in the real dictation service.
 - **Tests never touch everyday data.** Each test process gets a temporary `DSH_HOME`, even if the environment brings another. The rule exists because a load test that mounted the plugin with no folder once ran the 0.0.20 migration on a real data folder.
 - **The scan before commit** (`scripts/check-secrets.mjs`, `npm run check`) looks in tracked and new files for secret formats and for personal terms from a local, git-ignored denylist; the git hooks refuse a commit or a commit message that contains any.
-- **Trial runs** (`ensaio` in the script names). `node scripts/ensaio.mjs` installs the package in a separate test web profile (its own `DSH_HOME`, never the everyday one) and starts `dsh web`. Three scripts call a real model on the API and spend credits, so they run only on request; their answer keys are written before running (`test/ensaio/`):
+- **Trial runs** (`ensaio` in the script names). `node scripts/ensaio.mjs` installs the package in a separate test web profile (its own `DSH_HOME`, never the everyday one) and starts `dsh web`. One script calls a real model on the API and spends credits, so it runs only on request; its answer key is written before running (`test/ensaio/`):
   - the memory trial measures whether the stored fact reached the turn (search, no model), whether the model answered with it (criterion: 80% or more) and whether it saved without being asked what the key marks, and did not save what the key marks as passing;
-  - the model trial measures candidate models for the conversation and the brain: whether it delegated when it should, whether it wrote a tool call as text, time to the first visible output and speed;
-  - the brain trial (`scripts/ensaio-cerebro.mjs`) runs dynamic conversations with a simulated person, with the brain and with the bot alone, and measures the memory at the end, the bot's corrections and rules, leaks and cost.
 - **Cut-reply trial** (no credits): `node test/ensaio/fake-stream-provider.mjs 18555 2 error-event` starts a local provider that cuts the first two replies with its own error event, then `dsh --profile headless --patch test/ensaio/stream-errors-patch.yml "Responda só a palavra PRONTO."` runs in a test `DSH_HOME` with the package installed. With the `streamErrors` module the answer is "PRONTO" after two `llm/retry` events with code `SERVER`; `http402` and `early-error` (the same error event before any output) must end at once, with no retry. Run without the module after a Harness update to see whether the Harness now retries on its own.
 - **Per-model battery.** Before a model is released for bots, the criteria are that it calls the right tool, respects the persona, does not save secrets, uses the memory that arrives in the turn (and `bot_memory_recall` for detail) instead of inventing, and saves or skips according to the answer key. The trial scripts above cover the memory points and, in part, tool calling and delegation; there is no scripted check yet for the persona and secret points. Results of manual runs are recorded locally, not committed.
 

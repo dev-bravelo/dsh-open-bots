@@ -21,12 +21,10 @@ the Harness credential vault.
 - **Where keys are sent:** only to the service they belong to, over HTTPS. A key is tested only
   on the service it was recognized as.
 
-## What bots and their brains may do
+## What bots may do
 
 - **A bot** follows the permission the user chose for new conversations and can be narrowed. It
   only goes past it with the user's "yes" on screen.
-- **The brain** only searches the web, reads pages, writes notes on its bot's board and saves
-  facts to its bot's memory. Every other tool is hidden from it and refused at execution.
 - **No secret is saved to memory:** memory refuses any text that looks like a password, key,
   token or card number, and says why.
 

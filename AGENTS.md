@@ -7,13 +7,12 @@ with a habit or a default, the rule here wins.
 ## 1. What this repository is
 
 `dsh-open-bots` is a plugin for **DeepSeek Harness**: Host and Client parts in one package. It
-gives the Harness lasting bots with their own name, photo, persona, memory, voice and model, each
-with a hidden brain that follows the conversation.
+gives the Harness lasting bots with their own name, photo, persona, memory, voice and model.
 
 - **Before you start:** read [docs/architecture.md](docs/architecture.md). It is the source of
   the design: modules, data, flows, prompt and cache, the `bot_*` tools, security rules, package
-  and tests. The brain is in [docs/brain.md](docs/brain.md), memory in
-  [docs/memory.md](docs/memory.md), live voice in [docs/voice-mode.md](docs/voice-mode.md).
+  and tests. Memory is in [docs/memory.md](docs/memory.md), live voice in
+  [docs/voice-mode.md](docs/voice-mode.md).
 - **Public repository:** everything committed here may be read by anyone, forever, including
   through git history and forks.
 
@@ -71,7 +70,7 @@ with a hidden brain that follows the conversation.
 index.js          entry of the Host part: mounts one sub-plugin per module
 client.js         entry of the Client part (the interface)
 cordis.patch.yml  mounts the Host part in the profile
-src/host/         Host modules (roster, model, prompt, memory, tools, brain, voice, api, ...)
+src/host/         Host modules (roster, model, prompt, memory, tools, voice, api, ...)
 src/client/       notes about the interface
 src/shared/       what both parts use, such as the data folders
 test/unit/        unit tests

@@ -51,7 +51,7 @@ Why models fail today:
 - in the bot's text: Markdown images and links, paths between `< >`, inside inline code or on their own;
 - in the files the turn delivered with `present`;
 - in tool results, such as a script that prints the paths it saved;
-- in messages delivered into the conversation: from another bot or the brain's task (the plugin's own), and the Harness's subagent results (`subagent-settled`) and background job notices (`tool-jobs`, which carry the job's output).
+- in messages delivered into the conversation: from another bot (the plugin's own; also a brain task result in a conversation from before 0.3.0), and the Harness's subagent results (`subagent-settled`) and background job notices (`tool-jobs`, which carry the job's output).
 
 The Client Definition only knows turn numbers and asks the Host part for one turn's media list; it never sends a path.
 

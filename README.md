@@ -3,34 +3,30 @@
 Lasting bots for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Each bot
 outlives the conversation and has its own name, photo, persona, memory, voice and model. You
 configure it by talking to it ("from now on your name is Ana", "be more direct", "use this
-photo"), and it runs on any model in your Harness catalog, open-weight models included. Behind
-each bot, a hidden **brain** follows the conversation and prepares what will help: it looks things
-up before you ask, and, when the bot plays a guiding role (therapist, teacher, coach), it leaves the
-bot techniques of that craft to apply in its own words.
+photo"), and it runs on any model in your Harness catalog, open-weight models included.
 
 > **Status: 0.1.0, the first public release.** Tested on DeepSeek Harness 0.2.1-rc.3, Desktop
 > and `dsh web`, on Windows. macOS is expected to work (no native modules, no shell commands) but
 > was not tested. See [Compatibility](#compatibility) and [CHANGELOG.md](CHANGELOG.md).
 >
-> **Language:** the interface and the text the bots receive (persona rules, the brain's
-> instructions, tool messages) are in Brazilian Portuguese for now, and the bots are tuned for
+> **Language:** the interface and the text the bots receive (persona rules, tool messages) are in
+> Brazilian Portuguese for now, and the bots are tuned for
 > conversations in Portuguese. The code, docs and comments are in English.
 
 ## Contents
 
 1. [What it does](#what-it-does)
-2. [The brain](#the-brain)
-3. [Voice](#voice)
-4. [Responsible use](#responsible-use)
-5. [Requirements](#requirements)
-6. [Installation](#installation)
-7. [Configuration](#configuration)
-8. [Credentials](#credentials)
-9. [Where your data lives](#where-your-data-lives)
-10. [Compatibility](#compatibility)
-11. [Development](#development)
-12. [Credits](#credits)
-13. [License](#license)
+2. [Voice](#voice)
+3. [Responsible use](#responsible-use)
+4. [Requirements](#requirements)
+5. [Installation](#installation)
+6. [Configuration](#configuration)
+7. [Credentials](#credentials)
+8. [Where your data lives](#where-your-data-lives)
+9. [Compatibility](#compatibility)
+10. [Development](#development)
+11. [Credits](#credits)
+12. [License](#license)
 
 ## What it does
 
@@ -44,48 +40,16 @@ bot techniques of that craft to apply in its own words.
 
   Each bot has its own memory, plus a memory about you that every bot reads.
 - **A light, live panel.** A **Bots** panel in the sidebar shows each bot's photo, name and live
-  state, with its settings (photo, model and reasoning level, the brain's model and level,
-  permission, voice, leader, delete). "New conversation" is always in sight on each bot and at the
-  top of its conversation. A small brain shows next to the bot while its brain is working. The panel opens at once with
-  the last saved list and updates by itself.
+  state, with its settings (photo, model and reasoning level, permission, voice, leader, delete).
+  "New conversation" is always in sight on each bot and at the top of its conversation. The panel
+  opens at once with the last saved list and updates by itself.
 - **Permissions under your control.** A bot follows the access you chose for new conversations,
   and you can narrow it. To go past it, the bot asks for your "yes" on screen.
 - **Bots talking to bots.** A bot asks another one and gets the answer in the same turn.
+- **Long work in parallel.** A bot hands long or multi-step work to a Harness subagent and keeps
+  talking; the result comes back into the conversation.
 - **Errors explained by the bot.** When a model fails (quota, missing key, unknown model), the bot
   explains it to you in plain words in its next answer, and the panel shows a discreet mark.
-
-## The brain
-
-Each bot has a brain: a hidden subagent that follows the conversation as a second look, without
-ever talking to the person. What it does reaches the bot through the memory and as notes on a
-**board** that the bot reads before each answer, and the bot uses them as things it already knows.
-The brain adds to the bot and never limits it: the bot keeps working with its own tools.
-
-- **Keeps the memory and the rules up to date.** It saves what lasts, corrects or removes a fact
-  that changed, and turns how the person wants to be treated, and the lessons from the bot's
-  mistakes, into rules the bot follows in every conversation.
-- **Corrects the bot.** When the bot's last answer had an error, the brain leaves the right answer,
-  and the bot fixes it on its next line, in its own words.
-- **Covers the gaps.** Tell the bot about a trip and the brain looks up what the bot did not bring,
-  like the weather and things to do; hesitate between two products and it looks up prices and specs.
-- **Guides by craft.** When the bot plays a guiding role (therapist, teacher, coach, mentor), the
-  brain leaves the technique of that craft for the moment, as an intent ("ask for the concrete
-  scene, let the person choose where to start"), never as a ready-made line. The bot applies it in
-  its own words and never mentions the brain.
-- **Tasks on request.** When something needs current data, the bot hands it to the brain as a
-  task, says it will look, and tells the person when the result arrives.
-- **Cheap when idle.** A quick question to the model decides whether an exchange needs any work
-  at all. Only then does the brain start, and it stays for the rest of the conversation, receiving
-  each new exchange instead of a new brain being started every time (renewed after 30 exchanges or
-  20 minutes without one).
-- **Nothing to configure.** The brain uses the bot's own model. To change it, ask the bot ("use
-  the Nemotron for your brain"); it applies to the brain's next piece of work.
-- **No limits on its tools.** The brain has the same global tools as the conversation and no cap
-  on searches; its prompt says that without a request it never acts outside the bot, and it never
-  talks to the person. If it fails twice in a row, it rests for 10 minutes and the bot carries on
-  alone, as it would without a brain.
-
-The design is in [docs/brain.md](docs/brain.md).
 
 ## Voice
 
@@ -107,8 +71,8 @@ The design is in [docs/voice-mode.md](docs/voice-mode.md).
 
 ## Responsible use
 
-- **A bot is not a professional.** Bots can take on roles like therapist or coach, and the brain
-  helps them guide a conversation, but they are language models: they make mistakes, and they are
+- **A bot is not a professional.** Bots can take on roles like therapist or coach, but they are
+  language models: they make mistakes, and they are
   not a substitute for a licensed professional. Do not rely on them in a crisis; look for local
   emergency services or a crisis line.
 - **You choose the models.** The plugin adds no content filter of its own; what a bot says depends
@@ -119,8 +83,7 @@ The design is in [docs/voice-mode.md](docs/voice-mode.md).
 ## Requirements
 
 - DeepSeek Harness `>=0.2.1-rc.3 <0.3.0-0` (Desktop or `dsh web`).
-- At least one chat model configured in the Harness. The brain's web search uses the Harness's
-  web search tool.
+- At least one chat model configured in the Harness.
 - For voice (optional): a key for one of the services above, or your own server.
 
 ## Installation
@@ -187,13 +150,10 @@ Everything works without configuration. Optional settings go in your profile's p
         intensity: natural      # sparse, natural or rich; `off: true` turns them off
         extra:                  # your own tags, by name
           shy: "[timid, hesitant]"
-    cerebro:                    # a model for every bot's brain (default: each bot's own model)
-      provider: <provider id>
-      model: <model id>
 ```
 
-`<Harness home>` is `~/.dsh`, or `$DSH_HOME` when set. A bot's own brain model, chosen by talking
-to it, wins over `cerebro`. `home` sets another data folder (default `<Harness home>/open-bots`).
+`<Harness home>` is `~/.dsh`, or `$DSH_HOME` when set. `home` sets another data folder (default
+`<Harness home>/open-bots`). A `cerebro` entry from before 0.3.0 is ignored.
 
 ## Credentials
 
@@ -223,12 +183,14 @@ Everything stays in `<Harness home>/open-bots/` on the machine where the Harness
 | `bots/<id>/registro/` | the bot's facts, one file per topic |
 | `usuario/persona.md`, `usuario/registro/` | what every bot knows about you |
 | `bots/<id>/historico.jsonl` | identity changes, so they can be undone |
-| `bots/<id>/cerebro.jsonl` | what the bot's brain did, and each time the person turned it on or off, shown on the "Cérebro" tab of its conversation |
 | `bots/<id>/fotos/` | the bot's photo, with earlier ones kept for undo |
 
-The brain's board lives in memory, for the current conversation only. The conversations
-themselves are ordinary Harness sessions. What leaves your machine: the requests to the model
-provider of each bot and of its brain, the brain's web searches through the Harness, and audio and
+Left by versions before 0.3.0 and no longer read: `bots/<id>/cerebro.jsonl` (the brain's journal),
+`bots/<id>/consolidacao.json` and `registro/arquivo/` (facts the brain tidied away). You can delete
+them.
+
+The conversations themselves are ordinary Harness sessions. What leaves your machine: the requests
+to the model provider of each bot, the web searches the bots make through the Harness, and audio and
 text to the voice service you configured.
 
 ## Compatibility

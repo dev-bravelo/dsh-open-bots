@@ -275,6 +275,92 @@ test('after a restart, each request left running gets its one outcome: lost, or 
   assert.equal(agents.get('s-ana').received.length, 2, 'only once')
 })
 
+test('the asking turn stopped during the wait: the outcome still arrives, once, later', async () => {
+  let finish
+  const { ctx, shared, ana, agents } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  const controller = new AbortController()
+  const asking = createMessages(ctx, shared, { waitMs: 60_000 }).send(ana, 'Bia', 'Longo?', { signal: controller.signal })
+  await settle()
+  controller.abort()
+  // At once, not at the end of the wait: the tool call that asked is already gone.
+  const result = await Promise.race([asking, new Promise((resolve) => setTimeout(() => resolve({ outcome: 'ficou esperando' }), 1000))])
+  assert.equal(result.outcome, 'recibo')
+  finish('Pronto.')
+  await settle()
+  assert.equal(agents.get('s-ana').received.length, 1)
+})
+
+test('a bot deleted while its work conversation is still being born: no error, and the request ends as interrupted', async () => {
+  const { ctx, shared, ana, disposed } = setup()
+  const start = ctx.subagents.startActivation
+  let release
+  ctx.subagents.startActivation = (spec) => new Promise((resolve) => (release = () => resolve(start(spec))))
+  const messages = createMessages(ctx, shared, { waitMs: 1000 })
+  const asking = messages.send(ana, 'Bia', 'Oi?')
+  await settle()
+  assert.doesNotThrow(() => messages.forgetBot('bia'))
+  release()
+  assert.deepEqual(await asking, { outcome: 'interrompida', target: 'Bia', answer: '', reason: 'Bia foi apagado', number: 1 })
+  assert.equal(disposed.length >= 1, true)
+})
+
+test('replaced while running (a service reloaded): the old instance stops writing and hands over; the new one gives the single outcome', async () => {
+  const written = new Map()
+  const files = { read: (file) => written.get(file.replaceAll('\\', '/')) ?? '', write: async (file, text) => written.set(file.replaceAll('\\', '/'), text) }
+  let finish
+  const { ctx, shared, ana, agents, starts } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  const old = createMessages(ctx, shared, { waitMs: 60_000, root: 'C:/dados', files })
+  const asking = old.send(ana, 'Bia', 'Longo?')
+  await settle()
+  old.dispose()
+  assert.equal((await asking).outcome, 'recibo', 'the wait is cut: the next instance delivers')
+  assert.deepEqual(shared.messagesHandover.map((item) => [item.numero, item.saltos]), [[1, 1]])
+  const work = agents.get(starts[0].spec.childId)
+  work.status = 'idle'
+  work.whenIdle = () => new Promise((resolve) => (work.idleNow = resolve))
+  const next = createMessages(ctx, shared, { root: 'C:/dados', files })
+  assert.equal(shared.messagesHandover, undefined)
+  await next.recover()
+  // The old instance's late delivery is skipped; the new one reads the work conversation's last text.
+  finish('Pronto.')
+  work.events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Pronto.' }] } } })
+  work.idleNow()
+  await settle()
+  const received = agents.get('s-ana').received.map((input) => input.content[0].text)
+  assert.deepEqual(received, ['Resposta de Bia ao pedido #1 (bot):\n\nPedido: Longo?\n\nPronto.'])
+  // A request from the recovered work conversation still counts its chain and refuses asking back.
+  await assert.rejects(next.send(shared.roster.get('bia'), 'Ana', 'Volta?', { sessionId: starts[0].spec.childId }), /já volta para Ana/)
+  // The replaced instance wrote nothing after it was disposed: the last state is the new one's.
+  assert.deepEqual(JSON.parse(written.get('C:/dados/pedidos.json')), { ultimo: 1, pendentes: [] })
+})
+
+test('inside a work conversation, the same request still running is waited on, not answered "in progress"', async () => {
+  let finish
+  const { ctx, shared, bia, starts } = setup({ work: (_text, spec) => (spec.request.parent.id === 's-ana' ? 'Ok.' : new Promise((resolve) => (finish = resolve))) })
+  const messages = createMessages(ctx, shared, { waitMs: 10 })
+  await messages.send(shared.roster.get('ana'), 'Bia', 'Pergunte à Cris.')
+  const work = starts[0].spec.childId
+  const first = messages.send(bia, 'Cris', 'Prazo?', { sessionId: work })
+  await settle()
+  const again = messages.send(bia, 'Cris', 'Prazo?', { sessionId: work })
+  finish('Sexta.')
+  assert.equal((await first).answer, 'Sexta.')
+  assert.equal((await again).answer, 'Sexta.')
+})
+
+test('requests a previous run left stay in the file until they get their outcome', async () => {
+  const written = new Map([['C:/dados/pedidos.json', JSON.stringify({ ultimo: 3, pendentes: [{ numero: 3, trabalho: 'w-x', de: 'ana', conversa: 's-ana', para: 'bia', pedido: 'P' }] })]])
+  const files = { read: (file) => written.get(file.replaceAll('\\', '/')) ?? '', write: async (file, text) => written.set(file.replaceAll('\\', '/'), text) }
+  let finish
+  const { ctx, shared, ana } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  const messages = createMessages(ctx, shared, { waitMs: 10, root: 'C:/dados', files })
+  await messages.send(ana, 'Bia', 'Novo?')
+  await settle()
+  assert.deepEqual(JSON.parse(written.get('C:/dados/pedidos.json')).pendentes.map((item) => item.numero), [3, 4], 'the old one is not dropped by a new write')
+  finish('Ok.')
+  await settle()
+})
+
 test('requests still running go to a file, and the numbering continues after a restart', async () => {
   const written = new Map([['C:/dados/pedidos.json', JSON.stringify({ ultimo: 41, pendentes: [] })]])
   const files = {

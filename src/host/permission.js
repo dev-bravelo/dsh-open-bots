@@ -30,6 +30,19 @@ export function createPermission(ctx) {
     return (SANDBOX_RANK[spec.sandbox] ?? 0) * 2 + (spec.approval === 'never' ? 1 : 0)
   }
   const policyOf = (session) => ctx.approval.overrideOf(session) ?? ctx.approval.config?.policy ?? 'ask'
+  /**
+   * The session's sandbox: the last `sandbox/mode` record in its log (the Harness writes each switch as
+   * that one event), else the sandbox of its named mode; undefined when neither says (then tightening
+   * is the safe side).
+   */
+  const sandboxOf = (session) => {
+    const events = session?.snapshotEvents?.() ?? []
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i]?.type === 'sandbox/mode' && SANDBOX_RANK[events[i].data?.mode] !== undefined) return events[i].data.mode
+    }
+    const name = presets.current(session)
+    return choices().includes(name) ? presets.resolve(name).sandbox : undefined
+  }
   const target = (mode) => mode ?? presets.defaultPreset
 
   const service = {
@@ -67,13 +80,22 @@ export function createPermission(ctx) {
     },
     live: (bot) => Boolean(bot.sessionId && ctx.agents.get(bot.sessionId)),
     /**
-     * A work conversation inherits the mode of the conversation that asked; a bot the user left more
-     * limited never works there with more than its own mode (plan R5, 2026-12-01). Never loosens.
+     * A work conversation inherits the sandbox of the conversation that asked, and the Harness fixes
+     * its approval at "never" (a delegated child asks no one). A bot the user left more limited never
+     * works there with a wider sandbox than its own mode's (plan R5, 2026-12-01): only the sandbox is
+     * tightened, never loosened, and the approval is left as the Harness set it. The inherited state
+     * often matches no named mode ("custom"), so the sandbox is read from the session's own record.
      */
     narrowWork(agent, bot) {
       if (!bot?.permission || !choices().includes(bot.permission)) return false
-      if (rank(bot.permission) >= rank(presets.current(agent.session))) return false
-      presets.set(agent.session, bot.permission)
+      const wanted = presets.resolve(bot.permission).sandbox
+      const now = sandboxOf(agent.session)
+      if (now !== undefined && (SANDBOX_RANK[wanted] ?? 0) >= (SANDBOX_RANK[now] ?? 0)) return false
+      // The Harness's own write path for a session's sandbox (setSandboxMode in dsh-sandbox-policy) is
+      // exactly this one event, through the public session append. Importing that package to call it
+      // would load its whole dependency tree with the plugin (on 2026-12-01 it did not even load in the
+      // minimum supported Harness of the tests), and a failed import takes every module down.
+      agent.session.append('sandbox/mode', { mode: wanted })
       return true
     },
     /** Puts the bot's mode (with no mode, the user's default) on its conversation; a stopped one is reopened. */

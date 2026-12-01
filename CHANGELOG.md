@@ -6,6 +6,56 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
+Checked by unit tests (360), by an independent review of the whole change (its findings fixed,
+each confirmed defect with a test that failed first), by the runtime tests against DeepSeek Harness
+0.2.1-rc.3 and 0.2.3-alpha.3, and on `dsh web` 0.2.2 with real models (Nemotron on the free NVIDIA route)
+and two bots: the work conversation answered with the asked bot's persona, memory and model from its
+first step; the person talked to the asked bot while another bot asked it, and its conversation stayed
+untouched; a 60 s job gave a receipt and the answer arrived once, tied to the request, with no repeat;
+a bot in read-only mode tightened its work conversation; a restart in the middle of a request gave the
+"se perdeu" notice; the cards and the subagents list checked on screen at 1320 and 760 px. Not
+checked: the Desktop window before installing.
+
+### Changed
+
+- **Asking another bot goes through a work conversation.** `bot_send` (the default, which waits) no
+  longer drops the question into the other bot's conversation with the person, where it queued
+  behind the person's messages and the asking bot had to guess from the log when the answer ended.
+  It opens a work conversation for that one request: a child of the asking conversation, through the
+  Harness's subagent path, that runs as the asked bot from its first step (persona, memory, skills,
+  model). The asked bot's conversation with the person receives nothing.
+- **Every request has a number and ends with exactly one outcome**: answered (a text cut at the size
+  limit is marked), failed with the reason, interrupted, or lost. A quick answer comes back in the
+  same turn. Past 45 s (it was 90 s), the asking bot gets a **receipt** and the answer arrives once,
+  later, tied to the request ("Resposta de &lt;bot&gt; ao pedido #k"), in the running turn of the
+  asking conversation if it is busy, else in its next turn. Inside a work conversation there is no
+  receipt: a request made from there is waited on to the end, so a nested request returns the answer,
+  not a promise.
+- **The work has no deadline, one guard**: a work conversation with no activity for 30 minutes is
+  stopped (one waiting on a request of its own counts as active). The same request still running is
+  not opened twice, and asking back whoever asked from inside the work is refused.
+- **In a work conversation** the bot only asks other bots, reads memory and sees the models: it does
+  not change itself, create bots or write memory, which the tools reserve for the person's request. A
+  failure there is the request's outcome, not a failure notice to the leader. A bot the user left more
+  limited never works there with a wider sandbox than its own mode's: only the sandbox is tightened,
+  and the approval stays at "never", as the Harness fixes it for a delegated child.
+- **After a restart** of the app or of the plugin, each request left running gets its one outcome:
+  the last text of a work conversation still in the Harness, or a "se perdeu" (lost) notice. Deleting
+  a bot interrupts its requests. The requests still running are kept in `pedidos.json`. If the asking
+  turn is stopped during the wait, the answer still arrives later; if the module is replaced while
+  the plugin runs, its running requests are handed over and answered once.
+- **On screen:** a bot-to-bot message is one text with line breaks (separate parts appeared glued
+  together in the Harness card), and a work conversation shows in the conversation's subagents list
+  as "#k · &lt;bot&gt;: &lt;request&gt;".
+- **One-way notices** (`esperar: false`) and a new bot's introduction still enter the target's own
+  conversation, as before.
+
+### Removed
+
+- `failures.since`, used only by the old way of asking.
+
 ## [0.3.0] - 2026-12-01
 
 Checked by unit tests (343), by an independent review of the whole change, by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and

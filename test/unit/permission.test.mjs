@@ -74,19 +74,27 @@ async function setup({ withPermission = true } = {}) {
   return { h, presets, approval, shared, leader, agent, exec }
 }
 
-test('a work conversation never runs with more than the asked bot own mode, and is never loosened', async () => {
+/** A delegated child as the Harness makes it: the inherited sandbox in its log, approval fixed at "never". */
+function workSession(sandbox) {
+  const events = [{ type: 'sandbox/mode', data: { mode: sandbox, source: 'delegation' } }, { type: 'approval/policy', data: { policy: 'never', source: 'delegation' } }]
+  return { id: `trabalho-${sandbox}`, snapshotEvents: () => events, append: (type, data) => events.push({ type, data }), events }
+}
+
+test("a work conversation never runs with a wider sandbox than the asked bot's own mode; only the sandbox is tightened", async () => {
   const { shared, presets } = await setup()
   const permission = shared.permission
-  const work = { session: { id: 'trabalho' } }
-  presets.set(work.session, 'danger-full-access')
+  // Inherited (workspace-write, never) matches no named mode: "custom", which the presets cannot resolve.
+  presets.current = () => 'custom'
+  const work = { session: workSession('workspace-write') }
   assert.equal(permission.narrowWork(work, { permission: 'read-only' }), true)
-  assert.equal(presets.current(work.session), 'read-only')
-  // A bot with no mode of its own, or a wider one, leaves the inherited mode as it is.
-  const other = { session: { id: 'trabalho-2' } }
-  presets.set(other.session, 'workspace-write')
+  assert.deepEqual(work.session.events.at(-1), { type: 'sandbox/mode', data: { mode: 'read-only' } })
+  assert.equal(work.session.events.filter((event) => event.type === 'approval/policy').length, 1, 'the approval stays as the Harness fixed it')
+  assert.equal(work.session.events.some((event) => event.type === 'permission/preset'), false)
+  // A bot with no mode of its own, or a wider one, leaves the inherited sandbox as it is.
+  const other = { session: workSession('workspace-write') }
   assert.equal(permission.narrowWork(other, { permission: null }), false)
   assert.equal(permission.narrowWork(other, { permission: 'danger-full-access' }), false)
-  assert.equal(presets.current(other.session), 'workspace-write')
+  assert.equal(other.session.events.length, 2)
 })
 
 test('modes: "padrao" and empty go back to the default; unknown and reserved ones are refused', async () => {

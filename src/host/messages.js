@@ -83,8 +83,13 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
   const warn = shared.warn ?? (() => {})
   const file = root ? requestsPath(root) : undefined
   let lastNumber = 0
-  /** Requests a previous run left running: read before anything is written over them (recover). */
+  /**
+   * Requests a previous run left running, read before anything is written over them, and kept in
+   * the file until they get their outcome (recover). A previous instance of this module, replaced
+   * while the plugin kept running, hands its running requests over through shared.
+   */
   let previous = []
+  let disposed = false
   if (file) {
     try {
       const data = JSON.parse(files.read(file) || '{}')
@@ -94,19 +99,28 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
       warn('o registro de pedidos entre bots estava ilegível e recomeçou')
     }
   }
+  const handedOver = Array.isArray(shared.messagesHandover) ? shared.messagesHandover : []
+  shared.messagesHandover = undefined
+  for (const item of handedOver) {
+    lastNumber = Math.max(lastNumber, Number(item.numero) || 0)
+    if (!previous.some((known) => known.numero === item.numero)) previous.push(item)
+  }
+
+  const recordOf = (request) => ({
+    numero: request.number,
+    trabalho: request.childId,
+    de: request.from.id,
+    conversa: request.sessionId,
+    para: request.target.id,
+    pedido: request.summary,
+    saltos: request.hops,
+    inicio: new Date(request.startedAt).toISOString(),
+  })
 
   /** The requests still running go to disk, so a restart can tell whoever asked (messages after a restart: later). */
   function persist() {
-    if (!file) return
-    const pending = [...requests.values()].map((request) => ({
-      numero: request.number,
-      trabalho: request.childId,
-      de: request.from.id,
-      conversa: request.sessionId,
-      para: request.target.id,
-      pedido: request.summary,
-      inicio: new Date(request.startedAt).toISOString(),
-    }))
+    if (!file || disposed) return
+    const pending = [...previous, ...[...requests.values()].map(recordOf)]
     const text = `${JSON.stringify({ ultimo: lastNumber, pendentes: pending }, null, 1)}\n`
     // One write after the other: the last state is the one that stays.
     saving = saving.then(() => files.write(file, text)).catch((error) => warn(`o registro de pedidos entre bots não foi gravado: ${error?.message ?? error}`))
@@ -146,7 +160,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
   function stop(request, reason) {
     if (request.stopped) return
     request.stopped = reason
-    request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${request.target.name} não parou: ${error?.message ?? error}`))
+    // Still being born: open() stops it as soon as it exists.
+    request.activation?.dispose().catch((error) => warn(`a conversa de trabalho de ${request.target.name} não parou: ${error?.message ?? error}`))
   }
 
   /**
@@ -205,6 +220,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
       requests.delete(request.number)
       throw error
     }
+    // Stopped while it was being born (its bot deleted): it stops now, and its result says why.
+    if (request.stopped) request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} não parou: ${error?.message ?? error}`))
     persist()
     watch(request)
     // Settles once, whatever happens: the result, an error, or the guard.
@@ -228,7 +245,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     const { from, target, number, summary } = request
     request.outcome
       .then(async (outcome) => {
-        if (!shared.roster?.get(from.id)) return
+        // Handed over to the instance that replaced this one, which delivers it; or nobody to tell.
+        if (request.handedOver || !shared.roster?.get(from.id)) return
         const blocks =
           outcome.outcome === 'respondida'
             ? [`Resposta de ${target.name} ao pedido #${number} (bot):`, `Pedido: ${summary}`, outcome.answer || '(terminou sem responder em texto)']
@@ -247,7 +265,7 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
      * in the asking conversation (sessionId). Without wait, a one-way notice in the target's own
      * conversation.
      */
-    async send(from, toName, text, { wait = true, sessionId = from.sessionId } = {}) {
+    async send(from, toName, text, { wait = true, sessionId = from.sessionId, signal } = {}) {
       const roster = shared.roster
       if (!roster) throw new Error('O cadastro de bots está indisponível agora.')
       const body = String(text ?? '').trim()
@@ -276,26 +294,30 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         return { outcome: 'entregue', target: target.name, answer: '' }
       }
 
-      // The same request, still running, is not opened again: its outcome is already on the way.
+      // Inside a work conversation there is no receipt and no later delivery: its final text is what goes back.
+      const inWork = Boolean(roster.isWork?.(sessionId))
+      // The same request, still running, is not opened again: its outcome is already on the way (inside
+      // a work conversation, the same outcome is waited on).
       const same = [...requests.values()].find((request) => request.sessionId === sessionId && request.target.id === target.id && request.body === body)
+      if (same && inWork && same.outcome) return { ...(await same.outcome), target: target.name, number: same.number }
       if (same) return { outcome: 'andamento', target: target.name, answer: '', number: same.number }
 
       const request = await open(from, target, sessionId, body, hops)
       await shared.identity?.record?.(from.id, { kind: 'message', to: target.name, text: body.slice(0, 500) })?.catch(() => {})
-      // Inside a work conversation there is no receipt: its final text is what goes back.
-      const limit = roster.isWork?.(sessionId) ? undefined : waitMs
+      // Where the asking bot talks to the person, the wait is cut by its end, by the asking turn being
+      // stopped, or by this module being replaced: then the outcome goes later, once, and is never lost.
+      let cut
+      const cutoff = new Promise((resolve) => (cut = resolve))
       let timer
-      const finished = await Promise.race([
-        request.outcome.then((outcome) => ({ outcome })),
-        ...(limit === undefined
-          ? []
-          : [
-              new Promise((resolve) => {
-                timer = setTimeout(() => resolve(undefined), limit)
-              }),
-            ]),
-      ])
+      if (!inWork) {
+        timer = setTimeout(cut, waitMs)
+        signal?.addEventListener?.('abort', cut, { once: true })
+        if (signal?.aborted) cut()
+        request.cut = cut
+      }
+      const finished = await Promise.race([request.outcome.then((outcome) => ({ outcome })), cutoff.then(() => undefined)])
       clearTimeout(timer)
+      signal?.removeEventListener?.('abort', cut)
       if (finished) return { ...finished.outcome, target: target.name, number: request.number }
       deliverLater(request)
       return { outcome: 'recibo', target: target.name, answer: '', number: request.number }
@@ -332,7 +354,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         try {
           const asker = shared.roster.bySession(item.conversa)
           const target = shared.roster.get(item.para)
-          if (!asker || asker.id !== item.de) continue
+          // A request asked from inside a work conversation answers in that conversation's turn, not later.
+          if (!asker || asker.id !== item.de || shared.roster.isWork?.(item.conversa)) continue
           const label = `#${item.numero} a ${target?.name ?? 'um bot apagado'} ("${item.pedido}")`
           const work = target ? ctx.agents.get(item.trabalho) : undefined
           if (!work) {
@@ -340,6 +363,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
             continue
           }
           shared.roster.addWork(item.trabalho, target.id)
+          // Its chain and who asked count again: a request from it continues the hops, and asking back is refused.
+          openers.set(item.trabalho, { hops: Number(item.saltos) || 1, from: item.de })
           shared.scopes?.attach?.(work)
           work
             .whenIdle()
@@ -355,6 +380,25 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         }
       }
     },
+
+    /**
+     * This instance is being replaced while the plugin keeps running (a service it uses reloaded):
+     * it stops writing and guarding, and hands its running requests over to the next instance, which
+     * gives each one its single outcome. A wait where the asking bot talks to the person is cut
+     * (receipt); inside a work conversation the wait goes on, since that turn returns the answer.
+     */
+    dispose() {
+      if (disposed) return
+      const handover = []
+      for (const request of requests.values()) {
+        clearInterval(request.watch)
+        request.handedOver = true
+        request.cut?.()
+        handover.push(recordOf(request))
+      }
+      shared.messagesHandover = [...previous, ...handover]
+      disposed = true
+    },
   }
   return messages
 }
@@ -362,16 +406,14 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
 export function apply(ctx, config, shared) {
   const messages = createMessages(ctx, shared, { root: dataRoot(config), files: shared.files ?? createFiles() })
   shared.messages = messages
-  // The requests a previous run left: once the roster is open (it opens in the background).
-  let tries = 0
+  // The requests a previous run left: once the roster is open (it opens in the background). They stay
+  // in the file until then, however long it takes.
   let timer
   const recoverWhenReady = () => {
     if (shared.messages !== messages) return
     if (!shared.roster) {
-      if (++tries <= 300) {
-        timer = setTimeout(recoverWhenReady, 200)
-        timer.unref?.()
-      }
+      timer = setTimeout(recoverWhenReady, 500)
+      timer.unref?.()
       return
     }
     messages.recover().catch((error) => shared.warn?.(`os pedidos entre bots de antes do reinício ficaram sem aviso: ${error?.message ?? error}`))
@@ -380,6 +422,7 @@ export function apply(ctx, config, shared) {
   ctx.effect(
     () => () => {
       clearTimeout(timer)
+      messages.dispose()
       if (shared.messages === messages) shared.messages = undefined
     },
     'dsh-open-bots: mensagens entre bots',

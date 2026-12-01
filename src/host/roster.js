@@ -588,8 +588,13 @@ export function apply(ctx, config, shared) {
         if (currentBotId === bot.id) currentBotId = ''
         const sessions = [bot.sessionId, ...(bot.previousSessions ?? [])].filter(Boolean)
         for (const sessionId of sessions) shared.scopes.detach(sessionId)
-        // Its requests are interrupted, and its work conversations stop running as it.
-        shared.messages?.forgetBot?.(bot.id)
+        // Its requests are interrupted, and its work conversations stop running as it. A failure there
+        // never stops the deletion halfway.
+        try {
+          shared.messages?.forgetBot?.(bot.id)
+        } catch (error) {
+          warn(`os pedidos de ${bot.name} não foram interrompidos: ${error?.message ?? error}`)
+        }
         for (const [sessionId, botId] of works) {
           if (botId !== bot.id) continue
           works.delete(sessionId)

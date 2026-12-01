@@ -1227,7 +1227,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       const state = useStore(store)
       const [open, setOpen] = React.useState(null)
       const { number } = turnOf(turn, seq)
-      const items = (state.requests ?? []).filter((request) => request.conversa === sessionId && request.turno === number)
+      // Only a turn with a number: a request whose turn is unknown is not shown on every unnumbered turn.
+      const items = Number.isInteger(number) ? (state.requests ?? []).filter((request) => request.conversa === sessionId && request.turno === number) : []
       if (!items.length) return null
       const botOf = (id) => (state.bots ?? []).find((bot) => bot.id === id)
       return h(

@@ -36,7 +36,7 @@ export const CHAIN_WINDOW_MS = 10 * 60_000
 export const MESSAGE_LIMIT = 8000
 const SUMMARY_LIMIT = 120
 /** Ended requests kept for the screen, and for how long. */
-export const DONE_LIMIT = 300
+export const DONE_LIMIT = 150
 const DONE_DAYS = 14
 /** How much of an answer the screen shows. */
 export const ANSWER_PREVIEW = 600

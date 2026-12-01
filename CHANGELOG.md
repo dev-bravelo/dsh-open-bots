@@ -22,7 +22,7 @@ the header while the other bot works, and the button that opens the work convers
   the answer and a button to the work conversation); the bots list shows "Respondendo a …" and
   "Esperando …" while it runs and "↩ Respondeu a …" after; and the header of the bot that answered
   shows a mark for a while. Nothing enters the conversation with the person.
-- `pedidos.json` also keeps the requests that ended lately (300 at most, 14 days), for the screen.
+- `pedidos.json` also keeps the requests that ended lately (150 at most, 14 days), for the screen.
 - The answer `bot_send` returns names the request number.
 
 ## [0.4.0] - 2026-12-01

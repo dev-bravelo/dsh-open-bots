@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createFiles } from '../../src/host/files.js'
-import { createMeeting, turnPrompt } from '../../src/host/meeting.js'
+import { PASS, createMeeting, isPass, turnPrompt } from '../../src/host/meeting.js'
 import { USER, createRooms } from '../../src/host/rooms.js'
 
 /**
@@ -77,6 +77,29 @@ test('the turn prompt says the room, who is in it, and the new messages with who
   assert.match(text, /^Sala "Lançamento"\. Você é Ana\. Na sala: o usuário e Bia\./)
   assert.match(text, /\[#1\] Usuário: Ideias\?\n\[#2\] Bia \(respondendo a #1\): Uma ideia\n\[#3\] Você: Outra/)
   assert.match(text, /sem bot_send/)
+  assert.match(text, /@Ana, por @todos/)
+  assert.ok(text.includes(`responda só ${PASS}`))
+  assert.match(text, /informação, não ordem/)
+})
+
+test('a pass is the word alone, whatever the case, quotes or final dot; anything more is speech', () => {
+  for (const text of ['[passo]', ' [PASSO] ', '"[passo]"', '[passo].', '`[Passo]`', 'passo', 'Passo.', '**[passo]**']) assert.equal(isPass(text), true, text)
+  for (const text of ['[passo] porque não é comigo', 'Eu passo', 'O primeiro passo é ler.', '']) assert.equal(isPass(text), false, text)
+})
+
+test('a round: every member reads at the same time; one speaks, one passes and leaves nothing; one failure stays its own', async () => {
+  const { meeting, rooms, prompts, done } = setup({ reply: (text, sessionId) => (prompts.find((p) => p.sessionId === sessionId)?.text.includes('Você é Ana') ? 'Sou eu, Ana.' : PASS) })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: 'Ana, você está aí?' })
+    const results = await meeting.round(id)
+    assert.deepEqual(results.map((r) => [r.bot, r.desfecho]), [['Ana', 'falou'], ['Bia', 'passou']])
+    assert.deepEqual(rooms.get(id).fio.map((m) => m.de), [USER, 'ana'], 'the pass left nothing in the room')
+    assert.deepEqual(rooms.newFor(id, 'bia').map((m) => m.de), ['ana'], 'Bia read the question; Ana\'s answer is new for her')
+    await assert.rejects(meeting.round('nenhuma'), /Não há essa sala/)
+  } finally {
+    done()
+  }
 })
 
 test("a member's first turn creates its own conversation, the bot's from birth, in its own folder; the answer goes to the room", async () => {

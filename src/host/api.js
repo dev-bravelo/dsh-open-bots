@@ -89,6 +89,7 @@ const ACTIONS = {
   roomCreate: (roster, p, shared) => meetingOf(shared).rooms.create({ nome: p.nome, membros: p.membros, nomes: (p.membros ?? []).map((id) => roster.get(id)?.name).filter(Boolean) }),
   roomPost: (_roster, p, shared) => meetingOf(shared).rooms.post(p.id, { de: USER, texto: p.texto, respondeA: p.respondeA }),
   roomTurn: (_roster, p, shared) => meetingOf(shared).turn(p.id, p.bot),
+  roomRound: (_roster, p, shared) => meetingOf(shared).round(p.id),
   send: (roster, p, shared) => {
     if (!shared.messages) throw new Error('as mensagens entre bots estão indisponíveis')
     const from = roster.get(p.from)

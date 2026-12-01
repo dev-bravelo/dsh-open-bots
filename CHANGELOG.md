@@ -6,7 +6,9 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-From the code review of 0.4.1 (after its first review) and 0.4.2:
+## [0.4.3] - 2026-12-01
+
+From the code review of 0.4.1 (after its first review) and 0.4.2. Checked by unit tests (366).
 
 ### Changed
 

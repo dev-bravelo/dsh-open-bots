@@ -129,10 +129,12 @@ test('past the wait, a receipt with the number; the answer arrives later in the 
   const received = agents.get('s-ana').received
   assert.equal(received.length, 1)
   assert.deepEqual(received[0].source, { kind: 'agent-message', form: 'relay', senderSessionId: starts[0].spec.childId })
+  // One text with line breaks: the Harness card glues separate parts together.
   assert.deepEqual(
     received[0].content.map((part) => part.text),
-    ['Resposta de Bia ao pedido #1 (bot):', 'Pedido: Pesquisa longa?', 'Terminei a pesquisa.'],
+    ['Resposta de Bia ao pedido #1 (bot):\n\nPedido: Pesquisa longa?\n\nTerminei a pesquisa.'],
   )
+  assert.equal(starts[0].spec.label, '#1 · Bia: Pesquisa longa?', 'the number ties the subagents list to the receipt')
   assert.deepEqual(messages.pending(), [])
 })
 
@@ -264,7 +266,7 @@ test('after a restart, each request left running gets its one outcome: lost, or 
   const received = agents.get('s-ana').received.map((input) => input.content.map((part) => part.text).join(' | '))
   assert.deepEqual(received, [
     '[Aviso do plugin] O pedido #7 a Bia ("Pesquisa A") se perdeu: o app ou o plugin reiniciou antes da resposta. Se ainda precisar, peça de novo.',
-    'Resposta de Bia ao pedido #8 (bot): | Pedido: Pesquisa B | Achei B.',
+    'Resposta de Bia ao pedido #8 (bot):\n\nPedido: Pesquisa B\n\nAchei B.',
   ])
   assert.equal(works.get('w-vivo'), 'bia', 'runs as Bia again')
   assert.deepEqual(attached, ['w-vivo'])
@@ -357,7 +359,7 @@ test("a one-way notice enters the target's own conversation, reopening it if sto
   assert.equal(result.outcome, 'entregue')
   assert.deepEqual(renamed, [{ sessionId: 's-bia', title: 'Bia' }])
   assert.deepEqual(biaAgent.received[0].source, { kind: 'agent-message', form: 'relay', senderSessionId: 's-ana' })
-  assert.deepEqual(biaAgent.received[0].content.map((part) => part.text), ['Mensagem de Ana (bot):', 'Aviso: terminei.'])
+  assert.deepEqual(biaAgent.received[0].content.map((part) => part.text), ['Mensagem de Ana (bot):\n\nAviso: terminei.'])
   assert.equal(starts.length, 0)
 })
 

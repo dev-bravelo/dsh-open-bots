@@ -132,8 +132,9 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
    */
   async function deliver(bot, blocks, { fromSessionId, hops, sessionId = bot.sessionId }) {
     const agent = await wake(ctx, { ...bot, sessionId })
+    // One text with line breaks: the Harness card shows separate text parts glued together (seen on 2026-12-01).
     const message = createUserMessage({
-      content: blocks.map((text) => ({ type: 'text', text })),
+      content: [{ type: 'text', text: blocks.join('\n\n') }],
       source: { kind: 'agent-message', form: 'relay', senderSessionId: fromSessionId },
     })
     if (agent.status === 'running') agent.steer(message)
@@ -187,7 +188,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     try {
       request.activation = await ctx.subagents.startActivation({
         provider: 'spawn',
-        label: `${target.name}: ${request.summary.slice(0, 60)}`,
+        // The number ties the line in the conversation's subagents list to the receipt.
+        label: `#${request.number} · ${target.name}: ${request.summary.slice(0, 60)}`,
         childId,
         request: {
           prompt: [{ type: 'text', text: workPrompt(from, target, body) }],

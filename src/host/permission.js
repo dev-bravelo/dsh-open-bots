@@ -66,6 +66,16 @@ export function createPermission(ctx) {
       return ctx.approval.request({ agent, toolName: 'bot_permission', callId, reason, signal })
     },
     live: (bot) => Boolean(bot.sessionId && ctx.agents.get(bot.sessionId)),
+    /**
+     * A work conversation inherits the mode of the conversation that asked; a bot the user left more
+     * limited never works there with more than its own mode (plan R5, 2026-12-01). Never loosens.
+     */
+    narrowWork(agent, bot) {
+      if (!bot?.permission || !choices().includes(bot.permission)) return false
+      if (rank(bot.permission) >= rank(presets.current(agent.session))) return false
+      presets.set(agent.session, bot.permission)
+      return true
+    },
     /** Puts the bot's mode (with no mode, the user's default) on its conversation; a stopped one is reopened. */
     async applyToBot(bot) {
       if (!bot.sessionId) return
@@ -79,6 +89,20 @@ export function createPermission(ctx) {
 export function apply(ctx, _config, shared) {
   const service = createPermission(ctx)
   shared.permission = service
+  ctx.effect(
+    () =>
+      shared.scopes.use((agent) => {
+        if (!shared.roster?.isWork?.(agent.id)) return undefined
+        const bot = shared.roster.bySession(agent.id)
+        try {
+          service.narrowWork(agent, bot)
+        } catch (error) {
+          shared.warn?.(`não foi possível limitar a conversa de trabalho de ${bot?.name ?? 'um bot'} ao modo dele: ${error?.message ?? error}`)
+        }
+        return undefined
+      }),
+    'dsh-open-bots: modo das conversas de trabalho',
+  )
   ctx.effect(
     () => () => {
       if (shared.permission === service) shared.permission = undefined

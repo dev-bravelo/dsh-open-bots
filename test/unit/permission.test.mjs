@@ -74,6 +74,21 @@ async function setup({ withPermission = true } = {}) {
   return { h, presets, approval, shared, leader, agent, exec }
 }
 
+test('a work conversation never runs with more than the asked bot own mode, and is never loosened', async () => {
+  const { shared, presets } = await setup()
+  const permission = shared.permission
+  const work = { session: { id: 'trabalho' } }
+  presets.set(work.session, 'danger-full-access')
+  assert.equal(permission.narrowWork(work, { permission: 'read-only' }), true)
+  assert.equal(presets.current(work.session), 'read-only')
+  // A bot with no mode of its own, or a wider one, leaves the inherited mode as it is.
+  const other = { session: { id: 'trabalho-2' } }
+  presets.set(other.session, 'workspace-write')
+  assert.equal(permission.narrowWork(other, { permission: null }), false)
+  assert.equal(permission.narrowWork(other, { permission: 'danger-full-access' }), false)
+  assert.equal(presets.current(other.session), 'workspace-write')
+})
+
 test('modes: "padrao" and empty go back to the default; unknown and reserved ones are refused', async () => {
   const { shared, h } = await setup()
   const permission = shared.permission

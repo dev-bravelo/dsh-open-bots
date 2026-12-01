@@ -53,7 +53,7 @@ export function workPrompt(from, target, body) {
   return [
     `Pedido de ${from.name} (bot) para você, ${target.name}:`,
     body,
-    `Esta é uma conversa de trabalho só para este pedido; o usuário não a vê. Use as suas ferramentas e o tempo que precisar. A sua resposta final aqui volta inteira para ${from.name}, uma vez só: responda nela, e não com bot_send. Não existe depois: não prometa avisar mais tarde.`,
+    `Esta é uma conversa de trabalho só para este pedido; o usuário não a vê nem responde aqui, então não pergunte nada a ele: se faltar algo, diga na resposta. Use as suas ferramentas e o tempo que precisar. A sua resposta final aqui volta inteira para ${from.name}, uma vez só: responda nela, e não com bot_send. Não existe depois: não prometa avisar mais tarde.`,
   ].join('\n\n')
 }
 
@@ -83,9 +83,13 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
   const warn = shared.warn ?? (() => {})
   const file = root ? requestsPath(root) : undefined
   let lastNumber = 0
+  /** Requests a previous run left running: read before anything is written over them (recover). */
+  let previous = []
   if (file) {
     try {
-      lastNumber = Number(JSON.parse(files.read(file) || '{}').ultimo) || 0
+      const data = JSON.parse(files.read(file) || '{}')
+      lastNumber = Number(data.ultimo) || 0
+      previous = Array.isArray(data.pendentes) ? data.pendentes : []
     } catch {
       warn('o registro de pedidos entre bots estava ilegível e recomeçou')
     }
@@ -122,15 +126,18 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     return chain && now() - chain.at < CHAIN_WINDOW_MS ? chain.hops : 0
   }
 
-  /** Delivers text to a conversation as an agent message, on its next turn; a stopped one is reopened. */
+  /**
+   * Delivers text to a conversation as an agent message: in the turn running there, if the
+   * conversation is busy (steer), else on its next turn; a stopped one is reopened.
+   */
   async function deliver(bot, blocks, { fromSessionId, hops, sessionId = bot.sessionId }) {
     const agent = await wake(ctx, { ...bot, sessionId })
-    agent.followup(
-      createUserMessage({
-        content: blocks.map((text) => ({ type: 'text', text })),
-        source: { kind: 'agent-message', form: 'relay', senderSessionId: fromSessionId },
-      }),
-    )
+    const message = createUserMessage({
+      content: blocks.map((text) => ({ type: 'text', text })),
+      source: { kind: 'agent-message', form: 'relay', senderSessionId: fromSessionId },
+    })
+    if (agent.status === 'running') agent.steer(message)
+    else agent.followup(message)
     chains.set(sessionId, { hops, at: now() })
   }
 
@@ -214,11 +221,12 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     return request
   }
 
-  /** The late outcome, once, in the asking conversation. */
+  /** The late outcome, once, in the asking conversation; not if the asking bot was deleted meanwhile. */
   function deliverLater(request) {
     const { from, target, number, summary } = request
     request.outcome
       .then(async (outcome) => {
+        if (!shared.roster?.get(from.id)) return
         const blocks =
           outcome.outcome === 'respondida'
             ? [`Resposta de ${target.name} ao pedido #${number} (bot):`, `Pedido: ${summary}`, outcome.answer || '(terminou sem responder em texto)']
@@ -298,6 +306,53 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
 
     /** Requests still running (for the tests and, later, the screen). */
     pending: () => [...requests.values()].map(({ number, from, target, summary, startedAt }) => ({ number, from: from.name, to: target.name, summary, startedAt })),
+
+    /** A deleted bot: the requests it made or was asked are interrupted. */
+    forgetBot(botId) {
+      for (const request of requests.values()) {
+        if (request.target.id === botId) stop(request, `${request.target.name} foi apagado`)
+        else if (request.from.id === botId) stop(request, `${request.from.name} foi apagado`)
+      }
+    },
+
+    /**
+     * After a restart (of the app or of the plugin): each request a previous run left running gets
+     * its one outcome. A work conversation still in the Harness runs as its bot again, and its last
+     * text goes back once it stops; one that is gone becomes a "lost" notice. Only to a conversation
+     * that is still one of a bot's: a work conversation that asked is gone with the previous run.
+     */
+    async recover() {
+      const left = previous
+      previous = []
+      if (!left.length) return
+      persist()
+      for (const item of left) {
+        try {
+          const asker = shared.roster.bySession(item.conversa)
+          const target = shared.roster.get(item.para)
+          if (!asker || asker.id !== item.de) continue
+          const label = `#${item.numero} a ${target?.name ?? 'um bot apagado'} ("${item.pedido}")`
+          const work = target ? ctx.agents.get(item.trabalho) : undefined
+          if (!work) {
+            await deliver(asker, [`[Aviso do plugin] O pedido ${label} se perdeu: o app ou o plugin reiniciou antes da resposta. Se ainda precisar, peça de novo.`], { fromSessionId: item.trabalho, hops: 1, sessionId: item.conversa })
+            continue
+          }
+          shared.roster.addWork(item.trabalho, target.id)
+          shared.scopes?.attach?.(work)
+          work
+            .whenIdle()
+            .then(() => {
+              const events = work.session?.snapshotEvents?.() ?? []
+              const last = [...events].reverse().find((event) => event?.type === 'assistant/message' && textOf(event.data?.message?.content))
+              const answer = textOf(last?.data?.message?.content)
+              return deliver(asker, [`Resposta de ${target.name} ao pedido #${item.numero} (bot):`, `Pedido: ${item.pedido}`, answer || '(terminou sem responder em texto)'], { fromSessionId: item.trabalho, hops: 1, sessionId: item.conversa })
+            })
+            .catch((error) => warn(`a resposta ao pedido #${item.numero} não chegou depois do reinício: ${error?.message ?? error}`))
+        } catch (error) {
+          warn(`o pedido #${item.numero} ficou sem aviso depois do reinício: ${error?.message ?? error}`)
+        }
+      }
+    },
   }
   return messages
 }
@@ -305,8 +360,24 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
 export function apply(ctx, config, shared) {
   const messages = createMessages(ctx, shared, { root: dataRoot(config), files: shared.files ?? createFiles() })
   shared.messages = messages
+  // The requests a previous run left: once the roster is open (it opens in the background).
+  let tries = 0
+  let timer
+  const recoverWhenReady = () => {
+    if (shared.messages !== messages) return
+    if (!shared.roster) {
+      if (++tries <= 300) {
+        timer = setTimeout(recoverWhenReady, 200)
+        timer.unref?.()
+      }
+      return
+    }
+    messages.recover().catch((error) => shared.warn?.(`os pedidos entre bots de antes do reinício ficaram sem aviso: ${error?.message ?? error}`))
+  }
+  recoverWhenReady()
   ctx.effect(
     () => () => {
+      clearTimeout(timer)
       if (shared.messages === messages) shared.messages = undefined
     },
     'dsh-open-bots: mensagens entre bots',

@@ -221,6 +221,58 @@ test('the guard spares a work conversation waiting on a request of its own that 
   assert.equal((await nested).answer, 'Sexta.')
 })
 
+test('a late answer enters the turn running in the asking conversation (steer), or its next turn when idle', async () => {
+  let finish
+  const { ctx, shared, ana, agents } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  const asking = agents.get('s-ana')
+  const steered = []
+  asking.steer = (input) => steered.push(input)
+  asking.status = 'running'
+  assert.equal((await createMessages(ctx, shared, { waitMs: 5 }).send(ana, 'Bia', 'Longo?')).outcome, 'recibo')
+  finish('Pronto.')
+  await settle()
+  assert.equal(steered.length, 1)
+  assert.equal(asking.received.length, 0)
+})
+
+test('a deleted bot: the requests it was asked, and the ones it made, end as interrupted', async () => {
+  const { ctx, shared, ana } = setup({ work: () => new Promise(() => {}) })
+  const messages = createMessages(ctx, shared, { waitMs: 1000 })
+  const asking = messages.send(ana, 'Bia', 'Longo?')
+  await settle()
+  messages.forgetBot('bia')
+  assert.deepEqual(await asking, { outcome: 'interrompida', target: 'Bia', answer: '', reason: 'Bia foi apagado', number: 1 })
+})
+
+test('after a restart, each request left running gets its one outcome: lost, or the last text of a work conversation still there', async () => {
+  const pending = [
+    { numero: 7, trabalho: 'w-perdido', de: 'ana', conversa: 's-ana', para: 'bia', pedido: 'Pesquisa A' },
+    { numero: 8, trabalho: 'w-vivo', de: 'ana', conversa: 's-ana', para: 'bia', pedido: 'Pesquisa B' },
+    // Asked from inside a work conversation of the previous run: that conversation is gone.
+    { numero: 9, trabalho: 'w-outro', de: 'bia', conversa: 'w-antigo', para: 'cris', pedido: 'Pesquisa C' },
+  ]
+  const written = new Map([['C:/dados/pedidos.json', JSON.stringify({ ultimo: 9, pendentes: pending })]])
+  const files = { read: (file) => written.get(file.replaceAll('\\', '/')) ?? '', write: async (file, text) => written.set(file.replaceAll('\\', '/'), text) }
+  const { ctx, shared, agents, works } = setup()
+  const attached = []
+  shared.scopes = { attach: (agent) => attached.push(agent.id) }
+  const live = { id: 'w-vivo', status: 'idle', session: { snapshotEvents: () => [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Achei B.' }] } } }] }, whenIdle: async () => {} }
+  agents.set('w-vivo', live)
+  const messages = createMessages(ctx, shared, { root: 'C:/dados', files })
+  await messages.recover()
+  await settle()
+  const received = agents.get('s-ana').received.map((input) => input.content.map((part) => part.text).join(' | '))
+  assert.deepEqual(received, [
+    '[Aviso do plugin] O pedido #7 a Bia ("Pesquisa A") se perdeu: o app ou o plugin reiniciou antes da resposta. Se ainda precisar, peça de novo.',
+    'Resposta de Bia ao pedido #8 (bot): | Pedido: Pesquisa B | Achei B.',
+  ])
+  assert.equal(works.get('w-vivo'), 'bia', 'runs as Bia again')
+  assert.deepEqual(attached, ['w-vivo'])
+  assert.deepEqual(JSON.parse(written.get('C:/dados/pedidos.json')).pendentes, [])
+  await messages.recover()
+  assert.equal(agents.get('s-ana').received.length, 2, 'only once')
+})
+
 test('requests still running go to a file, and the numbering continues after a restart', async () => {
   const written = new Map([['C:/dados/pedidos.json', JSON.stringify({ ultimo: 41, pendentes: [] })]])
   const files = {

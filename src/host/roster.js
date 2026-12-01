@@ -588,7 +588,8 @@ export function apply(ctx, config, shared) {
         if (currentBotId === bot.id) currentBotId = ''
         const sessions = [bot.sessionId, ...(bot.previousSessions ?? [])].filter(Boolean)
         for (const sessionId of sessions) shared.scopes.detach(sessionId)
-        // Its work conversations stop running as it; the requests in them are messages.js's to close.
+        // Its requests are interrupted, and its work conversations stop running as it.
+        shared.messages?.forgetBot?.(bot.id)
         for (const [sessionId, botId] of works) {
           if (botId !== bot.id) continue
           works.delete(sessionId)

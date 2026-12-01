@@ -113,6 +113,9 @@ export function apply(ctx, _config, shared) {
   ctx.effect(
     () =>
       shared.scopes.use((agent) => {
+        // A failure in a work conversation is that request's outcome (messages.js), not the bot's
+        // failure: it neither warns the leader nor enters the bot's conversation with the person.
+        if (shared.roster?.isWork?.(agent.id)) return undefined
         const offError = agent.ctx.on('agent/error', ({ error }) => {
           const bot = shared.roster?.bySession(agent.id)
           if (bot) failures.record(bot, error, agent)

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
+import * as failures from '../../src/host/failures.js'
 import { createModelService } from '../../src/host/model.js'
 import * as roster from '../../src/host/roster.js'
 import * as sessionLog from '../../src/host/sessionlog.js'
@@ -273,6 +274,12 @@ test("a work conversation registered before birth runs as the bot from its first
   assert.equal(shared.roster.isWork('trabalho-1'), true)
   assert.equal(shared.roster.isWork('trabalho-de-ninguem'), false, 'only for a bot that exists')
   assert.equal(shared.scopes.has('trabalho-1'), true, 'persona, memory and tools are installed at birth')
+  // There, the bot asks other bots and reads memory; it does not change itself, create bots or write memory.
+  tools.apply({ effect: (execute) => execute() }, {}, shared)
+  assert.deepEqual([...child.tools].sort(), ['bot_memory_recall', 'bot_models', 'bot_send'])
+  // A failure there is that request's outcome: no failure listener, no failure context.
+  failures.apply({ effect: (execute) => execute() }, {}, shared)
+  assert.equal(child.contexts.length, 0)
   assert.deepEqual(shared.roster.get(bia.id), before, 'not adopted: the record is untouched')
   // Deleting the bot takes its work conversations along.
   await shared.roster.remove(bia.id)

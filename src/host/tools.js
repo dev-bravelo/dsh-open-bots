@@ -481,6 +481,9 @@ export function botMemoryRecall(shared) {
   })
 }
 
+/** The only bot_* tools in a work conversation: asking another bot, reading memory, seeing the models. */
+export const WORK_TOOLS = new Set(['bot_send', 'bot_memory_recall', 'bot_models'])
+
 export function apply(ctx, _config, shared) {
   const tools = [
     botCreate(shared),
@@ -500,7 +503,10 @@ export function apply(ctx, _config, shared) {
   ctx.effect(
     () =>
       shared.scopes.use((agent) => {
-        const undo = tools.map((tool) => agent.ctx.tools.register(tool))
+        // A work conversation answers another bot: there the bot does not change itself, create bots
+        // or write to memory, which the tools reserve for the person's request (plan R6, 2026-12-01).
+        const own = shared.roster?.isWork?.(agent.id) ? tools.filter((tool) => WORK_TOOLS.has(tool.name)) : tools
+        const undo = own.map((tool) => agent.ctx.tools.register(tool))
         return () => undo.forEach((dispose) => dispose())
       }),
     'dsh-open-bots: ferramentas dos bots',

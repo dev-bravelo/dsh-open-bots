@@ -46,3 +46,6 @@ export const userPersonaPath = (root) => path.join(root, 'usuario', 'persona.md'
 export const userRegistryPath = (root) => path.join(root, 'usuario', 'registro')
 /** Requests from one bot to another still running (messages.js). */
 export const requestsPath = (root) => path.join(root, 'pedidos.json')
+/** Rooms of bots (rooms.js): one file per room, with its members, its thread and each member's reading point. */
+export const roomsDir = (root) => path.join(root, 'salas')
+export const roomPath = (root, roomId) => path.join(root, 'salas', `${roomId}.json`)

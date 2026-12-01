@@ -22,6 +22,9 @@ the header while the other bot works, and the button that opens the work convers
   the answer and a button to the work conversation); the bots list shows "Respondendo a …" and
   "Esperando …" while it runs and "↩ Respondeu a …" after; and the header of the bot that answered
   shows a mark for a while. Nothing enters the conversation with the person.
+- **The `bot_send` call among the turn's steps reads in words** ("Mensagem a Bia · resposta a
+  caminho", "Bia respondeu", with her photo) instead of "bot_send · Bia"; opened, the message and
+  what came back. Through the official keyed slot `tool.call.toolview`, for this tool only.
 - `pedidos.json` also keeps the requests that ended lately (150 at most, 14 days), for the screen.
 - The answer `bot_send` returns names the request number.
 

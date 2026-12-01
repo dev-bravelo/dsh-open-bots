@@ -1302,6 +1302,77 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
     /** How long the header keeps showing a request a bot answered. */
     const EXCHANGE_CHIP_MS = 30 * 60_000
 
+    /** One argument of a tool call at any stage: from the Harness's argument view, else from the raw JSON. */
+    function callArg(block, key) {
+      try {
+        const value = block?.args?.text?.(key)
+        if (typeof value === 'string') return value
+      } catch {
+        // An older view: the raw text below.
+      }
+      try {
+        const raw = block?.call?.argsRaw ?? block?.argsRaw
+        const parsed = typeof raw === 'string' && raw ? JSON.parse(raw) : undefined
+        return typeof parsed?.[key] === 'string' ? parsed[key] : typeof parsed?.[key] === 'boolean' ? String(parsed[key]) : undefined
+      } catch {
+        return undefined
+      }
+    }
+
+    /** The words of a bot_send call in the turn, by its stage and its result. */
+    function sendRowText(phase, block, name) {
+      if (phase !== 'result') return `Mandando mensagem a ${name}…`
+      const text = (block?.content ?? []).filter((part) => part?.type === 'text').map((part) => part.text).join('\n')
+      if (block?.isError) return `A mensagem a ${name} não foi`
+      if (/^Resposta de /.test(text)) return `${name} respondeu`
+      if (/^Pedido #\d+ entregue/.test(text)) return `Mensagem a ${name} · resposta a caminho`
+      if (/^Entregue a /.test(text)) return `Aviso entregue a ${name}`
+      if (/não conseguiu|interrompido/.test(text)) return `${name} não conseguiu responder`
+      return `Mensagem a ${name}`
+    }
+
+    /**
+     * The bot_send call in the turn's steps, in words instead of the tool's name (official keyed slot
+     * tool.call.toolview, which replaces the generic row for this tool): the other bot's photo,
+     * "Mandando mensagem a Bia…" while it runs, then what came back; opened, the message and the reply.
+     */
+    function BotSendRow({ store, phase, block }) {
+      const state = useStore(store)
+      const [open, setOpen] = React.useState(false)
+      const to = callArg(block, 'para') ?? ''
+      const other = (state.bots ?? []).find((bot) => bot.name.toLowerCase() === to.trim().toLowerCase() || bot.id === to)
+      const name = other?.name ?? (to.trim() || 'outro bot')
+      const message = callArg(block, 'mensagem') ?? ''
+      const reply = phase === 'result' ? (block?.content ?? []).filter((part) => part?.type === 'text').map((part) => part.text).join('\n') : ''
+      const live = phase !== 'result'
+      return h(
+        'div',
+        { className: 'dob-xchg dob-xchg-call', 'data-tool': 'bot_send', 'data-state': live ? 'andamento' : block?.isError ? 'falhou' : 'ok' },
+        h(
+          'div',
+          { className: 'dob-xchg-item', 'data-state': live ? 'andamento' : block?.isError ? 'falhou' : 'respondida' },
+          h(
+            'button',
+            { type: 'button', className: 'dob-xchg-row', 'aria-expanded': open, onClick: () => setOpen(!open) },
+            other ? h(Avatar, { bot: other, size: 18 }) : null,
+            live ? h('span', { className: 'dob-dot', 'aria-hidden': true }) : null,
+            h('span', { className: 'dob-xchg-text' }, sendRowText(phase, block, name)),
+            h('span', { className: open ? 'dob-xchg-chev dob-xchg-chev-open' : 'dob-xchg-chev', 'aria-hidden': true }, h(ChevronIcon)),
+          ),
+          open
+            ? h(
+                'div',
+                { className: 'dob-xchg-panel' },
+                h('p', { className: 'dob-xchg-label' }, 'Mensagem'),
+                h('p', { className: 'dob-xchg-body' }, message || '…'),
+                reply ? h('p', { className: 'dob-xchg-label' }, 'O que voltou') : null,
+                reply ? h('p', { className: 'dob-xchg-body' }, reply) : null,
+              )
+            : null,
+        ),
+      )
+    }
+
     /** "Nova conversa" in the header of a bot's conversation, right after its photo. */
     function HeaderNewChat({ store, openSession, sessionId }) {
       // Only redraws when the bot of this conversation changes; ordinary conversations never.
@@ -4391,6 +4462,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
      */
     const EXCHANGE_CSS = `
 .dob-xchg{display:flex;flex-direction:column;gap:2px;max-width:680px;margin:10px 0 2px}
+.dob-xchg-call{margin:2px 0}
 .dob-xchg-row{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-height:28px;padding:2px 8px 2px 4px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}
 .dob-xchg-row:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
 .dob-xchg-row:focus-visible,.dob-xchg-chip:focus-visible,.dob-xchg-open:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:1px}
@@ -4541,6 +4613,8 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
           ExchangeLine,
         ),
       )
+      // The bot_send call among the turn's steps, in words (keyed: replaces the generic row for this tool only).
+      ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'bot_send', inject: () => ({ store }) }, BotSendRow))
       // The folder of a bot's conversation, in the composer's tool row, after the access mode. The
       // native picker is the Harness's; a host without one leaves the typed path.
       ctx.slots.inject('conversation.input.left', () =>
@@ -4621,7 +4695,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

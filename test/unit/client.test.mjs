@@ -72,6 +72,20 @@ test('the conversation between bots in the list: answering and waiting live, the
   assert.equal(exchangeText({ estado: 'perdido' }, 'Bia'), 'O pedido a Bia se perdeu')
 })
 
+test('the bot_send call in the steps, in words: by stage and by what came back; arguments from the view or the raw JSON', () => {
+  const { sendRowText, callArg } = moduleOf().internals
+  const result = (text, isError = false) => ({ isError, content: [{ type: 'text', text }] })
+  assert.equal(sendRowText('preparing', {}, 'Bia'), 'Mandando mensagem a Bia…')
+  assert.equal(sendRowText('result', result('Resposta de Bia (pedido #2):\nAzul.'), 'Bia'), 'Bia respondeu')
+  assert.equal(sendRowText('result', result('Pedido #3 entregue a Bia, que ainda está trabalhando.'), 'Bia'), 'Mensagem a Bia · resposta a caminho')
+  assert.equal(sendRowText('result', result('Entregue a Bia. A resposta, se houver, chega nesta conversa.'), 'Bia'), 'Aviso entregue a Bia')
+  assert.equal(sendRowText('result', result('Bia não conseguiu responder (motivo técnico: x).'), 'Bia'), 'Bia não conseguiu responder')
+  assert.equal(sendRowText('result', result('Não há bot chamado Rui.', true), 'Rui'), 'A mensagem a Rui não foi')
+  assert.equal(callArg({ args: { text: (key) => (key === 'para' ? 'Bia' : undefined) } }, 'para'), 'Bia')
+  assert.equal(callArg({ call: { argsRaw: '{"para":"Bia","mensagem":"Oi"}' } }, 'mensagem'), 'Oi')
+  assert.equal(callArg({ argsRaw: '{"para":"Bi' }, 'para'), undefined, 'incomplete JSON while streaming')
+})
+
 test('apply registers the icon, the panel, the bots column, the header badge and the voice section', async () => {
   const exports = moduleOf()
   const registrations = []
@@ -107,6 +121,7 @@ test('apply registers the icon, the panel, the bots column, the header badge and
       ['conversation.session.header.actions', 'dsh-open-bots-nova-conversa', 'HeaderNewChat'],
       ['conversation.session.header.actions', 'dsh-open-bots-pedido', 'ExchangeChip'],
       ['conversation.chat.turnTail', 'dsh-open-bots-conversa-entre-bots', 'ExchangeLine'],
+      ['tool.call.toolview', 'bot_send', 'BotSendRow'],
       ['conversation.input.left', 'dsh-open-bots-pasta', 'FolderControl'],
       ['conversation.chat.assistant-actions', 'dsh-open-bots-ouvir', 'ListenAction'],
       ['conversation.chat.turnTail', 'dsh-open-bots-midia', 'MediaStrip'],

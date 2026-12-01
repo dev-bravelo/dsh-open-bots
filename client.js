@@ -37,7 +37,7 @@ window.__ModuleLoader__.load({
       memory: 'memória',
       tools: 'ferramentas dos bots',
       messages: 'mensagens entre bots',
-      meeting: 'salas de bots',
+      meeting: 'grupos de bots',
       permission: 'permissão por bot',
       appearance: 'fotos',
       preview: 'última mensagem',
@@ -117,6 +117,8 @@ window.__ModuleLoader__.load({
         notices: [],
         /** Requests between bots, running and lately ended (messages.js board). */
         requests: [],
+        /** Rooms of bots, for the column (meeting.js). */
+        rooms: [],
         /** Notices born in the screen itself, such as a rejected name. */
         localNotices: [],
         online: true,
@@ -167,6 +169,7 @@ window.__ModuleLoader__.load({
                 modules: body.modules ?? [],
                 notices: body.notices ?? [],
                 requests: Array.isArray(body.requests) ? body.requests : [],
+                rooms: Array.isArray(body.rooms) ? body.rooms : [],
                 online: true,
                 loaded: true,
                 fresh: true,
@@ -995,7 +998,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       return !wanted || fold(bot.name).includes(wanted) || fold(bot.title).includes(wanted)
     }
 
-    function BotsColumn({ store, openSession, wide = true, useSessions, useSessionStatus }) {
+    function BotsColumn({ store, openSession, openRoom, wide = true, useSessions, useSessionStatus }) {
       const state = useStore(store)
       const statuses = useSessionStatus ? useSessionStatus((s) => s) : undefined
       const byId = useSessions ? useSessions((s) => s.byId) : undefined
@@ -1150,12 +1153,18 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                 running(leader) || leader.failure || activityOf(leader, state)?.live ? h('span', { className: 'dob-meta' }, metaOf(leader, running(leader), activityOf(leader, state))) : null,
               )
             : null,
-          others.length
+          // Rooms sit in the same list as the bots, in creation order (2026-12-01); a search shows bots only.
+          others.length || (!query && (state.rooms ?? []).length && openRoom)
             ? h(
                 'ul',
-                { key: 'lista', className: 'dob-col-list', 'aria-label': 'Outros bots' },
-                others.map((bot) =>
-                  h(
+                { key: 'lista', className: 'dob-col-list', 'aria-label': 'Outros bots e grupos' },
+                [
+                  ...others.map((bot) => ({ at: bot.createdAt ?? '', bot })),
+                  ...(!query && openRoom ? (state.rooms ?? []).map((room) => ({ at: room.criadaEm ?? '', room })) : []),
+                ]
+                  .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+                  .map(({ bot, room }) =>
+                  room ? h(RoomRow, { key: `sala-${room.id}`, room, state, openRoom }) : h(
                     'li',
                     { key: bot.id },
                     h(
@@ -1189,6 +1198,387 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 
     /** Below the Harness's own list (priority 0): the lowest priority renders in a single slot. */
     const COLUMN_PRIORITY = -10
+
+    /** The room page, a main panel of its own (opened through the Harness's layout service). */
+    const ROOM_PANEL = 'dsh-open-bots-sala'
+
+    /** Which room the room page shows (one at a time). */
+    function createRoomSelection() {
+      let current = ''
+      const listeners = new Set()
+      return {
+        get: () => current,
+        set(id) {
+          current = id
+          for (const listener of [...listeners]) listener()
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      }
+    }
+
+    /**
+     * A bot's color in a room: its own, else a hue fixed by its id, so each bot is told apart at a glance
+     * (2026-12-01). Mixed with the theme's text color, so it stays readable on light and dark themes.
+     */
+    function roomColor(bot) {
+      if (!bot) return undefined
+      let hue = 0
+      for (const char of String(bot.id)) hue = (hue * 31 + char.charCodeAt(0)) % 360
+      const base = bot.appearance?.color || `hsl(${hue} 70% 45%)`
+      return `color-mix(in oklab, ${base} 72%, var(--dsw-alias-label-primary, #1a1a1a))`
+    }
+
+    /** Names in a sentence: "Ana", "Ana e Bia", "Ana, Bia e Cris". */
+    function namesSentence(names) {
+      return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} e ${names.at(-1)}`
+    }
+
+    /** A few overlapping photos (the members of a room, or who is thinking). */
+    function StackedAvatars({ bots, size = 22, max = 3 }) {
+      const shown = bots.slice(0, max)
+      return h(
+        'span',
+        { className: 'dob-stack', 'aria-hidden': true },
+        shown.map((bot, index) => h('span', { key: bot.id, className: 'dob-stack-face', style: { marginLeft: index ? -Math.round(size / 3) : 0, zIndex: shown.length - index } }, h(Avatar, { bot, size }))),
+        bots.length > max ? h('span', { className: 'dob-stack-more' }, `+${bots.length - max}`) : null,
+      )
+    }
+
+    /**
+     * A room's picture: up to four member photos in a 2 by 2 grid, the size of a bot's photo.
+     */
+    function RoomAvatar({ bots, size = 36 }) {
+      const shown = bots.slice(0, 4)
+      // Two members overlap diagonally, larger; three or four share a 2 by 2 grid.
+      const cell = Math.round(size * (shown.length === 1 ? 1 : shown.length === 2 ? 0.66 : 0.5))
+      return h(
+        'span',
+        { className: 'dob-room-avatar', 'aria-hidden': true, style: { width: size, height: size }, 'data-count': shown.length },
+        shown.map((bot) => h('span', { key: bot.id, className: 'dob-room-avatar-cell' }, h(Avatar, { bot, size: cell }))),
+      )
+    }
+
+    /** The second line of a room in the column: who is thinking now, else the last message (its text, as for a bot). */
+    function roomMeta(room, nameOf) {
+      if (room.pensando?.length) {
+        const names = room.pensando.map(nameOf)
+        return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), `${namesSentence(names)} ${names.length > 1 ? 'estão' : 'está'} pensando…`)
+      }
+      if (!room.previa) return 'Sem mensagens ainda'
+      return `${room.previa.de === 'usuario' ? 'Você: ' : ''}${room.previa.texto.replace(/\s+/g, ' ')}`
+    }
+
+    /** A room in the bots column, among the bots: opening it shows the room page. */
+    function RoomRow({ room, state, openRoom }) {
+      const botOf = (id) => (state.bots ?? []).find((bot) => bot.id === id)
+      const nameOf = (id) => botOf(id)?.name ?? 'bot apagado'
+      return h(
+        'li',
+        null,
+        h(
+          'button',
+          { type: 'button', className: 'dob-col-row dob-room-row', onClick: () => openRoom(room.id), title: `Grupo com ${namesSentence(room.membros.map(nameOf))}` },
+          h(RoomAvatar, { bots: room.membros.map(botOf).filter(Boolean), size: 36 }),
+          h('span', { className: 'dob-col-text' }, h('span', { className: 'dob-name' }, room.nome), h('span', { className: 'dob-meta' }, roomMeta(room, nameOf))),
+        ),
+      )
+    }
+
+    /** Lowercase without accents, to match "@lu" with "Lúcio". */
+    const plain = (value) => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+    /**
+     * Who can be called after "@": everyone first, then the members whose name starts with what was
+     * typed (or holds it, after them). At most 7.
+     */
+    function mentionOptions(members, query) {
+      const typed = plain(query)
+      const all = [{ id: 'todos', name: 'todos' }, ...members.map((bot) => ({ id: bot.id, name: bot.name, bot }))]
+      const starts = all.filter((option) => plain(option.name).startsWith(typed))
+      const holds = all.filter((option) => !starts.includes(option) && typed && plain(option.name).includes(typed))
+      return [...starts, ...holds].slice(0, 7)
+    }
+
+    /** A message's text with "@Name" and "@todos" marked, the name in the bot's color. */
+    function withMentions(text, members) {
+      const names = members.map((bot) => ({ name: bot.name, bot })).concat([{ name: 'todos' }]).sort((a, b) => b.name.length - a.name.length)
+      const escaped = names.map((entry) => entry.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      if (!escaped.length) return text
+      const pattern = new RegExp(`@(${escaped.join('|')})(?![\\p{L}\\p{N}])`, 'giu')
+      const parts = []
+      let last = 0
+      for (const match of text.matchAll(pattern)) {
+        const entry = names.find((one) => plain(one.name) === plain(match[1]))
+        if (match.index > last) parts.push(text.slice(last, match.index))
+        parts.push(h('span', { key: `m${match.index}`, className: 'dob-room-mention', style: { color: entry?.bot ? roomColor(entry.bot) : undefined } }, match[0]))
+        last = match.index + match[0].length
+      }
+      if (!parts.length) return text
+      if (last < text.length) parts.push(text.slice(last))
+      return parts
+    }
+
+    /** The time between two room messages that earns a time line, and how it reads (today, yesterday, a date). */
+    const ROOM_TIME_GAP_MS = 15 * 60_000
+    function roomTimeLabel(iso, now = new Date()) {
+      const at = new Date(iso)
+      const clock = at.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      const day = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+      const days = Math.round((day(now) - day(at)) / 86_400_000)
+      if (days === 0) return `Hoje ${clock}`
+      if (days === 1) return `Ontem ${clock}`
+      return `${at.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${clock}`
+    }
+
+    /**
+     * A room of bots (plan MT-84): the person and the bots in one thread. The person's messages on the
+     * right, as in the Harness's chat; each bot's on the left under its photo and name in its color
+     * (the name is always there: the color is never the only sign); who is thinking now above the box.
+     * A new message stops what is running and starts a new conversation (meeting.js say).
+     */
+    function RoomPage({ store, selection, openSession }) {
+      const state = useStore(store)
+      const roomId = React.useSyncExternalStore(selection.subscribe, selection.get)
+      const [room, setRoom] = React.useState(null)
+      const [error, setError] = React.useState('')
+      const [text, setText] = React.useState('')
+      const [sending, setSending] = React.useState(false)
+      const listRef = React.useRef(null)
+      // Typing "@" opens the list of who can be called: everyone first, then the members (2026-12-01).
+      const inputRef = React.useRef(null)
+      const [mention, setMention] = React.useState(null)
+      React.useEffect(() => {
+        if (!roomId) return undefined
+        let alive = true
+        Promise.resolve(store.act('room', { id: roomId }))
+          .then((value) => {
+            if (!alive) return
+            setRoom(value)
+            setError(value ? '' : 'Este grupo não existe mais.')
+          })
+          .catch((failure) => alive && setError(failure?.message ?? String(failure)))
+        return () => {
+          alive = false
+        }
+      }, [roomId, state.rev])
+      const count = room?.fio?.length ?? 0
+      const thinkingCount = room?.pensando?.length ?? 0
+      // New messages scroll into view only while the person is at the end: reading back is not interrupted.
+      const atEnd = React.useRef(true)
+      React.useEffect(() => {
+        atEnd.current = true
+      }, [roomId])
+      React.useEffect(() => {
+        const list = listRef.current
+        if (list && atEnd.current) list.scrollTop = list.scrollHeight
+      }, [roomId, count, thinkingCount])
+      const onScroll = (event) => {
+        const list = event.currentTarget
+        atEnd.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80
+      }
+      if (!roomId) return h('div', { className: 'dob-room dob-room-empty' }, h('p', null, 'Escolha um grupo na coluna de bots.'))
+      if (!room) return h('div', { className: 'dob-room dob-room-empty' }, h('p', { role: error ? 'alert' : 'status' }, error || 'Abrindo o grupo…'))
+      const botOf = (id) => (state.bots ?? []).find((bot) => bot.id === id)
+      const nameOf = (id) => (id === 'usuario' ? 'Você' : botOf(id)?.name ?? 'bot apagado')
+      const members = room.membros.map(botOf).filter(Boolean)
+      const options = mention ? mentionOptions(members, mention.query) : []
+      const active = options.length ? Math.min(mention?.index ?? 0, options.length - 1) : -1
+      /** Looks for "@word" right before the caret; opens, narrows or closes the list. */
+      const watchMention = (value, caret) => {
+        const found = /(^|\s)@([^\s@]{0,30})$/.exec(value.slice(0, caret))
+        setMention(found ? { start: caret - found[2].length - 1, end: caret, query: found[2], index: 0 } : null)
+      }
+      const pick = (option) => {
+        if (!mention || !option) return
+        const inserted = `@${option.name} `
+        const next = text.slice(0, mention.start) + inserted + text.slice(mention.end)
+        const caret = mention.start + inserted.length
+        setText(next)
+        setMention(null)
+        globalThis.requestAnimationFrame?.(() => {
+          const input = inputRef.current
+          if (!input) return
+          input.focus()
+          input.setSelectionRange(caret, caret)
+        })
+      }
+      const send = async () => {
+        const texto = text.trim()
+        if (!texto || sending) return
+        setSending(true)
+        setError('')
+        try {
+          await store.act('roomSay', { id: room.id, texto })
+          setText('')
+        } catch (failure) {
+          setError(failure?.message ?? String(failure))
+        } finally {
+          setSending(false)
+        }
+      }
+      const thinking = (room.pensando ?? []).map(botOf).filter(Boolean)
+      // A failure stays in the thread, at its time, as a note: never as a bot's message.
+      const entries = [...room.fio.map((message) => ({ kind: 'msg', em: message.em, message })), ...(room.avisos ?? []).map((notice, index) => ({ kind: 'note', em: notice.em, notice, index }))].sort((a, b) =>
+        a.em < b.em ? -1 : a.em > b.em ? 1 : 0,
+      )
+      return h(
+        'div',
+        { className: 'dob-room' },
+        // A floating pill at the top with the room's picture and name; the members in the tip.
+        h(
+          'header',
+          { className: 'dob-room-head', title: members.length ? `No grupo: você, ${namesSentence(members.map((bot) => bot.name))}` : 'Nenhum bot neste grupo' },
+          h('div', { className: 'dob-room-pill' }, h(RoomAvatar, { bots: members, size: 24 }), h('h1', null, room.nome)),
+        ),
+        h(
+          'div',
+          { className: 'dob-room-thread', ref: listRef, onScroll, role: 'log', 'aria-live': 'polite', 'aria-label': `Conversa do grupo ${room.nome}` },
+          entries.length
+            ? entries.map((entry, index) => {
+                if (entry.kind === 'note') return h('p', { key: `n${entry.index}-${entry.em}`, className: 'dob-room-note', role: 'note' }, `${entry.notice.bot} não conseguiu responder: ${entry.notice.motivo}`)
+                const message = entry.message
+                const previous = entries[index - 1]
+                const next = entries[index + 1]
+                const own = message.de === 'usuario'
+                // A time line when the room was quiet for a while (or at the start).
+                const timeLine = !previous || Date.parse(message.em) - Date.parse(previous.em) >= ROOM_TIME_GAP_MS
+                const runStart = timeLine || previous?.kind !== 'msg' || previous.message.de !== message.de
+                const nextStartsRun = !next || next.kind !== 'msg' || next.message.de !== message.de || Date.parse(next.em) - Date.parse(message.em) >= ROOM_TIME_GAP_MS
+                const bot = own ? undefined : botOf(message.de)
+                const replied = message.respondeA ? room.fio.find((other) => other.seq === message.respondeA) : undefined
+                const name = nameOf(message.de)
+                const nameNode =
+                  bot?.sessionId && openSession
+                    ? // The name opens the conversation with that bot.
+                      h('button', { type: 'button', className: 'dob-room-name', style: { color: roomColor(bot) }, title: `Abrir a conversa com ${name}`, onClick: () => openSession(bot.sessionId) }, name)
+                    : h('span', { className: 'dob-room-name', style: { color: roomColor(bot) } }, name)
+                return h(
+                  React.Fragment,
+                  { key: message.seq },
+                  timeLine ? h('p', { className: 'dob-room-time' }, roomTimeLabel(message.em)) : null,
+                  h(
+                    'div',
+                    { className: `dob-room-msg ${own ? 'dob-room-mine' : 'dob-room-bot'}${runStart ? ' dob-room-start' : ''}` },
+                    // A bot's name above its first bubble; its photo beside its last one.
+                    !own && runStart ? nameNode : null,
+                    h(
+                      'div',
+                      { className: 'dob-room-row-line' },
+                      !own ? h('span', { className: 'dob-room-gutter' }, nextStartsRun && bot ? h(Avatar, { bot, size: 28 }) : null) : null,
+                      h(
+                        'div',
+                        { className: 'dob-room-bubble' },
+                        replied ? h('p', { className: 'dob-room-reply' }, `↪ ${nameOf(replied.de)}: ${replied.texto.replace(/\s+/g, ' ').slice(0, 90)}`) : null,
+                        h('div', { className: 'dob-room-text' }, withMentions(message.texto, members)),
+                      ),
+                    ),
+                  ),
+                )
+              })
+            : h(
+                'div',
+                { className: 'dob-room-hint' },
+                h('p', null, 'Escreva para o grupo. Cada bot lê tudo e responde quando for com ele: chame um pelo nome, ou @todos.'),
+                h('p', { className: 'dob-room-cost' }, 'Como cada bot lê cada mensagem, o grupo gasta mais do que falar com um bot só.'),
+              ),
+        ),
+        h(
+          'div',
+          { className: 'dob-room-foot' },
+          thinking.length
+            ? h('p', { className: 'dob-room-live', role: 'status' }, h(StackedAvatars, { bots: thinking, size: 18 }), `${namesSentence(thinking.map((bot) => bot.name))} ${thinking.length > 1 ? 'estão' : 'está'} pensando…`)
+            : null,
+          error ? h('p', { className: 'dob-room-error', role: 'alert' }, error) : null,
+          h(
+            'form',
+            {
+              className: 'dob-room-form',
+              onSubmit: (event) => {
+                event.preventDefault()
+                send()
+              },
+            },
+            options.length
+              ? h(
+                  'ul',
+                  { id: 'dob-room-mentions', className: 'dob-room-mentions', role: 'listbox', 'aria-label': 'Chamar no grupo' },
+                  options.map((option, index) =>
+                    h(
+                      'li',
+                      {
+                        key: option.id,
+                        id: `dob-room-mention-${index}`,
+                        role: 'option',
+                        'aria-selected': index === active,
+                        className: `dob-room-mention-option${index === active ? ' dob-active' : ''}`,
+                        // Pick on press, before the box loses focus.
+                        onMouseDown: (event) => {
+                          event.preventDefault()
+                          pick(option)
+                        },
+                        onMouseEnter: () => setMention((current) => (current ? { ...current, index } : current)),
+                      },
+                      option.bot ? h(Avatar, { bot: option.bot, size: 24 }) : h('span', { className: 'dob-room-mention-all', 'aria-hidden': true }, '@'),
+                      h('span', { className: 'dob-room-mention-name', style: { color: option.bot ? roomColor(option.bot) : undefined } }, option.name),
+                      h('span', { className: 'dob-room-mention-note' }, option.bot ? option.bot.title || '' : 'chama todos os bots do grupo'),
+                    ),
+                  ),
+                )
+              : null,
+            h('textarea', {
+              ref: inputRef,
+              className: 'dob-room-input',
+              value: text,
+              rows: 2,
+              placeholder: `Mensagem para ${room.nome} (@ para chamar um bot)`,
+              'aria-label': `Mensagem para ${room.nome}`,
+              'aria-autocomplete': 'list',
+              'aria-expanded': options.length > 0,
+              'aria-controls': options.length ? 'dob-room-mentions' : undefined,
+              'aria-activedescendant': active >= 0 ? `dob-room-mention-${active}` : undefined,
+              onChange: (event) => {
+                setText(event.target.value)
+                watchMention(event.target.value, event.target.selectionStart ?? event.target.value.length)
+              },
+              onBlur: () => setMention(null),
+              // The caret moved without typing (click or arrows): the list follows where it is now.
+              onClick: (event) => watchMention(event.target.value, event.target.selectionStart ?? 0),
+              onKeyUp: (event) => {
+                if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) watchMention(event.target.value, event.target.selectionStart ?? 0)
+              },
+              onKeyDown: (event) => {
+                if (options.length && !event.nativeEvent?.isComposing) {
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault()
+                    const step = event.key === 'ArrowDown' ? 1 : -1
+                    setMention((current) => (current ? { ...current, index: (active + step + options.length) % options.length } : current))
+                    return
+                  }
+                  if (event.key === 'Enter' || event.key === 'Tab') {
+                    event.preventDefault()
+                    pick(options[active])
+                    return
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    setMention(null)
+                    return
+                  }
+                }
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+                  event.preventDefault()
+                  send()
+                }
+              },
+            }),
+            h('button', { type: 'submit', className: 'dob-room-send', disabled: sending || !text.trim() }, sending ? 'Enviando…' : 'Enviar'),
+          ),
+        ),
+      )
+    }
 
     /** Photo and title of the bot next to the title of its conversation; nothing in ordinary conversations. */
     function HeaderBadge({ store, sessionId }) {
@@ -4490,6 +4880,67 @@ button.dob-xchg-chip:hover{background:var(--dsw-alias-interactive-bg-hover);colo
 @media (prefers-reduced-motion:reduce){.dob-xchg .dob-dot,.dob-xchg-chip .dob-dot{animation:none}.dob-xchg-chev{transition:none}}
 `
 
+    /** Rooms of bots: the column section and the room page, in the theme's tokens, like the Harness's chat. */
+    const ROOM_CSS = `
+.dob-stack{display:inline-flex;align-items:center;flex:none}
+.dob-stack-face{display:inline-flex;border-radius:50%;box-shadow:0 0 0 2px var(--dsw-alias-bg-primary,#fff)}
+.dob-stack-more{margin-left:4px;font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.dob-room-avatar{flex:none;display:inline-grid;grid-template-columns:repeat(2,1fr);gap:1px;place-items:center;border-radius:50%;overflow:hidden}
+.dob-room-avatar[data-count="1"]{grid-template-columns:1fr}
+.dob-room-avatar[data-count="2"]{display:inline-block;position:relative;overflow:visible;border-radius:0}
+.dob-room-avatar[data-count="2"] .dob-room-avatar-cell{position:absolute;border-radius:50%;box-shadow:0 0 0 1.5px var(--dsw-alias-bg-primary,#fff)}
+.dob-room-avatar[data-count="2"] .dob-room-avatar-cell:first-child{top:0;left:0}
+.dob-room-avatar[data-count="2"] .dob-room-avatar-cell:last-child{right:0;bottom:0}
+.dob-room-avatar-cell{display:inline-flex}
+.dob-room{position:relative;display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-primary)}
+.dob-room-empty{align-items:center;justify-content:center;color:var(--dsw-alias-label-tertiary);font-size:14px}
+.dob-room-head{position:absolute;top:10px;left:0;right:0;z-index:2;display:flex;justify-content:center;pointer-events:none}
+.dob-room-pill{display:inline-flex;align-items:center;gap:8px;max-width:min(560px,calc(100% - 32px));padding:6px 14px 6px 8px;border-radius:999px;background:var(--dsw-alias-bg-primary);box-shadow:0 1px 8px rgba(0,0,0,.08),0 0 0 .5px var(--dsw-alias-border-l1);pointer-events:auto}
+.dob-room-pill h1{margin:0;font-size:14px;font-weight:500;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-room-thread{flex:1;min-height:0;overflow:auto;padding:64px 24px 16px;display:flex;flex-direction:column;gap:4px}
+.dob-room-thread>*{width:100%;max-width:760px;margin-left:auto;margin-right:auto}
+.dob-room-time{margin-top:18px;margin-bottom:4px;text-align:center;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.dob-room-msg{display:flex;flex-direction:column}
+.dob-room-start{margin-top:12px}
+.dob-room-time+.dob-room-msg{margin-top:6px}
+.dob-room-mine{align-items:flex-end}
+.dob-room-row-line{display:flex;align-items:flex-end;gap:8px;max-width:100%}
+.dob-room-mine .dob-room-row-line{justify-content:flex-end}
+.dob-room-gutter{flex:none;width:28px;display:inline-flex}
+.dob-room-bubble{min-width:0;max-width:min(82%,680px);padding:10px 14px;border-radius:18px;background:var(--dsw-alias-markdown-code-block,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary)}
+.dob-room-mine .dob-room-bubble{background:var(--dsw-alias-chat-user-bubble-bg,var(--dsw-alias-interactive-bg-active))}
+.dob-room-name{align-self:flex-start;margin:0 0 3px 50px;padding:0;border:0;background:none;font:inherit;font-size:13px;font-weight:500;color:var(--dsw-alias-label-secondary)}
+button.dob-room-name{cursor:pointer}
+button.dob-room-name:hover{text-decoration:underline}
+button.dob-room-name:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:2px;border-radius:4px}
+.dob-room-text{font-size:14px;line-height:22px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dob-room-reply{margin:0 0 4px;font-size:12px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-room-note{margin:10px 0 0 36px;font-size:12px;color:var(--dsw-alias-state-warn-primary)}
+.dob-room-hint{margin:auto;max-width:440px;text-align:center;font-size:14px;line-height:22px;color:var(--dsw-alias-label-tertiary)}
+.dob-room-hint p{margin:0}
+.dob-room-cost{margin-top:6px!important;font-size:12px}
+.dob-room-foot{padding:8px 24px 18px}
+.dob-room-foot>*{max-width:760px;margin-left:auto;margin-right:auto}
+.dob-room-live,.dob-room-error{display:flex;align-items:center;gap:8px;margin-top:0;margin-bottom:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dob-room-error{color:var(--dsw-alias-state-danger-primary,var(--dsw-alias-state-warn-primary))}
+.dob-room-mention{font-weight:600}
+.dob-room-mine .dob-room-mention{color:var(--dsw-alias-link)!important}
+.dob-room-mentions{position:absolute;left:0;bottom:calc(100% + 6px);z-index:3;min-width:260px;max-width:min(420px,100%);margin:0;padding:6px;list-style:none;border-radius:14px;background:var(--dsw-alias-bg-primary);box-shadow:0 4px 18px rgba(0,0,0,.12),0 0 0 .5px var(--dsw-alias-border-l1)}
+.dob-room-mention-option{display:flex;align-items:center;gap:10px;min-height:36px;padding:4px 8px;border-radius:9px;cursor:pointer}
+.dob-room-mention-option.dob-active{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-room-mention-all{width:24px;height:24px;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--dsw-alias-interactive-bg-hover);font-size:13px;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.dob-room-mention-name{font-size:14px;font-weight:500;color:var(--dsw-alias-label-primary);white-space:nowrap}
+.dob-room-mention-note{min-width:0;font-size:12px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-room-form{position:relative;display:flex;align-items:flex-end;gap:8px;padding:8px;border:.5px solid var(--dsw-alias-border-l1);border-radius:22px;background:var(--dsw-alias-bg-primary)}
+.dob-room-input{flex:1;min-width:0;min-height:44px;max-height:200px;resize:none;border:0;outline:none;background:transparent;font:inherit;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);padding:6px 8px}
+.dob-room-form:focus-within{border-color:var(--dsw-alias-link)}
+.dob-room-send{flex:none;height:34px;padding:0 16px;border:0;border-radius:17px;background:var(--dsw-alias-link);color:#fff;font:inherit;font-size:13px;cursor:pointer}
+.dob-room-send:disabled{opacity:.45;cursor:default}
+.dob-room-send:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:2px}
+@media (max-width:640px){.dob-room-thread,.dob-room-foot{padding-left:12px;padding-right:12px}.dob-room-bubble{max-width:88%}}
+@media (prefers-reduced-motion:reduce){.dob-room-pill{transition:none}}
+`
+
     /** The strip's style: only the theme's tokens, except over media (dark scrim, white controls). */
     const MEDIA_CSS = `
 .dob-media-probe{display:block;height:1px;pointer-events:none}
@@ -4566,7 +5017,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
         if (typeof document.createElement !== 'function') return () => speaker.stop()
         const style = document.createElement('style')
         style.dataset.plugin = PANEL_ID
-        style.textContent = LISTEN_CSS + LIVE_CSS + HEAD_CSS + MEDIA_CSS + EXCHANGE_CSS
+        style.textContent = LISTEN_CSS + LIVE_CSS + HEAD_CSS + MEDIA_CSS + EXCHANGE_CSS + ROOM_CSS
         document.head.appendChild(style)
         return () => {
           speaker.stop()
@@ -4585,9 +5036,26 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
       // its lowest priority; the Harness's list sits at 0, and an installed plugin registers at the
       // priority it passes (without one it collides at 0 and is refused: "already has a registration at
       // priority 0", seen on dsh web 0.2.2-rc.1, 2026-11-11).
+      // Rooms of bots: a main panel of the plugin, opened from the column through the layout service.
+      const roomSelection = createRoomSelection()
+      const layout = { current: undefined }
+      ctx.inject?.(['layout'], (scoped) => {
+        layout.current = scoped.layout
+        scoped.effect(
+          () => () => {
+            if (layout.current === scoped.layout) layout.current = undefined
+          },
+          'dsh-open-bots: abrir o grupo',
+        )
+      })
+      const openRoom = (id) => {
+        roomSelection.set(id)
+        layout.current?.selectPanel(ROOM_PANEL)
+      }
+      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: ROOM_PANEL, inject: () => ({ store, selection: roomSelection, openSession: (id) => ctx.uiWorkspace.openSession(id) }) }, RoomPage))
       ctx.slots.inject('sidebar.workspaces', () =>
         ctx.slots.register(
-          { name: 'sidebar.workspaces', priority: COLUMN_PRIORITY, inject: () => ({ store, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
+          { name: 'sidebar.workspaces', priority: COLUMN_PRIORITY, inject: () => ({ store, openSession: (id) => ctx.uiWorkspace.openSession(id), openRoom }) },
           BotsColumn,
         ),
       )
@@ -4696,7 +5164,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

@@ -94,7 +94,7 @@ test('the turn prompt says the room, who is in it, and the new messages with who
     { seq: 2, de: 'bia', texto: 'Uma ideia', respondeA: 1 },
     { seq: 3, de: 'ana', texto: 'Outra', proprio: true },
   ], (id) => ({ ana: 'Ana', bia: 'Bia' })[id])
-  assert.match(text, /^Sala "Lançamento"\. Você é Ana\. Na sala: o usuário e Bia\./)
+  assert.match(text, /^Grupo "Lançamento"\. Você é Ana\. No grupo: o usuário e Bia\./)
   assert.match(text, /\[#1\] Usuário: Ideias\?\n\[#2\] Bia \(respondendo a #1\): Uma ideia\n\[#3\] Você: Outra/)
   assert.match(text, /sem bot_send/)
   assert.match(text, /@Ana, por @todos/)
@@ -116,7 +116,7 @@ test('a round: every member reads at the same time; one speaks, one passes and l
     assert.deepEqual(results.map((r) => [r.bot, r.desfecho]), [['Ana', 'falou'], ['Bia', 'passou']])
     assert.deepEqual(rooms.get(id).fio.map((m) => m.de), [USER, 'ana'], 'the pass left nothing in the room')
     assert.deepEqual(rooms.newFor(id, 'bia').map((m) => m.de), ['ana'], 'Bia read the question; Ana\'s answer is new for her')
-    await assert.rejects(meeting.round('nenhuma'), /Não há essa sala/)
+    await assert.rejects(meeting.round('nenhuma'), /Não há esse grupo/)
   } finally {
     done()
   }
@@ -268,6 +268,28 @@ test('the person writing again stops the turns running and starts a new conversa
   }
 })
 
+test('the screen sees who is thinking only while a member has something to read, and failures as notices', async () => {
+  let release
+  const { meeting, rooms, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? new Promise((resolve) => (release = () => resolve({ erro: 'sem cota' }))) : 'Oi') })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia'] })
+    assert.deepEqual(meeting.live(id), { ocupada: false, pensando: [], avisos: [] })
+    await meeting.turn(id, 'bia')
+    assert.deepEqual(meeting.live(id).pensando, [], 'nothing new for Bia: never shown as thinking')
+    await rooms.post(id, { de: USER, texto: 'Oi, Ana' })
+    const ana = meeting.turn(id, 'ana')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(meeting.live(id).pensando, ['ana'])
+    release()
+    await ana
+    const live = meeting.live(id)
+    assert.deepEqual(live.pensando, [])
+    assert.deepEqual(live.avisos.map((a) => [a.bot, a.desfecho, a.motivo]), [['Ana', 'falhou', 'sem cota']])
+  } finally {
+    done()
+  }
+})
+
 test('a member that answers no text speaks nothing; one too slow fails; only members take turns', async () => {
   // Ana gets only #1 and answers no text; Bia gets #1 and #2 and never answers.
   const { meeting, rooms, done } = setup({ reply: (text) => (text.includes('[#2]') ? new Promise(() => {}) : '') })
@@ -279,8 +301,8 @@ test('a member that answers no text speaks nothing; one too slow fails; only mem
     await rooms.post(id, { de: USER, texto: 'responda' })
     const slow = await meeting.turn(id, 'bia')
     assert.equal(slow.desfecho, 'falhou')
-    await assert.rejects(meeting.turn(id, 'cris'), /não está na sala/)
-    await assert.rejects(meeting.turn('nenhuma', 'ana'), /Não há essa sala/)
+    await assert.rejects(meeting.turn(id, 'cris'), /não está no grupo/)
+    await assert.rejects(meeting.turn('nenhuma', 'ana'), /Não há esse grupo/)
   } finally {
     done()
   }

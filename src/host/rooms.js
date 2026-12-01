@@ -48,10 +48,10 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
 
   /** The members after the rules: unique, existing bots, one to MAX_MEMBERS. */
   function checkedMembers(members) {
-    if (!Array.isArray(members) || !members.length) throw new Error('Uma sala precisa de pelo menos um bot.')
+    if (!Array.isArray(members) || !members.length) throw new Error('Um grupo precisa de pelo menos um bot.')
     const unique = [...new Set(members)]
-    if (unique.length !== members.length) throw new Error('O mesmo bot aparece duas vezes na sala.')
-    if (unique.length > MAX_MEMBERS) throw new Error(`Uma sala tem no máximo ${MAX_MEMBERS} bots.`)
+    if (unique.length !== members.length) throw new Error('O mesmo bot aparece duas vezes no grupo.')
+    if (unique.length > MAX_MEMBERS) throw new Error(`Um grupo tem no máximo ${MAX_MEMBERS} bots.`)
     for (const id of unique) if (!isId(id) || !exists(id)) throw new Error(`Não há bot com o id ${id}.`)
     return unique
   }
@@ -65,11 +65,11 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
 
   /** Change one room under the file's lock; `edit` changes the room in place and returns the value to give back. */
   async function change(roomId, edit) {
-    if (!isId(roomId)) throw new Error('Não há essa sala.')
+    if (!isId(roomId)) throw new Error('Não há esse grupo.')
     let value
     await files.update(roomPath(root, roomId), (before) => {
       const room = parse(before)
-      if (!room) throw new Error('Não há essa sala.')
+      if (!room) throw new Error('Não há esse grupo.')
       value = edit(room)
       return { text: serialize(room) }
     })
@@ -88,7 +88,10 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
       return names
         .map((name) => read(name.slice(0, -5)))
         .filter(Boolean)
-        .map((room) => ({ id: room.id, nome: room.nome, membros: [...room.membros], criadaEm: room.criadaEm, ultima: room.fio.at(-1)?.em ?? room.criadaEm }))
+        .map((room) => {
+          const last = room.fio.at(-1)
+          return { id: room.id, nome: room.nome, membros: [...room.membros], criadaEm: room.criadaEm, ultima: last?.em ?? room.criadaEm, previa: last ? { de: last.de, texto: last.texto.slice(0, 140) } : null }
+        })
         .sort((a, b) => (a.ultima < b.ultima ? 1 : -1))
     },
 
@@ -101,7 +104,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     /** A new room. Its name, when not given, is the members' names the caller passes (`nomes`). */
     async create({ nome, membros, nomes = [] }) {
       const members = checkedMembers(membros)
-      const name = String(nome ?? '').trim().slice(0, NAME_LIMIT) || nomes.join(', ').slice(0, NAME_LIMIT) || 'Sala'
+      const name = String(nome ?? '').trim().slice(0, NAME_LIMIT) || nomes.join(', ').slice(0, NAME_LIMIT) || 'Grupo'
       const room = { id: newId(), nome: name, membros: members, criadaEm: new Date(now()).toISOString(), fio: [], lidoAte: Object.fromEntries(members.map((id) => [id, 0])), conversas: {} }
       await files.write(roomPath(root, room.id), serialize(room))
       return copy(room)
@@ -109,7 +112,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
 
     async rename(roomId, nome) {
       const name = String(nome ?? '').trim().slice(0, NAME_LIMIT)
-      if (!name) throw new Error('Diga o nome da sala.')
+      if (!name) throw new Error('Diga o nome do grupo.')
       return change(roomId, (room) => {
         room.nome = name
         return copy(room)
@@ -137,9 +140,9 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
       if (!text) throw new Error('A mensagem está vazia.')
       if (text.length > TEXT_LIMIT) throw new Error(`A mensagem passa de ${TEXT_LIMIT} caracteres.`)
       return change(roomId, (room) => {
-        if (de !== USER && !room.membros.includes(de)) throw new Error('Só o usuário e os bots da sala falam nela.')
+        if (de !== USER && !room.membros.includes(de)) throw new Error('Só o usuário e os bots do grupo falam nele.')
         const replyTo = respondeA ?? undefined
-        if (replyTo !== undefined && !room.fio.some((message) => message.seq === replyTo)) throw new Error('A mensagem respondida não está na sala.')
+        if (replyTo !== undefined && !room.fio.some((message) => message.seq === replyTo)) throw new Error('A mensagem respondida não está no grupo.')
         const message = { seq: lastSeq(room) + 1, de, texto: text, em: new Date(now()).toISOString(), ...(replyTo !== undefined ? { respondeA: replyTo } : {}) }
         room.fio.push(message)
         if (room.fio.length > threadLimit) room.fio.splice(0, room.fio.length - threadLimit)
@@ -161,7 +164,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     /** The member has read up to `seq` (never backwards, never past the last message). */
     async markRead(roomId, botId, seq) {
       return change(roomId, (room) => {
-        if (!room.membros.includes(botId)) throw new Error('Esse bot não está na sala.')
+        if (!room.membros.includes(botId)) throw new Error('Esse bot não está no grupo.')
         const target = Math.min(Number(seq) || 0, lastSeq(room))
         room.lidoAte[botId] = Math.max(room.lidoAte[botId] ?? 0, target)
         return room.lidoAte[botId]
@@ -171,7 +174,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     /** Each member's own conversation in the room (meeting.js), kept so it continues after a restart. */
     async setConversation(roomId, botId, sessionId) {
       return change(roomId, (room) => {
-        if (!room.membros.includes(botId)) throw new Error('Esse bot não está na sala.')
+        if (!room.membros.includes(botId)) throw new Error('Esse bot não está no grupo.')
         room.conversas = { ...(room.conversas ?? {}), [botId]: sessionId }
         return sessionId
       })

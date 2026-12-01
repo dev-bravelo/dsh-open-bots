@@ -45,10 +45,10 @@ test('the thread: the person and the members speak, numbered, replying to a mess
     assert.equal(reply.seq, 2)
     assert.equal(reply.respondeA, 1)
     assert.equal('respondeA' in (await rooms.post(id, { de: USER, texto: 'Sem resposta', respondeA: null })), false, 'null is no reply')
-    await assert.rejects(rooms.post(id, { de: 'cris', texto: 'Oi' }), /Só o usuário e os bots da sala/)
+    await assert.rejects(rooms.post(id, { de: 'cris', texto: 'Oi' }), /Só o usuário e os bots do grupo/)
     await assert.rejects(rooms.post(id, { de: USER, texto: '   ' }), /vazia/)
-    await assert.rejects(rooms.post(id, { de: USER, texto: 'x', respondeA: 99 }), /não está na sala/)
-    await assert.rejects(rooms.post('nenhuma', { de: USER, texto: 'x' }), /Não há essa sala/)
+    await assert.rejects(rooms.post(id, { de: USER, texto: 'x', respondeA: 99 }), /não está no grupo/)
+    await assert.rejects(rooms.post('nenhuma', { de: USER, texto: 'x' }), /Não há esse grupo/)
   } finally {
     done()
   }
@@ -66,7 +66,7 @@ test('each member gets only what is new, knows its own messages, and its reading
     assert.equal(await rooms.markRead(id, 'bia', 1), 2, 'never backwards')
     assert.equal(await rooms.markRead(id, 'bia', 50), 2, 'never past the last message')
     assert.deepEqual(rooms.newFor(id, 'cris'), [], 'not a member, nothing')
-    await assert.rejects(rooms.markRead(id, 'cris', 1), /não está na sala/)
+    await assert.rejects(rooms.markRead(id, 'cris', 1), /não está no grupo/)
   } finally {
     done()
   }
@@ -99,7 +99,7 @@ test('a bot added later reads only the recent messages; one who leaves loses its
     const room = await rooms.setMembers(id, ['ana', 'cris'])
     assert.deepEqual(room.lidoAte, { ana: 0, cris: 3 })
     assert.deepEqual(rooms.newFor(id, 'cris').map((m) => m.texto), ['m4', 'm5'])
-    await assert.rejects(rooms.post(id, { de: 'bia', texto: 'ainda aqui?' }), /Só o usuário e os bots da sala/)
+    await assert.rejects(rooms.post(id, { de: 'bia', texto: 'ainda aqui?' }), /Só o usuário e os bots do grupo/)
   } finally {
     done()
   }
@@ -124,7 +124,7 @@ test('list by latest activity, rename, a deleted bot leaves its rooms, remove', 
     const b = await rooms.create({ nome: 'B', membros: ['bia'] })
     await rooms.post(a.id, { de: USER, texto: 'novidade' })
     assert.deepEqual(rooms.list().map((room) => room.nome), ['A', 'B'])
-    await assert.rejects(rooms.rename(a.id, '  '), /nome da sala/)
+    await assert.rejects(rooms.rename(a.id, '  '), /nome do grupo/)
     assert.equal((await rooms.rename(a.id, 'Planejamento')).nome, 'Planejamento')
     await rooms.forgetBot('bia')
     assert.deepEqual(rooms.get(a.id).membros, ['ana'])
@@ -142,13 +142,13 @@ test('an id that is not a plain name reaches no file, and an unreadable room fil
   const { rooms, root, done } = setup()
   try {
     assert.equal(rooms.get('../pedidos'), undefined)
-    await assert.rejects(rooms.post('..\\x', { de: USER, texto: 'x' }), /Não há essa sala/)
+    await assert.rejects(rooms.post('..\\x', { de: USER, texto: 'x' }), /Não há esse grupo/)
     assert.equal(await rooms.remove('../x'), false)
     mkdirSync(path.join(root, 'salas'), { recursive: true })
     writeFileSync(path.join(root, 'salas', 'quebrada.json'), '{ isto não é json')
     assert.equal(rooms.get('quebrada'), undefined)
     assert.deepEqual(rooms.list(), [])
-    await assert.rejects(rooms.post('quebrada', { de: USER, texto: 'x' }), /Não há essa sala/)
+    await assert.rejects(rooms.post('quebrada', { de: USER, texto: 'x' }), /Não há esse grupo/)
   } finally {
     done()
   }

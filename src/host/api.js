@@ -39,7 +39,7 @@ function speechOf(shared) {
 
 /** The rooms of bots, or the reason there are none. */
 function meetingOf(shared) {
-  if (!shared.meeting) throw new Error('as salas de bots estão indisponíveis: o módulo de salas do plugin não está ativo')
+  if (!shared.meeting) throw new Error('os grupos de bots estão indisponíveis: o módulo de grupos do plugin não está ativo')
   return shared.meeting
 }
 
@@ -87,10 +87,15 @@ const ACTIONS = {
   rooms: (_roster, _p, shared) => meetingOf(shared).rooms.list(),
   room: (_roster, p, shared) => {
     const room = meetingOf(shared).rooms.get(p.id)
-    return room ? { ...room, ocupada: meetingOf(shared).busy(p.id) } : null
+    return room ? { ...room, ...meetingOf(shared).live(p.id) } : null
   },
   roomSay: (_roster, p, shared) => meetingOf(shared).say(p.id, p.texto, { respondeA: p.respondeA }),
-  roomCreate: (roster, p, shared) => meetingOf(shared).rooms.create({ nome: p.nome, membros: p.membros, nomes: (p.membros ?? []).map((id) => roster.get(id)?.name).filter(Boolean) }),
+  roomCreate: async (roster, p, shared) => {
+    const room = await meetingOf(shared).rooms.create({ nome: p.nome, membros: p.membros, nomes: (p.membros ?? []).map((id) => roster.get(id)?.name).filter(Boolean) })
+    // The column shows the new room at once.
+    shared.pulse?.bump()
+    return room
+  },
   roomPost: (_roster, p, shared) => meetingOf(shared).rooms.post(p.id, { de: USER, texto: p.texto, respondeA: p.respondeA }),
   roomTurn: (_roster, p, shared) => meetingOf(shared).turn(p.id, p.bot),
   roomRound: (_roster, p, shared) => meetingOf(shared).round(p.id),
@@ -175,6 +180,8 @@ export function apply(ctx, config, shared) {
         : null,
       // Requests between bots, running and lately ended, so the screen shows the conversation between them.
       requests: shared.messages?.board?.() ?? [],
+      // Rooms of bots, for the column: name, members, the last message and who is taking a turn now.
+      rooms: (shared.meeting?.rooms.list() ?? []).map((room) => ({ ...room, pensando: shared.meeting.live(room.id).pensando })),
     })
   })
   route(MODELS_PATH, 'dsh-open-bots: rota de modelos', async () => {

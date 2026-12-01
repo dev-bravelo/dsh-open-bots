@@ -88,6 +88,35 @@ test('the bot_send call in the steps, in words: by stage and by what came back; 
   assert.equal(callArg({ argsRaw: '{"para":"Bi' }, 'para'), undefined, 'incomplete JSON while streaming')
 })
 
+test('rooms in words: names in a sentence, the column line says who is thinking or the last message with its author', () => {
+  const { namesSentence, roomMeta, roomTimeLabel, createRoomSelection } = moduleOf().internals
+  assert.equal(namesSentence(['Ana']), 'Ana')
+  assert.equal(namesSentence(['Ana', 'Bia']), 'Ana e Bia')
+  assert.equal(namesSentence(['Ana', 'Bia', 'Cris']), 'Ana, Bia e Cris')
+  const nameOf = (id) => ({ ana: 'Ana', bia: 'Bia' })[id]
+  assert.equal(roomMeta({ previa: { de: 'usuario', texto: 'Oi\n gente' } }, nameOf), 'Você: Oi gente')
+  assert.equal(roomMeta({ previa: { de: 'bia', texto: 'Pronto' } }, nameOf), 'Pronto', 'a bot text alone, as in the list of a bot')
+  assert.equal(roomMeta({ previa: null }, nameOf), 'Sem mensagens ainda')
+  const now = new Date(2026, 11, 1, 20, 0)
+  assert.match(roomTimeLabel(new Date(2026, 11, 1, 16, 17).toISOString(), now), /^Hoje 16:17$/)
+  assert.match(roomTimeLabel(new Date(2026, 10, 30, 9, 5).toISOString(), now), /^Ontem 09:05$/)
+  assert.match(roomTimeLabel(new Date(2026, 10, 20, 9, 5).toISOString(), now), /^20\/11 09:05$/)
+  // Who is thinking renders an element (React is set by apply); it is checked on screen.
+  const { mentionOptions } = moduleOf().internals
+  const members = [{ id: 'l', name: 'Lúcio' }, { id: 'm', name: 'Moacir Mercado Livre' }, { id: 'c', name: 'Clebin' }]
+  assert.deepEqual([...mentionOptions(members, '').map((o) => o.name)], ['todos', 'Lúcio', 'Moacir Mercado Livre', 'Clebin'], 'everyone first')
+  assert.deepEqual([...mentionOptions(members, 'lu').map((o) => o.name)], ['Lúcio'], 'without accents')
+  assert.deepEqual([...mentionOptions(members, 'li').map((o) => o.name)], ['Moacir Mercado Livre'], 'holds it')
+  assert.deepEqual([...mentionOptions(members, 'c').map((o) => o.name)], ['Clebin', 'Lúcio', 'Moacir Mercado Livre'], 'starts with it first, then holds it')
+  assert.equal(mentionOptions(members, 'zz').length, 0)
+  const selection = createRoomSelection()
+  let heard = 0
+  selection.subscribe(() => heard++)
+  selection.set('sala1')
+  assert.equal(selection.get(), 'sala1')
+  assert.equal(heard, 1)
+})
+
 test('apply registers the icon, the panel, the bots column, the header badge and the voice section', async () => {
   const exports = moduleOf()
   const registrations = []
@@ -118,6 +147,7 @@ test('apply registers the icon, the panel, the bots column, the header badge and
     [
       ['sidebar.panellist', 'dsh-open-bots', 'BotsIcon'],
       ['main', 'dsh-open-bots', 'BotsPage'],
+      ['main', 'dsh-open-bots-sala', 'RoomPage'],
       ['sidebar.workspaces', undefined, 'BotsColumn'],
       ['conversation.session.header.actions', 'dsh-open-bots-bot', 'HeaderBadge'],
       ['conversation.session.header.actions', 'dsh-open-bots-nova-conversa', 'HeaderNewChat'],

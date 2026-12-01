@@ -298,9 +298,17 @@ export function botSend(shared) {
       const result = await shared.messages.send(bot, args.para, args.mensagem, { wait: args.esperar !== false, sessionId: exec.agent.id })
       if (result.outcome === 'respondida') return result.answer ? `Resposta de ${result.target}:
 ${result.answer}` : `${result.target} terminou o turno sem responder em texto.`
-      if (result.outcome === 'prazo') return `${result.target} ainda está respondendo; a resposta chega nesta conversa quando terminar.`
+      if (result.outcome === 'recibo') {
+        return `Pedido #${result.number} entregue a ${result.target}, que ainda está trabalhando. A resposta entra sozinha nesta conversa como "Resposta de ${result.target} ao pedido #${result.number}", uma vez só: não há nada a consultar nem a repetir. Se o usuário estiver esperando, diga que ${result.target} está cuidando disso.`
+      }
+      if (result.outcome === 'andamento') {
+        return `O pedido #${result.number} a ${result.target} ainda está em andamento; a resposta entra sozinha nesta conversa. Não repita o pedido.`
+      }
       if (result.outcome === 'falhou') {
         return `${result.target} não conseguiu responder (motivo técnico: ${result.reason}). Se o usuário estiver esperando, explique em palavras simples e siga sem essa resposta.`
+      }
+      if (result.outcome === 'interrompida') {
+        return `O pedido a ${result.target} foi interrompido (${result.reason}). Se o usuário estiver esperando, explique em palavras simples e siga sem essa resposta.`
       }
       return `Entregue a ${result.target}. A resposta, se houver, chega nesta conversa.`
     },

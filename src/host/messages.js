@@ -1,29 +1,40 @@
 // Bot talks to bot. All bots live in the same Harness process, so delivery is a direct call, with
 // no network.
-// - Asking (bot_send that waits) opens a work conversation of the asked bot for that one request: a
-//   child of the asking conversation, opened through the Harness's subagent path, that runs as the
-//   asked bot (roster.addWork) with its persona, memory, tools and model. The asked bot's own
-//   conversation with the person receives nothing, and the end is the child's result, not a guess
-//   from the log (01/12/2026: asking through the person's conversation queued behind the person's
-//   messages and lost track of when the answer ended). A quick answer comes back in the same turn;
-//   past the wait, it arrives later in the asking conversation.
+// - Asking (bot_send that waits) is a request with a number. It opens a work conversation of the
+//   asked bot for that one request: a child of the asking conversation, opened through the Harness's
+//   subagent path, that runs as the asked bot (roster.addWork) with its persona, memory, tools and
+//   model. The asked bot's own conversation with the person receives nothing, and the end is the
+//   child's result, not a guess from the log (01/12/2026: asking through the person's conversation
+//   queued behind the person's messages and lost track of when the answer ended).
+// - Every request ends with exactly one outcome for whoever asked: in the same turn, or, past the
+//   wait, once, later, in the asking conversation. The wait applies only where the asking bot talks
+//   to the person; inside a work conversation the request is waited on to the end, because that
+//   conversation's final text is what goes back (otherwise a nested request would return a promise).
+// - A work conversation has no deadline, but one with no activity for a long time is stopped.
 // - A one-way notice (no waiting, the introduction of a new bot) enters the target's own
 //   conversation as an agent message, through the official path (followup with createUserMessage
 //   and agent-message source, as the Harness teams package does).
 // - A chain has a hop limit, so two bots do not talk forever.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { dataRoot, requestsPath } from '../shared/paths.js'
+import { createFiles } from './files.js'
 import { liveAgent as wake } from './live.js'
 import { lastAsker } from './said.js'
 
 export const name = 'messages'
 export const inject = ['agents', 'sessionController', 'subagents']
 
-export const WAIT_MS = 90_000
+/** How long a bot talking to the person waits in the same turn before it gets a receipt. */
+export const WAIT_MS = 45_000
+/** A work conversation with no new record for this long is stopped. */
+export const IDLE_LIMIT_MS = 30 * 60_000
+const IDLE_CHECK_MS = 60_000
 export const MAX_HOPS = 6
 /** After this long with no new message, the chain of one-way notices starts over from zero. */
 export const CHAIN_WINDOW_MS = 10 * 60_000
 export const MESSAGE_LIMIT = 8000
+const SUMMARY_LIMIT = 120
 
 const textOf = (blocks) =>
   (blocks ?? [])
@@ -31,6 +42,11 @@ const textOf = (blocks) =>
     .map((part) => part.text)
     .join('\n')
     .trim()
+
+const summaryOf = (body) => {
+  const line = body.replace(/\s+/g, ' ').trim()
+  return line.length <= SUMMARY_LIMIT ? line : `${line.slice(0, SUMMARY_LIMIT - 1).trimEnd()}…`
+}
 
 /** What the asked bot reads first in its work conversation. */
 export function workPrompt(from, target, body) {
@@ -43,12 +59,54 @@ export function workPrompt(from, target, body) {
 
 const toOptions = (model) => ({ provider: model.provider, model: model.model, ...(model.reasoningEffort ? { reasoningEffort: model.reasoningEffort } : {}) })
 
-export function createMessages(ctx, shared, { waitMs = WAIT_MS, now = () => Date.now() } = {}) {
+/**
+ * The child's result as an outcome; never throws. A child the plugin stopped carries why
+ * (stopped). A text cut at the size limit is still an answer, marked as cut.
+ */
+export function outcomeOf(result, stopped) {
+  const answer = textOf(result?.output)
+  if (stopped) return { outcome: 'interrompida', answer: '', reason: stopped }
+  if (result?.stopReason === 'completed') return { outcome: 'respondida', answer }
+  if (result?.stopReason === 'max-tokens') return { outcome: 'respondida', answer: answer ? `${answer}\n[resposta cortada no limite de tamanho]` : '' }
+  if (result?.stopReason === 'aborted') return { outcome: 'interrompida', answer: '', reason: 'a conversa de trabalho foi parada antes de terminar' }
+  return { outcome: 'falhou', answer: '', reason: [result?.stopReason ?? 'error', result?.diagnostic].filter(Boolean).join(': ') }
+}
+
+export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = IDLE_LIMIT_MS, idleCheckMs = IDLE_CHECK_MS, now = () => Date.now(), root, files = createFiles() } = {}) {
   /** Hops of the chain of one-way notices that reached each conversation. */
   const chains = new Map()
-  /** Hops of the chain that opened each work conversation: a request made from inside one continues it. */
-  const workHops = new Map()
+  /** Requests still running, by number. */
+  const requests = new Map()
+  /** For each work conversation opened: the hops that opened it and who asked (small, kept while the plugin runs). */
+  const openers = new Map()
+  let saving = Promise.resolve()
   const warn = shared.warn ?? (() => {})
+  const file = root ? requestsPath(root) : undefined
+  let lastNumber = 0
+  if (file) {
+    try {
+      lastNumber = Number(JSON.parse(files.read(file) || '{}').ultimo) || 0
+    } catch {
+      warn('o registro de pedidos entre bots estava ilegível e recomeçou')
+    }
+  }
+
+  /** The requests still running go to disk, so a restart can tell whoever asked (messages after a restart: later). */
+  function persist() {
+    if (!file) return
+    const pending = [...requests.values()].map((request) => ({
+      numero: request.number,
+      trabalho: request.childId,
+      de: request.from.id,
+      conversa: request.sessionId,
+      para: request.target.id,
+      pedido: request.summary,
+      inicio: new Date(request.startedAt).toISOString(),
+    }))
+    const text = `${JSON.stringify({ ultimo: lastNumber, pendentes: pending }, null, 1)}\n`
+    // One write after the other: the last state is the one that stays.
+    saving = saving.then(() => files.write(file, text)).catch((error) => warn(`o registro de pedidos entre bots não foi gravado: ${error?.message ?? error}`))
+  }
 
   /**
    * Hops of the chain that led the conversation to this turn. In a work conversation, the hops that
@@ -56,7 +114,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, now = () => Date
    * chain starts over from zero.
    */
   function hopsFor(sessionId) {
-    if (workHops.has(sessionId)) return workHops.get(sessionId)
+    const opener = openers.get(sessionId)
+    if (opener) return opener.hops
     const events = ctx.agents.get(sessionId)?.session?.snapshotEvents?.() ?? []
     if (lastAsker(events, shared.roster)?.by !== 'bot') return 0
     const chain = chains.get(sessionId)
@@ -75,49 +134,108 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, now = () => Date
     chains.set(sessionId, { hops, at: now() })
   }
 
+  /** Stops a work conversation from outside (the guard); its result then says why. */
+  function stop(request, reason) {
+    if (request.stopped) return
+    request.stopped = reason
+    request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${request.target.name} não parou: ${error?.message ?? error}`))
+  }
+
   /**
-   * Opens the target's work conversation for one request, registered as the target's before it is
-   * born. Its life is the request's own, not the asking turn's: the asking bot may end its turn and
-   * the work goes on.
+   * The guard: a work conversation with no new record for too long is stopped. One waiting on a
+   * request of its own that is still running counts as active: the work goes on elsewhere.
    */
-  async function openWork(from, target, parent, body, hops) {
+  function watch(request) {
+    let seen = -1
+    let since = now()
+    request.watch = setInterval(() => {
+      const count = ctx.agents.get(request.childId)?.session?.snapshotEvents?.().length ?? seen
+      const waitingOnOwn = [...requests.values()].some((other) => other.sessionId === request.childId)
+      if (count !== seen || waitingOnOwn) {
+        seen = count
+        since = now()
+      } else if (now() - since >= idleLimitMs) {
+        stop(request, `sem atividade por ${Math.round(idleLimitMs / 60_000)} minutos`)
+      }
+    }, idleCheckMs)
+    // The guard does not keep the process open (the Harness shutting down, or a test finishing).
+    request.watch.unref?.()
+  }
+
+  /**
+   * Opens a request: the target's work conversation, registered as the target's before it is born.
+   * Its life is the request's own, not the asking turn's: the asking bot may end its turn and the
+   * work goes on.
+   */
+  async function open(from, target, sessionId, body, hops) {
+    const parent = ctx.agents.get(sessionId)
+    if (!parent) throw new Error('Esta conversa não está ativa agora.')
     const childId = randomUUID()
+    const request = { number: ++lastNumber, childId, from, target, sessionId, body, summary: summaryOf(body), hops, startedAt: now() }
     shared.roster.addWork(childId, target.id)
-    workHops.set(childId, hops)
+    openers.set(childId, { hops, from: from.id })
+    // Counted as running from now: the same request made again while this one opens is not opened twice.
+    requests.set(request.number, request)
     const model = target.model ?? shared.model?.defaultSelection?.()
-    const controller = new AbortController()
     try {
-      const activation = await ctx.subagents.startActivation({
+      request.activation = await ctx.subagents.startActivation({
         provider: 'spawn',
-        label: `${target.name}: ${body.replace(/\s+/g, ' ').slice(0, 60)}`,
+        label: `${target.name}: ${request.summary.slice(0, 60)}`,
         childId,
         request: {
           prompt: [{ type: 'text', text: workPrompt(from, target, body) }],
           parent,
           ...(model ? { agentOptions: toOptions(model) } : {}),
         },
-        signal: controller.signal,
+        signal: new AbortController().signal,
         delivery: 'caller',
       })
-      return { childId, activation, controller }
     } catch (error) {
       shared.roster.dropWork(childId)
-      workHops.delete(childId)
+      openers.delete(childId)
+      requests.delete(request.number)
       throw error
     }
+    persist()
+    watch(request)
+    // Settles once, whatever happens: the result, an error, or the guard.
+    request.outcome = request.activation.result
+      .then(
+        (result) => result,
+        (error) => ({ stopReason: 'error', diagnostic: String(error?.message ?? error) }),
+      )
+      .then((result) => {
+        clearInterval(request.watch)
+        requests.delete(request.number)
+        persist()
+        request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} terminou, mas não foi liberada: ${error?.message ?? error}`))
+        return outcomeOf(result, request.stopped)
+      })
+    return request
   }
 
-  /** The child's result as an outcome; a failure never throws. */
-  const outcomeOf = (target, result) =>
-    result?.stopReason === 'completed'
-      ? { outcome: 'respondida', target: target.name, answer: textOf(result.output) }
-      : { outcome: 'falhou', target: target.name, answer: '', reason: [result?.stopReason ?? 'error', result?.diagnostic].filter(Boolean).join(': ') }
+  /** The late outcome, once, in the asking conversation. */
+  function deliverLater(request) {
+    const { from, target, number, summary } = request
+    request.outcome
+      .then(async (outcome) => {
+        const blocks =
+          outcome.outcome === 'respondida'
+            ? [`Resposta de ${target.name} ao pedido #${number} (bot):`, `Pedido: ${summary}`, outcome.answer || '(terminou sem responder em texto)']
+            : outcome.outcome === 'interrompida'
+              ? [`[Aviso do plugin] O pedido #${number} a ${target.name} ("${summary}") foi interrompido: ${outcome.reason}.`]
+              : [`[Aviso do plugin] ${target.name} não conseguiu responder ao pedido #${number} ("${summary}"). Motivo técnico: ${outcome.reason}`]
+        await deliver(from, blocks, { fromSessionId: request.childId, hops: request.hops + 1, sessionId: request.sessionId })
+      })
+      .catch((error) => warn(`a resposta de ${target.name} ao pedido #${number} não chegou: ${error?.message ?? error}`))
+  }
 
   const messages = {
     /**
-     * One bot sends text to another. With wait, the request goes to a work conversation of the target
-     * and the answer comes back in the same turn; past the wait, it arrives later in the asking
-     * conversation (sessionId). Without wait, a one-way notice in the target's own conversation.
+     * One bot sends text to another. With wait, a request through a work conversation of the target:
+     * the outcome comes back in the same turn, or, past the wait, a receipt now and the outcome later
+     * in the asking conversation (sessionId). Without wait, a one-way notice in the target's own
+     * conversation.
      */
     async send(from, toName, text, { wait = true, sessionId = from.sessionId } = {}) {
       const roster = shared.roster
@@ -129,6 +247,11 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, now = () => Date
       const target = roster.list().find((bot) => bot.name.toLowerCase() === wanted || bot.id === toName)
       if (!target) throw new Error(`Não há bot chamado ${toName}. Bots: ${roster.list().map((bot) => bot.name).join(', ')}.`)
       if (target.id === from.id) throw new Error('Esse bot é você mesmo.')
+      // Inside a work conversation, the answer to whoever asked is the final text, not a message.
+      const opener = openers.get(sessionId)
+      if (opener && opener.from === target.id) {
+        throw new Error(`A sua resposta final nesta conversa já volta para ${target.name}. Responda aqui, sem bot_send.`)
+      }
       const hops = hopsFor(sessionId) + 1
       if (hops > MAX_HOPS) {
         throw new Error(`A corrente de mensagens entre bots passou de ${MAX_HOPS}. Pare aqui e responda ao usuário com o que já tem.`)
@@ -143,52 +266,44 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, now = () => Date
         return { outcome: 'entregue', target: target.name, answer: '' }
       }
 
-      const parent = ctx.agents.get(sessionId)
-      if (!parent) throw new Error('Esta conversa não está ativa agora.')
-      const work = await openWork(from, target, parent, body, hops)
+      // The same request, still running, is not opened again: its outcome is already on the way.
+      const same = [...requests.values()].find((request) => request.sessionId === sessionId && request.target.id === target.id && request.body === body)
+      if (same) return { outcome: 'andamento', target: target.name, answer: '', number: same.number }
+
+      const request = await open(from, target, sessionId, body, hops)
       await shared.identity?.record?.(from.id, { kind: 'message', to: target.name, text: body.slice(0, 500) })?.catch(() => {})
-      const settled = work.activation.result.then(
-        (result) => result,
-        (error) => ({ stopReason: 'error', diagnostic: String(error?.message ?? error) }),
-      )
-      // Releasing gives the slot back; the work conversation stays readable and the target's.
-      const release = () => work.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} terminou, mas não foi liberada: ${error?.message ?? error}`))
+      // Inside a work conversation there is no receipt: its final text is what goes back.
+      const limit = roster.isWork?.(sessionId) ? undefined : waitMs
       let timer
       const finished = await Promise.race([
-        settled.then((result) => ({ result })),
-        new Promise((resolve) => {
-          timer = setTimeout(() => resolve(undefined), waitMs)
-        }),
+        request.outcome.then((outcome) => ({ outcome })),
+        ...(limit === undefined
+          ? []
+          : [
+              new Promise((resolve) => {
+                timer = setTimeout(() => resolve(undefined), limit)
+              }),
+            ]),
       ])
       clearTimeout(timer)
-      if (finished) {
-        release()
-        return outcomeOf(target, finished.result)
-      }
-      settled
-        .then(async (result) => {
-          release()
-          const outcome = outcomeOf(target, result)
-          const blocks =
-            outcome.outcome === 'respondida'
-              ? [`Resposta de ${target.name} (bot):`, outcome.answer || '(terminou sem responder em texto)']
-              : [`[Aviso do plugin] ${target.name} não conseguiu responder. Motivo técnico: ${outcome.reason}`]
-          await deliver(from, blocks, { fromSessionId: work.childId, hops: hops + 1, sessionId })
-        })
-        .catch((error) => warn(`a resposta de ${target.name} para ${from.name} não chegou: ${error?.message ?? error}`))
-      return { outcome: 'prazo', target: target.name, answer: '' }
+      if (finished) return { ...finished.outcome, target: target.name, number: request.number }
+      deliverLater(request)
+      return { outcome: 'recibo', target: target.name, answer: '', number: request.number }
     },
 
     /** An agent message with no answer awaited, such as the introduction of a new bot. */
     async notify(target, text, fromSessionId = target.sessionId) {
       await deliver(target, [text], { fromSessionId, hops: hopsFor(target.sessionId) })
     },
+
+    /** Requests still running (for the tests and, later, the screen). */
+    pending: () => [...requests.values()].map(({ number, from, target, summary, startedAt }) => ({ number, from: from.name, to: target.name, summary, startedAt })),
   }
   return messages
 }
 
-export function apply(ctx, _config, shared) {
-  const messages = createMessages(ctx, shared)
+export function apply(ctx, config, shared) {
+  const messages = createMessages(ctx, shared, { root: dataRoot(config), files: shared.files ?? createFiles() })
   shared.messages = messages
   ctx.effect(
     () => () => {

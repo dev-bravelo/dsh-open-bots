@@ -44,3 +44,5 @@ export function isInside(child, parent) {
 export const userProfilePath = (root) => path.join(root, 'usuario', 'perfil.md')
 export const userPersonaPath = (root) => path.join(root, 'usuario', 'persona.md')
 export const userRegistryPath = (root) => path.join(root, 'usuario', 'registro')
+/** Requests from one bot to another still running (messages.js). */
+export const requestsPath = (root) => path.join(root, 'pedidos.json')

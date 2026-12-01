@@ -26,10 +26,11 @@ function conversation(id) {
  * Two bots and the Harness services messages.js uses. work(text) is how Bia answers in a work
  * conversation: a text, or a promise of one; a thrown error becomes the child's error result.
  */
-function setup({ work = async () => 'Azul.', cold = false } = {}) {
+function setup({ work = async () => 'Azul.', cold = false, stopReason = 'completed' } = {}) {
   const bots = [
     { id: 'ana', name: 'Ana', sessionId: 's-ana', model: null },
     { id: 'bia', name: 'Bia', sessionId: 's-bia', model: { provider: 'nvidia', model: 'vl' } },
+    { id: 'cris', name: 'Cris', sessionId: 's-cris', model: null },
   ]
   const agents = new Map([['s-ana', conversation('s-ana')]])
   const biaAgent = conversation('s-bia')
@@ -52,13 +53,24 @@ function setup({ work = async () => 'Azul.', cold = false } = {}) {
         // Who the child runs as, at the moment it is born.
         starts.push({ spec, owner: shared.roster.bySession(spec.childId)?.id })
         agents.set(spec.childId, conversation(spec.childId))
-        const result = Promise.resolve()
-          .then(() => work(spec.request.prompt[0].text))
+        // Disposing a child still running stops it, as in the Harness: its result is "aborted".
+        let abort
+        const aborted = new Promise((resolve) => (abort = () => resolve({ stopReason: 'aborted', output: [] })))
+        const ran = Promise.resolve()
+          .then(() => work(spec.request.prompt[0].text, spec))
           .then(
-            (text) => ({ stopReason: 'completed', output: text ? [{ type: 'text', text }] : [] }),
+            (text) => ({ stopReason, output: text ? [{ type: 'text', text }] : [] }),
             (error) => ({ stopReason: 'error', output: [], diagnostic: error.message }),
           )
-        return { childId: spec.childId, result, dispose: async () => disposed.push(spec.childId) }
+        const result = Promise.race([ran, aborted])
+        return {
+          childId: spec.childId,
+          result,
+          dispose: async () => {
+            disposed.push(spec.childId)
+            abort()
+          },
+        }
       },
     },
   }
@@ -86,7 +98,7 @@ const settle = async () => {
 test("asking opens a work conversation of the target, a child of the asking conversation; the target's own conversation receives nothing", async () => {
   const { ctx, shared, ana, agents, biaAgent, records, starts, disposed } = setup()
   const result = await createMessages(ctx, shared).send(ana, 'bia', 'Qual a cor favorita do usuário?')
-  assert.deepEqual(result, { outcome: 'respondida', target: 'Bia', answer: 'Azul.' })
+  assert.deepEqual(result, { outcome: 'respondida', target: 'Bia', answer: 'Azul.', number: 1 })
   const [{ spec, owner }] = starts
   assert.equal(owner, 'bia', 'registered as Bia before it is born')
   assert.equal(spec.provider, 'spawn')
@@ -105,11 +117,13 @@ test("a target with no model of its own works on the user's default", async () =
   assert.deepEqual(starts[0]?.spec.request.agentOptions, { provider: 'deepseek', model: 'chat' })
 })
 
-test('past the wait, the answer arrives later in the asking conversation, once', async () => {
+test('past the wait, a receipt with the number; the answer arrives later in the asking conversation, once, tied to the request', async () => {
   let finish
   const { ctx, shared, ana, agents, starts } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
-  const result = await createMessages(ctx, shared, { waitMs: 10 }).send(ana, 'Bia', 'Pesquisa longa?')
-  assert.equal(result.outcome, 'prazo')
+  const messages = createMessages(ctx, shared, { waitMs: 10 })
+  const result = await messages.send(ana, 'Bia', 'Pesquisa longa?')
+  assert.deepEqual(result, { outcome: 'recibo', target: 'Bia', answer: '', number: 1 })
+  assert.deepEqual(messages.pending().map((request) => request.number), [1])
   finish('Terminei a pesquisa.')
   await settle()
   const received = agents.get('s-ana').received
@@ -117,21 +131,113 @@ test('past the wait, the answer arrives later in the asking conversation, once',
   assert.deepEqual(received[0].source, { kind: 'agent-message', form: 'relay', senderSessionId: starts[0].spec.childId })
   assert.deepEqual(
     received[0].content.map((part) => part.text),
-    ['Resposta de Bia (bot):', 'Terminei a pesquisa.'],
+    ['Resposta de Bia ao pedido #1 (bot):', 'Pedido: Pesquisa longa?', 'Terminei a pesquisa.'],
   )
+  assert.deepEqual(messages.pending(), [])
 })
 
-test('a work conversation that fails is an outcome, never an exception; later, a notice to the asking conversation', async () => {
+test('the answer and the end of the wait at the same moment: exactly one outcome, never two, never none', async () => {
+  for (let round = 0; round < 5; round++) {
+    const { ctx, shared, ana, agents } = setup({ work: () => new Promise((resolve) => setTimeout(() => resolve('Pronto.'), 10)) })
+    const result = await createMessages(ctx, shared, { waitMs: 10 }).send(ana, 'Bia', 'Rápido?')
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await settle()
+    const late = agents.get('s-ana').received.length
+    assert.equal(result.outcome === 'recibo' ? late : late + 1, 1, `${result.outcome}, ${late} late`)
+  }
+})
+
+test('a work conversation that fails is an outcome, never an exception; later, a notice tied to the request', async () => {
   const { ctx, shared, ana } = setup({ work: async () => Promise.reject(new Error('provider down')) })
   const result = await createMessages(ctx, shared).send(ana, 'Bia', 'Oi?')
-  assert.deepEqual(result, { outcome: 'falhou', target: 'Bia', answer: '', reason: 'error: provider down' })
+  assert.deepEqual(result, { outcome: 'falhou', target: 'Bia', answer: '', reason: 'error: provider down', number: 1 })
 
   let fail
   const late = setup({ work: () => new Promise((_resolve, reject) => (fail = reject)) })
-  assert.equal((await createMessages(late.ctx, late.shared, { waitMs: 10 }).send(late.ana, 'Bia', 'Oi?')).outcome, 'prazo')
+  assert.equal((await createMessages(late.ctx, late.shared, { waitMs: 10 }).send(late.ana, 'Bia', 'Oi?')).outcome, 'recibo')
   fail(new Error('provider down'))
   await settle()
-  assert.deepEqual(late.agents.get('s-ana').received[0].content.map((part) => part.text), ['[Aviso do plugin] Bia não conseguiu responder. Motivo técnico: error: provider down'])
+  assert.deepEqual(late.agents.get('s-ana').received[0].content.map((part) => part.text), ['[Aviso do plugin] Bia não conseguiu responder ao pedido #1 ("Oi?"). Motivo técnico: error: provider down'])
+})
+
+test('an answer cut at the size limit is still an answer, marked as cut', async () => {
+  const { ctx, shared, ana } = setup({ stopReason: 'max-tokens', work: async () => 'Começo da resposta' })
+  const result = await createMessages(ctx, shared).send(ana, 'Bia', 'Texto longo?')
+  assert.equal(result.outcome, 'respondida')
+  assert.equal(result.answer, 'Começo da resposta\n[resposta cortada no limite de tamanho]')
+})
+
+test('inside a work conversation there is no receipt: the request is waited on to the end', async () => {
+  let finish
+  const { ctx, shared, bia, starts } = setup({
+    work: (_text, spec) => (spec.request.parent.id === 's-ana' ? 'Ok.' : new Promise((resolve) => (finish = resolve))),
+  })
+  const messages = createMessages(ctx, shared, { waitMs: 10 })
+  await messages.send(shared.roster.get('ana'), 'Bia', 'Pergunte à Cris.')
+  const work = starts[0].spec.childId
+  const nested = messages.send(bia, 'Cris', 'Qual o prazo?', { sessionId: work })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  finish('Sexta.')
+  assert.deepEqual(await nested, { outcome: 'respondida', target: 'Cris', answer: 'Sexta.', number: 2 })
+})
+
+test('the same request still running is not opened again; inside a work conversation, asking back whoever asked is refused', async () => {
+  let finish
+  const { ctx, shared, ana, bia, starts } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  const messages = createMessages(ctx, shared, { waitMs: 10 })
+  assert.equal((await messages.send(ana, 'Bia', 'Pesquisa longa?')).outcome, 'recibo')
+  assert.deepEqual(await messages.send(ana, 'Bia', 'Pesquisa longa?'), { outcome: 'andamento', target: 'Bia', answer: '', number: 1 })
+  assert.equal(starts.length, 1)
+  await assert.rejects(messages.send(bia, 'Ana', 'Resposta: achei.', { sessionId: starts[0].spec.childId }), /já volta para Ana\. Responda aqui, sem bot_send/)
+  finish('Achei.')
+  await settle()
+})
+
+test('the guard stops a work conversation with no activity, and the request ends as interrupted', async () => {
+  const { ctx, shared, ana, disposed, starts } = setup({ work: () => new Promise(() => {}) })
+  const messages = createMessages(ctx, shared, { waitMs: 1000, idleLimitMs: 20, idleCheckMs: 5 })
+  const result = await messages.send(ana, 'Bia', 'Trabalho parado?')
+  assert.deepEqual(result, { outcome: 'interrompida', target: 'Bia', answer: '', reason: 'sem atividade por 0 minutos', number: 1 })
+  assert.ok(disposed.includes(starts[0].spec.childId))
+  assert.deepEqual(messages.pending(), [])
+})
+
+test('the guard spares a work conversation waiting on a request of its own that is still running', async () => {
+  let finish
+  const { ctx, shared, ana, bia, starts } = setup({
+    work: (_text, spec) => (spec.request.parent.id === 's-ana' ? new Promise(() => {}) : new Promise((resolve) => (finish = resolve))),
+  })
+  const messages = createMessages(ctx, shared, { waitMs: 5, idleLimitMs: 20, idleCheckMs: 5 })
+  assert.equal((await messages.send(ana, 'Bia', 'Pergunte à Cris.')).outcome, 'recibo')
+  // Bia, inside her work conversation, waits on Cris; Cris's conversation keeps moving.
+  const nested = messages.send(bia, 'Cris', 'Qual o prazo?', { sessionId: starts[0].spec.childId })
+  for (let i = 0; i < 8; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 6))
+    ctx.agents.get(starts[1].spec.childId).events.push({ type: 'step/start' })
+  }
+  assert.deepEqual(messages.pending().map((request) => request.number), [1, 2], "Bia's work is not stopped while Cris works")
+  finish('Sexta.')
+  assert.equal((await nested).answer, 'Sexta.')
+})
+
+test('requests still running go to a file, and the numbering continues after a restart', async () => {
+  const written = new Map([['C:/dados/pedidos.json', JSON.stringify({ ultimo: 41, pendentes: [] })]])
+  const files = {
+    read: (file) => written.get(file.replaceAll('\\', '/')) ?? '',
+    write: async (file, text) => written.set(file.replaceAll('\\', '/'), text),
+  }
+  let finish
+  const { ctx, shared, ana } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  const messages = createMessages(ctx, shared, { waitMs: 10, root: 'C:/dados', files })
+  assert.equal((await messages.send(ana, 'Bia', 'Pesquisa longa?')).number, 42)
+  await settle()
+  const saved = JSON.parse(written.get('C:/dados/pedidos.json'))
+  assert.equal(saved.ultimo, 42)
+  assert.deepEqual(saved.pendentes.map((request) => [request.numero, request.de, request.para, request.conversa, request.pedido]), [[42, 'ana', 'bia', 's-ana', 'Pesquisa longa?']])
+  finish('Pronto.')
+  await settle()
+  assert.deepEqual(JSON.parse(written.get('C:/dados/pedidos.json')).pendentes, [])
 })
 
 test('a work conversation that cannot open is not left registered as the target', async () => {
@@ -146,7 +252,7 @@ test('a work conversation that cannot open is not left registered as the target'
 test('clear refusals: unknown target, to oneself, empty, too long and an inactive asking conversation', async () => {
   const { ctx, shared, ana } = setup()
   const messages = createMessages(ctx, shared)
-  await assert.rejects(messages.send(ana, 'Rui', 'oi'), /Não há bot chamado Rui\. Bots: Ana, Bia\./)
+  await assert.rejects(messages.send(ana, 'Rui', 'oi'), /Não há bot chamado Rui\. Bots: Ana, Bia, Cris\./)
   await assert.rejects(messages.send(ana, 'ana', 'oi'), /você mesmo/)
   await assert.rejects(messages.send(ana, 'Bia', '  '), /Diga o que mandar/)
   await assert.rejects(messages.send(ana, 'Bia', 'x'.repeat(8001)), /passa de 8000/)
@@ -154,18 +260,15 @@ test('clear refusals: unknown target, to oneself, empty, too long and an inactiv
 })
 
 test('a request made from inside a work conversation continues its chain, up to the limit', async () => {
-  const { ctx, shared, ana, bia, starts } = setup()
+  const { ctx, shared, bots, starts } = setup()
   const messages = createMessages(ctx, shared)
-  let from = ana
-  let to = 'Bia'
+  // Ana → Bia → Cris → Ana …: each one asks the next from inside the work conversation it was asked in.
   let sessionId = 's-ana'
   for (let i = 0; i < 6; i++) {
-    await messages.send(from, to, `rodada ${i}`, { sessionId })
-    // The next request comes from inside the work conversation this one opened.
+    await messages.send(bots[i % 3], bots[(i + 1) % 3].name, `rodada ${i}`, { sessionId })
     sessionId = starts.at(-1).spec.childId
-    ;[from, to] = from === ana ? [bia, 'Ana'] : [ana, 'Bia']
   }
-  await assert.rejects(messages.send(from, to, 'mais uma', { sessionId }), /corrente de mensagens entre bots passou de 6/)
+  await assert.rejects(messages.send(bots[0], 'Bia', 'mais uma', { sessionId }), /corrente de mensagens entre bots passou de 6/)
 })
 
 test('the chain of one-way notices stops at the limit, skips Harness blocks and the team colleague, and restarts when the user speaks', async () => {

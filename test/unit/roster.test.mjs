@@ -259,6 +259,28 @@ test('subagents, children, reopened conversations and the roster own conversatio
   dispose()
 })
 
+test("a work conversation registered before birth runs as the bot from its first step and never enters the bot's record", async () => {
+  const { ctx, shared, dispose } = await start()
+  const bia = await shared.roster.create({ name: 'Bia' }, { introduce: false })
+  const before = structuredClone(shared.roster.get(bia.id))
+  shared.roster.addWork('trabalho-1', bia.id)
+  shared.roster.addWork('trabalho-de-ninguem', 'b000000000000')
+  const child = fakeAgent('trabalho-1')
+  child.session.header = { origin: 'subagent', parentSessionId: shared.roster.leader().sessionId }
+  ctx.emit('agent/created', { agent: child, source: 'create' })
+  await settle()
+  assert.equal(shared.roster.bySession('trabalho-1')?.id, bia.id)
+  assert.equal(shared.roster.isWork('trabalho-1'), true)
+  assert.equal(shared.roster.isWork('trabalho-de-ninguem'), false, 'only for a bot that exists')
+  assert.equal(shared.scopes.has('trabalho-1'), true, 'persona, memory and tools are installed at birth')
+  assert.deepEqual(shared.roster.get(bia.id), before, 'not adopted: the record is untouched')
+  // Deleting the bot takes its work conversations along.
+  await shared.roster.remove(bia.id)
+  assert.equal(shared.roster.isWork('trabalho-1'), false)
+  assert.equal(shared.scopes.has('trabalho-1'), false)
+  dispose()
+})
+
 test('deleting a bot detaches every conversation it had', async () => {
   const { ctx, shared, dispose } = await start()
   const bia = await shared.roster.create({ name: 'Bia' }, { introduce: false })

@@ -294,7 +294,8 @@ export function botSend(shared) {
     async execute(args, exec) {
       const bot = callerOf(shared, exec)
       if (!shared.messages) throw new Error('As mensagens entre bots estão indisponíveis agora. Tente de novo em instantes.')
-      const result = await shared.messages.send(bot, args.para, args.mensagem, { wait: args.esperar !== false })
+      // The asking conversation, not the bot's record: it may be an earlier conversation or a work conversation.
+      const result = await shared.messages.send(bot, args.para, args.mensagem, { wait: args.esperar !== false, sessionId: exec.agent.id })
       if (result.outcome === 'respondida') return result.answer ? `Resposta de ${result.target}:
 ${result.answer}` : `${result.target} terminou o turno sem responder em texto.`
       if (result.outcome === 'prazo') return `${result.target} ainda está respondendo; a resposta chega nesta conversa quando terminar.`

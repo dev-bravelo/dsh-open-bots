@@ -62,11 +62,6 @@ export function createFailures(shared, { now = () => Date.now() } = {}) {
 
   return {
     get: (botId) => byBot.get(botId),
-    /** A bot's failure after a given moment, for whoever asked it. */
-    since(botId, at) {
-      const failure = byBot.get(botId)
-      return failure && failure.at >= at ? failure : undefined
-    },
     record(bot, error, agent) {
       if (isCancel(error)) return
       const reason = reasonOf(error) || 'erro sem descrição'

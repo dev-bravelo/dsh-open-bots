@@ -115,9 +115,18 @@ export function apply(ctx, config, shared) {
     return valid
   }
 
-  /** The bot that owns a conversation: its current one or any earlier one (bots only, 2026-11-11). */
-  const ownerOf = (sessionId) =>
-    sessionId ? all().find((bot) => bot.sessionId === sessionId || (bot.previousSessions ?? []).includes(sessionId)) : undefined
+  /**
+   * Work conversations: a child the plugin opens when one bot asks another (messages.js), which runs as
+   * the asked bot without being one of its conversations. Registered before the child is born, so the
+   * persona, the memory and the tools are there from its first step; kept out of the bot's record.
+   */
+  const works = new Map()
+  /** The bot that owns a conversation: its current one, any earlier one (bots only, 2026-11-11) or a work conversation. */
+  const ownerOf = (sessionId) => {
+    if (!sessionId) return undefined
+    if (works.has(sessionId)) return table().get(works.get(sessionId))
+    return all().find((bot) => bot.sessionId === sessionId || (bot.previousSessions ?? []).includes(sessionId))
+  }
   /** Conversations the roster is creating itself: their creation is not an adoption. */
   const creating = new Set()
   /** The bot the person opened last, told by the interface; the leader when none (in memory only). */
@@ -369,6 +378,12 @@ export function apply(ctx, config, shared) {
     get: (id) => table().get(id),
     /** The bot of a conversation, current or earlier: every conversation of a bot stays the bot's. */
     bySession: (sessionId) => ownerOf(sessionId),
+    /** A work conversation runs as this bot from birth; it never enters the bot's record. */
+    addWork: (sessionId, botId) => {
+      if (sessionId && table().get(botId)) works.set(sessionId, botId)
+    },
+    dropWork: (sessionId) => works.delete(sessionId),
+    isWork: (sessionId) => works.has(sessionId),
     /** The interface says which bot the person opened; new conversations go to it. */
     focus: (id) => {
       if (table().get(id)) currentBotId = id
@@ -573,6 +588,12 @@ export function apply(ctx, config, shared) {
         if (currentBotId === bot.id) currentBotId = ''
         const sessions = [bot.sessionId, ...(bot.previousSessions ?? [])].filter(Boolean)
         for (const sessionId of sessions) shared.scopes.detach(sessionId)
+        // Its work conversations stop running as it; the requests in them are messages.js's to close.
+        for (const [sessionId, botId] of works) {
+          if (botId !== bot.id) continue
+          works.delete(sessionId)
+          shared.scopes.detach(sessionId)
+        }
         changed()
         const missed = shared.archive ? await shared.archive.sessions(sessions) : sessions
         if (!shared.archive && sessions.length) warn(`as conversas de ${bot.name} não foram arquivadas: o registro de workspaces do Harness está indisponível`)

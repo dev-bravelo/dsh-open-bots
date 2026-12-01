@@ -8,7 +8,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { ESCALATE_WINDOW_MS, FAILURE_CONTEXT, apply, createFailures, isCancel, reasonOf } from '../../src/host/failures.js'
-import { createMessages } from '../../src/host/messages.js'
 import * as roster from '../../src/host/roster.js'
 import { harness, settle, sharedFor } from '../fakes.mjs'
 
@@ -138,17 +137,3 @@ test('plugin notices go to the leader context until its next reply', async () =>
   h.dispose()
 })
 
-test('a bot-to-bot question that failed returns the reason to whoever asked', async () => {
-  const bots = [
-    { id: 'ana', name: 'Ana', sessionId: 's-ana' },
-    { id: 'bia', name: 'Bia', sessionId: 's-bia' },
-  ]
-  const shared = {
-    roster: { list: () => bots, get: (id) => bots.find((bot) => bot.id === id) },
-    failures: { since: (botId) => (botId === 'bia' ? { at: Date.now(), reason: 'MISSING_CREDENTIAL' } : undefined) },
-  }
-  const bia = { id: 's-bia', events: [], session: { snapshotEvents: () => bia.events }, followup() {}, whenIdle: async () => {} }
-  const ctx = { agents: { get: (id) => (id === 's-bia' ? bia : { id, events: [], session: { snapshotEvents: () => [] }, followup() {}, whenIdle: async () => {} }) } }
-  const result = await createMessages(ctx, shared).send(bots[0], 'Bia', 'oi?')
-  assert.deepEqual(result, { outcome: 'falhou', target: 'Bia', answer: '', reason: 'MISSING_CREDENTIAL' })
-})

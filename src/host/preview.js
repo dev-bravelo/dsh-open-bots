@@ -40,6 +40,8 @@ export function apply(ctx, _config, shared) {
         agent.ctx.on('session/event', (session, event) => {
           // The scope also receives the sessions it opens, such as subagents: only the bot's own conversation counts.
           if (event?.type !== 'assistant/message' || session?.id !== agent.id) return
+          // A work conversation answers another bot, not the person: it is not the bot's last message.
+          if (shared.roster?.isWork?.(agent.id)) return
           const text = previewOf(event.data?.message)
           const bot = text ? shared.roster?.bySession(agent.id) : undefined
           if (!bot) return

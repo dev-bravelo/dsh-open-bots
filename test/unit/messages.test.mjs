@@ -1,43 +1,44 @@
-// Bot talks to bot: delivery as an agent message, ask and wait, an answer that arrives after the
-// time limit, a stopped conversation reopened, a chain with a hop limit and no deadlock.
+// Bot talks to bot: asking opens a work conversation of the asked bot (a child of the asking
+// conversation, running as the asked bot), the answer comes back in the same turn or later in the
+// asking conversation; a one-way notice enters the target's own conversation; a chain has a hop limit.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createMessages } from '../../src/host/messages.js'
+import { createMessages, workPrompt } from '../../src/host/messages.js'
 import { lastAsker } from '../../src/host/said.js'
 import * as tools from '../../src/host/tools.js'
 
-/** Fake conversation: keeps the messages received and answers with respond(text), when there is one. */
-function conversation(id, respond = async () => undefined) {
+/** Fake conversation: keeps the messages it receives. */
+function conversation(id) {
   const agent = {
     id,
     events: [],
     received: [],
-    idle: Promise.resolve(),
     session: { snapshotEvents: () => agent.events },
     followup(input) {
       agent.received.push(input)
       agent.events.push({ type: 'user/message', data: { source: input.source, content: input.content } })
-      const text = input.content.map((part) => part.text).join('\n')
-      agent.idle = (async () => {
-        const reply = await respond(text, input)
-        if (reply !== undefined) agent.events.push({ type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: reply }] } } })
-      })()
     },
-    whenIdle: () => agent.idle,
   }
   return agent
 }
 
-function setup({ bia = async () => 'Azul.', cold = false } = {}) {
+/**
+ * Two bots and the Harness services messages.js uses. work(text) is how Bia answers in a work
+ * conversation: a text, or a promise of one; a thrown error becomes the child's error result.
+ */
+function setup({ work = async () => 'Azul.', cold = false } = {}) {
   const bots = [
-    { id: 'ana', name: 'Ana', sessionId: 's-ana' },
-    { id: 'bia', name: 'Bia', sessionId: 's-bia' },
+    { id: 'ana', name: 'Ana', sessionId: 's-ana', model: null },
+    { id: 'bia', name: 'Bia', sessionId: 's-bia', model: { provider: 'nvidia', model: 'vl' } },
   ]
   const agents = new Map([['s-ana', conversation('s-ana')]])
-  const biaAgent = conversation('s-bia', bia)
+  const biaAgent = conversation('s-bia')
   if (!cold) agents.set('s-bia', biaAgent)
   const renamed = []
   const warnings = []
+  const works = new Map()
+  const starts = []
+  const disposed = []
   const ctx = {
     agents: { get: (id) => agents.get(id) },
     sessionController: {
@@ -46,70 +47,129 @@ function setup({ bia = async () => 'Azul.', cold = false } = {}) {
         if (request.sessionId === 's-bia') agents.set('s-bia', biaAgent)
       },
     },
+    subagents: {
+      async startActivation(spec) {
+        // Who the child runs as, at the moment it is born.
+        starts.push({ spec, owner: shared.roster.bySession(spec.childId)?.id })
+        agents.set(spec.childId, conversation(spec.childId))
+        const result = Promise.resolve()
+          .then(() => work(spec.request.prompt[0].text))
+          .then(
+            (text) => ({ stopReason: 'completed', output: text ? [{ type: 'text', text }] : [] }),
+            (error) => ({ stopReason: 'error', output: [], diagnostic: error.message }),
+          )
+        return { childId: spec.childId, result, dispose: async () => disposed.push(spec.childId) }
+      },
+    },
   }
   const records = []
   const shared = {
-    roster: { list: () => bots, get: (id) => bots.find((bot) => bot.id === id), bySession: (sessionId) => bots.find((bot) => bot.sessionId === sessionId) },
+    roster: {
+      list: () => bots,
+      get: (id) => bots.find((bot) => bot.id === id),
+      bySession: (sessionId) => (works.has(sessionId) ? bots.find((bot) => bot.id === works.get(sessionId)) : bots.find((bot) => bot.sessionId === sessionId)),
+      addWork: (sessionId, botId) => works.set(sessionId, botId),
+      dropWork: (sessionId) => works.delete(sessionId),
+      isWork: (sessionId) => works.has(sessionId),
+    },
+    model: { defaultSelection: () => ({ provider: 'deepseek', model: 'chat' }) },
     identity: { record: async (botId, entry) => records.push({ botId, ...entry }) },
     warn: (message) => warnings.push(message),
   }
-  return { ctx, shared, bots, agents, biaAgent, renamed, warnings, records, ana: bots[0], bia: bots[1] }
+  return { ctx, shared, bots, agents, biaAgent, renamed, warnings, records, starts, disposed, works, ana: bots[0], bia: bots[1] }
 }
 
 const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
 }
 
-test('ask and wait: the answer comes back in the same turn, as an agent message on the target', async () => {
-  const { ctx, shared, ana, biaAgent, records } = setup()
-  const messages = createMessages(ctx, shared)
-  const result = await messages.send(ana, 'bia', 'Qual a cor favorita do usuário?')
+test("asking opens a work conversation of the target, a child of the asking conversation; the target's own conversation receives nothing", async () => {
+  const { ctx, shared, ana, agents, biaAgent, records, starts, disposed } = setup()
+  const result = await createMessages(ctx, shared).send(ana, 'bia', 'Qual a cor favorita do usuário?')
   assert.deepEqual(result, { outcome: 'respondida', target: 'Bia', answer: 'Azul.' })
-  const [input] = biaAgent.received
-  assert.deepEqual(input.source, { kind: 'agent-message', form: 'relay', senderSessionId: 's-ana' })
-  assert.equal(input.role, 'user')
-  assert.deepEqual(
-    input.content.map((part) => part.text),
-    ['Mensagem de Ana (bot):', 'Qual a cor favorita do usuário?', '(Sua resposta final neste turno volta para Ana.)'],
-  )
+  const [{ spec, owner }] = starts
+  assert.equal(owner, 'bia', 'registered as Bia before it is born')
+  assert.equal(spec.provider, 'spawn')
+  assert.equal(spec.delivery, 'caller')
+  assert.equal(spec.request.parent, agents.get('s-ana'), 'a child of the asking conversation')
+  assert.deepEqual(spec.request.agentOptions, { provider: 'nvidia', model: 'vl' }, "the target's model")
+  assert.equal(spec.request.prompt[0].text, workPrompt(ana, { name: 'Bia' }, 'Qual a cor favorita do usuário?'))
+  assert.equal(biaAgent.received.length, 0, "the target's conversation with the person stays untouched")
+  assert.deepEqual(disposed, [spec.childId], 'the slot is given back')
   assert.deepEqual(records, [{ botId: 'ana', kind: 'message', to: 'Bia', text: 'Qual a cor favorita do usuário?' }])
 })
 
-test('after the time limit, the answer arrives later in the conversation of whoever asked', async () => {
+test("a target with no model of its own works on the user's default", async () => {
+  const { ctx, shared, bia, starts } = setup()
+  await createMessages(ctx, shared).send(bia, 'Ana', 'Oi?', { sessionId: 's-bia' }).catch(() => {})
+  assert.deepEqual(starts[0]?.spec.request.agentOptions, { provider: 'deepseek', model: 'chat' })
+})
+
+test('past the wait, the answer arrives later in the asking conversation, once', async () => {
   let finish
-  const { ctx, shared, ana, agents } = setup({ bia: () => new Promise((resolve) => (finish = resolve)) })
-  const messages = createMessages(ctx, shared, { waitMs: 10 })
-  const result = await messages.send(ana, 'Bia', 'Pesquisa longa?')
+  const { ctx, shared, ana, agents, starts } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  const result = await createMessages(ctx, shared, { waitMs: 10 }).send(ana, 'Bia', 'Pesquisa longa?')
   assert.equal(result.outcome, 'prazo')
   finish('Terminei a pesquisa.')
   await settle()
-  const [relay] = agents.get('s-ana').received
-  assert.deepEqual(relay.source, { kind: 'agent-message', form: 'relay', senderSessionId: 's-bia' })
+  const received = agents.get('s-ana').received
+  assert.equal(received.length, 1)
+  assert.deepEqual(received[0].source, { kind: 'agent-message', form: 'relay', senderSessionId: starts[0].spec.childId })
   assert.deepEqual(
-    relay.content.map((part) => part.text),
+    received[0].content.map((part) => part.text),
     ['Resposta de Bia (bot):', 'Terminei a pesquisa.'],
   )
 })
 
-test('a stopped conversation is reopened by the controller before delivery', async () => {
-  const { ctx, shared, ana, renamed, biaAgent } = setup({ cold: true })
-  const result = await createMessages(ctx, shared).send(ana, 'Bia', 'Oi')
-  assert.equal(result.outcome, 'respondida')
-  assert.deepEqual(renamed, [{ sessionId: 's-bia', title: 'Bia' }])
-  assert.equal(biaAgent.received.length, 1)
+test('a work conversation that fails is an outcome, never an exception; later, a notice to the asking conversation', async () => {
+  const { ctx, shared, ana } = setup({ work: async () => Promise.reject(new Error('provider down')) })
+  const result = await createMessages(ctx, shared).send(ana, 'Bia', 'Oi?')
+  assert.deepEqual(result, { outcome: 'falhou', target: 'Bia', answer: '', reason: 'error: provider down' })
+
+  let fail
+  const late = setup({ work: () => new Promise((_resolve, reject) => (fail = reject)) })
+  assert.equal((await createMessages(late.ctx, late.shared, { waitMs: 10 }).send(late.ana, 'Bia', 'Oi?')).outcome, 'prazo')
+  fail(new Error('provider down'))
+  await settle()
+  assert.deepEqual(late.agents.get('s-ana').received[0].content.map((part) => part.text), ['[Aviso do plugin] Bia não conseguiu responder. Motivo técnico: error: provider down'])
 })
 
-test('clear refusals: unknown target, to oneself, empty and too long', async () => {
+test('a work conversation that cannot open is not left registered as the target', async () => {
+  const { ctx, shared, ana, works } = setup()
+  ctx.subagents.startActivation = async () => {
+    throw new Error('no slot')
+  }
+  await assert.rejects(createMessages(ctx, shared).send(ana, 'Bia', 'Oi?'), /no slot/)
+  assert.equal(works.size, 0)
+})
+
+test('clear refusals: unknown target, to oneself, empty, too long and an inactive asking conversation', async () => {
   const { ctx, shared, ana } = setup()
   const messages = createMessages(ctx, shared)
   await assert.rejects(messages.send(ana, 'Rui', 'oi'), /Não há bot chamado Rui\. Bots: Ana, Bia\./)
   await assert.rejects(messages.send(ana, 'ana', 'oi'), /você mesmo/)
   await assert.rejects(messages.send(ana, 'Bia', '  '), /Diga o que mandar/)
   await assert.rejects(messages.send(ana, 'Bia', 'x'.repeat(8001)), /passa de 8000/)
+  await assert.rejects(messages.send(ana, 'Bia', 'oi', { sessionId: 's-parada' }), /não está ativa/)
 })
 
-test('the bot chain stops at the limit, skips Harness blocks and the team colleague, and restarts when the user speaks', async () => {
-  const { ctx, shared, ana, bia, agents } = setup({ bia: async () => undefined })
+test('a request made from inside a work conversation continues its chain, up to the limit', async () => {
+  const { ctx, shared, ana, bia, starts } = setup()
+  const messages = createMessages(ctx, shared)
+  let from = ana
+  let to = 'Bia'
+  let sessionId = 's-ana'
+  for (let i = 0; i < 6; i++) {
+    await messages.send(from, to, `rodada ${i}`, { sessionId })
+    // The next request comes from inside the work conversation this one opened.
+    sessionId = starts.at(-1).spec.childId
+    ;[from, to] = from === ana ? [bia, 'Ana'] : [ana, 'Bia']
+  }
+  await assert.rejects(messages.send(from, to, 'mais uma', { sessionId }), /corrente de mensagens entre bots passou de 6/)
+})
+
+test('the chain of one-way notices stops at the limit, skips Harness blocks and the team colleague, and restarts when the user speaks', async () => {
+  const { ctx, shared, ana, bia, agents } = setup()
   const messages = createMessages(ctx, shared)
   let from = ana
   let to = 'Bia'
@@ -136,55 +196,14 @@ test('the bot chain stops at the limit, skips Harness blocks and the team collea
   assert.equal(again.outcome, 'entregue')
 })
 
-test('a bot waiting on an answer is not waited on in return: no deadlock', async () => {
-  let release
-  const { ctx, shared, ana, bia } = setup({ bia: () => new Promise((resolve) => (release = resolve)) })
-  const messages = createMessages(ctx, shared, { waitMs: 5000 })
-  const asking = messages.send(ana, 'Bia', 'Pode verificar?')
-  await settle()
-  const back = await messages.send(bia, 'Ana', 'Preciso de um dado seu.')
-  assert.equal(back.outcome, 'entregue')
-  release('Verifiquei.')
-  assert.equal((await asking).answer, 'Verifiquei.')
-})
-
-test('a one-way notice brings no answer back', async () => {
-  const { ctx, shared, ana, agents } = setup({ bia: async () => 'Ok.' })
+test("a one-way notice enters the target's own conversation, reopening it if stopped, and opens no work conversation", async () => {
+  const { ctx, shared, ana, renamed, biaAgent, starts } = setup({ cold: true })
   const result = await createMessages(ctx, shared).send(ana, 'Bia', 'Aviso: terminei.', { wait: false })
   assert.equal(result.outcome, 'entregue')
-  await settle()
-  assert.equal(agents.get('s-ana').received.length, 0)
-})
-
-test('after the time limit, if the target already answered with bot_send, the answer does not arrive twice', async () => {
-  let messages
-  let finish
-  const { ctx, shared, ana, bia, agents } = setup({
-    bia: () =>
-      new Promise((resolve) => {
-        finish = async () => {
-          await messages.send(bia, 'Ana', 'Resposta direta.', { wait: false })
-          resolve('Mandei para a Ana.')
-        }
-      }),
-  })
-  messages = createMessages(ctx, shared, { waitMs: 10 })
-  assert.equal((await messages.send(ana, 'Bia', 'Pergunta longa?')).outcome, 'prazo')
-  await finish()
-  await settle()
-  const received = agents.get('s-ana').received.map((input) => input.content.map((part) => part.text).join(' '))
-  assert.deepEqual(received, ['Mensagem de Bia (bot): Resposta direta. (Sua resposta final neste turno volta para Bia.)'])
-})
-
-test('the answer is only what came after our message, not earlier work by the target', async () => {
-  const { ctx, shared, ana, biaAgent } = setup()
-  biaAgent.followup = (input) => {
-    biaAgent.events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Resultado de outra tarefa.' }] } } })
-    biaAgent.events.push({ type: 'user/message', data: { source: input.source, content: input.content } })
-    biaAgent.idle = Promise.resolve()
-  }
-  const result = await createMessages(ctx, shared).send(ana, 'Bia', 'Pergunta nova?')
-  assert.deepEqual(result, { outcome: 'respondida', target: 'Bia', answer: '' })
+  assert.deepEqual(renamed, [{ sessionId: 's-bia', title: 'Bia' }])
+  assert.deepEqual(biaAgent.received[0].source, { kind: 'agent-message', form: 'relay', senderSessionId: 's-ana' })
+  assert.deepEqual(biaAgent.received[0].content.map((part) => part.text), ['Mensagem de Ana (bot):', 'Aviso: terminei.'])
+  assert.equal(starts.length, 0)
 })
 
 test('the introduction of a new bot arrives as an agent message from whoever created it', async () => {
@@ -193,11 +212,12 @@ test('the introduction of a new bot arrives as an agent message from whoever cre
   assert.deepEqual(biaAgent.received[0].source, { kind: 'agent-message', form: 'relay', senderSessionId: 's-ana' })
 })
 
-test('bot_send: returns the answer, reports the time limit and refuses an ordinary conversation', async () => {
-  const { ctx, shared } = setup()
+test('bot_send: asks from the calling conversation, returns the answer, reports the wait and refuses an ordinary conversation', async () => {
+  const { ctx, shared, starts, agents } = setup()
   shared.messages = createMessages(ctx, shared)
   const tool = tools.botSend(shared)
   assert.equal(await tool.execute({ para: 'Bia', mensagem: 'Cor?' }, { agent: { id: 's-ana' } }), 'Resposta de Bia:\nAzul.')
+  assert.equal(starts[0].spec.request.parent, agents.get('s-ana'))
   assert.match(await tool.execute({ para: 'Bia', mensagem: 'Aviso.', esperar: false }, { agent: { id: 's-ana' } }), /Entregue a Bia/)
   await assert.rejects(tool.execute({ para: 'Bia', mensagem: 'Oi' }, { agent: { id: 'session-comum' } }), /não é de um bot/)
   shared.messages = undefined

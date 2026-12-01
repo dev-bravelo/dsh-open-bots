@@ -6,6 +6,27 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-01
+
+Checked by unit tests (365) and on `dsh web` 0.2.2 with a real model and two bots: the leader asked
+Bia for a shop name through a work conversation; then, asked in her own conversation, Bia said who
+asked, what and what she answered. Not checked: the request template and the busy notice with a
+real model (unit tests only).
+
+### Changed
+
+- **A bot's own conversation knows the work it did for other bots.** On the Desktop, the person asked
+  Pablito about the conversation he had just had with another bot, and he did not know it: the work
+  ran in a separate work conversation. Now each bot's own conversations carry, as a context read each
+  turn (not a message in the chat), the requests it answered for other bots in the last 24 hours (up
+  to 6): who asked, the request and its answer.
+- **`bot_send` proposes a request template in its description** (OBJETIVO, CONTEXTO, CAMINHOS,
+  RESPOSTA), because the other bot does not see the conversation; a short question skips it.
+- **A bot already working for others is told so in a new request**, with their numbers and summaries,
+  to say an overlap instead of repeating the work. Requests still run in parallel.
+- `pedidos.json` keeps the whole request and up to 1500 characters of the answer; the line in the chat
+  shows the whole request when opened.
+
 ## [0.4.1] - 2026-12-01
 
 Checked by unit tests and on `dsh web` 0.2.2 with a real model and two bots: the line at the end of

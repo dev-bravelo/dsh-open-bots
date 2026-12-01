@@ -13,6 +13,9 @@ export const PERSONA_SECTION = 'deployment:persona-prefix'
 export const MEMORY_CONTEXT = 'open-bots:memoria'
 /** After the Harness's own contexts (100 to 210). */
 export const MEMORY_CONTEXT_ORDER = 300
+/** The work a bot did for other bots, in its own conversations (messages.js workContextFor). */
+export const WORK_CONTEXT = 'open-bots:trabalho-com-bots'
+export const WORK_CONTEXT_ORDER = 310
 
 export function apply(ctx, config, shared) {
   const root = dataRoot(config)
@@ -43,9 +46,21 @@ export function apply(ctx, config, shared) {
           interpolate: false,
           text: () => shared.memory?.contextFor?.(agent.id) ?? '',
         })
+        // In the bot's own conversations (not in a work conversation): what it did for other bots.
+        const undoWork = agent.ctx.systemPrompt.context({
+          name: WORK_CONTEXT,
+          order: WORK_CONTEXT_ORDER,
+          interpolate: false,
+          text: () => {
+            if (shared.roster?.isWork?.(agent.id)) return ''
+            const bot = shared.roster?.bySession(agent.id)
+            return bot ? (shared.messages?.workContextFor?.(bot.id) ?? '') : ''
+          },
+        })
         return () => {
           undoSection()
           undoContext()
+          undoWork()
         }
       }),
     'dsh-open-bots: persona',

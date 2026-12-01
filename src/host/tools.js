@@ -283,11 +283,18 @@ export function botUndo(shared) {
 export function botSend(shared) {
   return defineTool({
     name: 'bot_send',
-    description:
+    description: [
       'Manda uma mensagem a outro bot, pelo nome, e espera a resposta dele, que volta aqui. Use quando o usuário pedir para falar com outro bot ou quando outro bot souber responder melhor. Não mande para si mesmo.',
+      'O outro bot não vê esta conversa: num pedido de trabalho, escreva a mensagem nestes blocos, nesta ordem, omitindo o que não houver:',
+      'OBJETIVO: o que você precisa, em uma ou duas linhas.',
+      'CONTEXTO: o que já foi feito, decidido ou descartado.',
+      'CAMINHOS: arquivos e pastas (absolutos), links ou ids; conteúdo grande vai num arquivo, e aqui só o caminho.',
+      'RESPOSTA: o formato que você quer de volta.',
+      'Uma pergunta curta ou um aviso dispensa os blocos.',
+    ].join('\n'),
     parameters: {
       para: { type: 'string', required: true, description: 'Nome do bot que vai receber.' },
-      mensagem: { type: 'string', required: true, description: 'O que dizer ou perguntar, completo, porque o outro bot não vê esta conversa.' },
+      mensagem: { type: 'string', required: true, description: 'O que dizer ou perguntar, completo, porque o outro bot não vê esta conversa (num pedido de trabalho, nos blocos da descrição).' },
       esperar: { type: 'boolean', description: 'Esperar a resposta (padrão). Falso só para avisos que não pedem resposta.' },
     },
     output: text,

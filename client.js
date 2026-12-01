@@ -1257,7 +1257,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                   'div',
                   { id: panelId, className: 'dob-xchg-panel' },
                   h('p', { className: 'dob-xchg-label' }, 'Pedido'),
-                  h('p', { className: 'dob-xchg-body' }, request.pedido),
+                  h('p', { className: 'dob-xchg-body' }, request.mensagem || request.pedido),
                   request.resposta ? h('p', { className: 'dob-xchg-label' }, request.estado === 'respondida' ? `Resposta de ${name}` : 'Motivo') : null,
                   request.resposta ? h('p', { className: 'dob-xchg-body' }, request.resposta) : null,
                   live ? h('p', { className: 'dob-xchg-body dob-xchg-wait' }, `${name} ainda está trabalhando; a resposta chega nesta conversa.`) : null,

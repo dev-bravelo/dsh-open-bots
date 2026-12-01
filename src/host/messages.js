@@ -38,8 +38,12 @@ const SUMMARY_LIMIT = 120
 /** Ended requests kept for the screen, and for how long. */
 export const DONE_LIMIT = 150
 const DONE_DAYS = 14
-/** How much of an answer the screen shows. */
-export const ANSWER_PREVIEW = 600
+/** How much of a request and of its answer is kept, for the screen and for the bot's own conversation. */
+export const ANSWER_PREVIEW = 1500
+/** What a bot's own conversation remembers of the work it did for other bots: how many, how far back. */
+export const RECENT_WORK_LIMIT = 6
+const RECENT_WORK_HOURS = 24
+const CONTEXT_ANSWER = 900
 
 /** The turn running in a conversation: the latest record that carries a turn number. */
 function currentTurn(agent) {
@@ -63,13 +67,23 @@ const summaryOf = (body) => {
   return line.length <= SUMMARY_LIMIT ? line : `${line.slice(0, SUMMARY_LIMIT - 1).trimEnd()}…`
 }
 
-/** What the asked bot reads first in its work conversation. */
-export function workPrompt(from, target, body) {
+/**
+ * What the asked bot reads first in its work conversation. When it is already working on other
+ * requests (busy: their number, who asked and the summary), it is told, so it can say a request
+ * overlaps instead of doing the same work twice: requests run in parallel, never wait for each other.
+ */
+export function workPrompt(from, target, body, busy = []) {
+  const already = busy.length
+    ? `Você já está trabalhando, em outras conversas de trabalho, em: ${busy.map((item) => `#${item.number} para ${item.from} ("${item.summary}")`).join('; ')}. Se este pedido se sobrepõe a um desses, diga isso na resposta em vez de repetir o trabalho.`
+    : ''
   return [
     `Pedido de ${from.name} (bot) para você, ${target.name}:`,
     body,
     `Esta é uma conversa de trabalho só para este pedido; o usuário não a vê nem responde aqui, então não pergunte nada a ele: se faltar algo, diga na resposta. Use as suas ferramentas e o tempo que precisar. A sua resposta final aqui volta inteira para ${from.name}, uma vez só: responda nela, e não com bot_send. Não existe depois: não prometa avisar mais tarde.`,
-  ].join('\n\n')
+    already,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 const toOptions = (model) => ({ provider: model.provider, model: model.model, ...(model.reasoningEffort ? { reasoningEffort: model.reasoningEffort } : {}) })
@@ -223,6 +237,8 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     const parent = ctx.agents.get(sessionId)
     if (!parent) throw new Error('Esta conversa não está ativa agora.')
     const childId = randomUUID()
+    // What the target is already doing for others: told in the prompt, so an overlap is said, not repeated.
+    const busy = [...requests.values()].filter((other) => other.target.id === target.id).map((other) => ({ number: other.number, from: other.from.name, summary: other.summary }))
     // The turn it was asked in: the screen shows the request at the end of that turn.
     const request = { number: ++lastNumber, childId, from, target, sessionId, turn: currentTurn(parent), body, summary: summaryOf(body), hops, startedAt: now() }
     shared.roster.addWork(childId, target.id)
@@ -237,7 +253,7 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         label: `#${request.number} · ${target.name}: ${request.summary.slice(0, 60)}`,
         childId,
         request: {
-          prompt: [{ type: 'text', text: workPrompt(from, target, body) }],
+          prompt: [{ type: 'text', text: workPrompt(from, target, body, busy) }],
           parent,
           ...(model ? { agentOptions: toOptions(model) } : {}),
         },
@@ -265,7 +281,7 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         clearInterval(request.watch)
         requests.delete(request.number)
         const outcome = outcomeOf(result, request.stopped)
-        remember({ ...recordOf(request), estado: outcome.outcome, resposta: (outcome.answer || outcome.reason || '').slice(0, ANSWER_PREVIEW), fim: new Date(now()).toISOString() })
+        remember({ ...recordOf(request), mensagem: request.body.slice(0, ANSWER_PREVIEW), estado: outcome.outcome, resposta: (outcome.answer || outcome.reason || '').slice(0, ANSWER_PREVIEW), fim: new Date(now()).toISOString() })
         persist()
         request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} terminou, mas não foi liberada: ${error?.message ?? error}`))
         return outcome
@@ -370,12 +386,37 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
      * (para), the work conversation, the state and the start of the answer.
      */
     board: () => [
-      ...done.map(({ numero, trabalho, de, conversa, turno, para, pedido, estado, resposta, inicio, fim }) => ({ numero, trabalho, de, conversa, turno, para, pedido, estado, resposta, inicio, fim })),
+      ...done.map(({ numero, trabalho, de, conversa, turno, para, pedido, mensagem, estado, resposta, inicio, fim }) => ({ numero, trabalho, de, conversa, turno, para, pedido, mensagem, estado, resposta, inicio, fim })),
       ...[...requests.values()].map((request) => {
         const { numero, trabalho, de, conversa, turno, para, pedido, inicio } = recordOf(request)
         return { numero, trabalho, de, conversa, turno, para, pedido, estado: 'andamento', inicio }
       }),
     ],
+
+    /**
+     * What a bot's own conversation knows of the work it did for other bots in work conversations
+     * (2026-12-01: without it, asked by the person, the bot did not know it had talked to another bot).
+     * Read each turn as a context, never as a message in the chat; it changes only when a request ends.
+     */
+    workContextFor(botId) {
+      const horizon = now() - RECENT_WORK_HOURS * 3_600_000
+      const items = done.filter((item) => item.para === botId && Date.parse(item.fim) >= horizon).slice(-RECENT_WORK_LIMIT)
+      if (!items.length) return ''
+      const nameOf = (id) => shared.roster?.get?.(id)?.name ?? 'um bot apagado'
+      const clock = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+      const cut = (text) => (text.length > CONTEXT_ANSWER ? `${text.slice(0, CONTEXT_ANSWER - 1).trimEnd()}…` : text)
+      const lines = items.map((item) => {
+        const asked = String(item.mensagem || item.pedido || '').trim()
+        const answer = String(item.resposta || '').trim()
+        const result =
+          item.estado === 'respondida' ? `Sua resposta: ${cut(answer) || '(sem texto)'}` : `Não terminou (${item.estado}${answer ? `: ${cut(answer)}` : ''}).`
+        return `- Pedido #${item.numero} de ${nameOf(item.de)}, ${clock(item.fim)}:\n  ${cut(asked).replace(/\n/g, '\n  ')}\n  ${result.replace(/\n/g, '\n  ')}`
+      })
+      return [
+        'Trabalho que você fez para outros bots, em conversas de trabalho separadas desta (o usuário vê esses pedidos na tela e pode perguntar; foi você quem fez):',
+        ...lines,
+      ].join('\n')
+    },
 
     /** A deleted bot: the requests it made or was asked are interrupted. */
     forgetBot(botId) {

@@ -382,6 +382,32 @@ test('the board for the screen: a request running, then ended, with the turn it 
   assert.ok(bumps >= 2, 'the screen is told when a request opens and when it ends')
 })
 
+test("the asked bot's own conversation knows the work it did for other bots: the request, its answer, who asked", async () => {
+  const { ctx, shared, ana } = setup({ work: () => 'Azul, porque combina com o logo.' })
+  const messages = createMessages(ctx, shared, { waitMs: 1000 })
+  assert.equal(messages.workContextFor('bia'), '', 'nothing done, nothing said')
+  await messages.send(ana, 'Bia', 'OBJETIVO: escolher a cor do botão.\nCONTEXTO: logo azul.')
+  await settle()
+  const text = messages.workContextFor('bia')
+  assert.match(text, /^Trabalho que você fez para outros bots/)
+  assert.match(text, /Pedido #1 de Ana/)
+  assert.match(text, /OBJETIVO: escolher a cor do botão\.\n {2}CONTEXTO: logo azul\./, 'the whole request, not only its first line')
+  assert.match(text, /Sua resposta: Azul, porque combina com o logo\./)
+  assert.equal(messages.workContextFor('ana'), '', 'the one who asked already has it in its own conversation')
+})
+
+test('a bot already working for someone is told, in the new request, what it is doing, so an overlap is said and not repeated', async () => {
+  let finish
+  const { ctx, shared, ana, starts } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })
+  const messages = createMessages(ctx, shared, { waitMs: 10 })
+  await messages.send(ana, 'Bia', 'Pesquise preços de tecido.')
+  await messages.send(ana, 'Bia', 'Preço do algodão?')
+  assert.doesNotMatch(starts[0].spec.request.prompt[0].text, /já está trabalhando/)
+  assert.match(starts[1].spec.request.prompt[0].text, /Você já está trabalhando, em outras conversas de trabalho, em: #1 para Ana \("Pesquise preços de tecido\."\)/)
+  finish('ok')
+  await settle()
+})
+
 test('requests still running go to a file, and the numbering continues after a restart', async () => {
   const written = new Map([['C:/dados/pedidos.json', JSON.stringify({ ultimo: 41, pendentes: [] })]])
   const files = {

@@ -80,6 +80,8 @@ test('the bot_send call in the steps, in words: by stage and by what came back; 
   assert.equal(sendRowText('result', result('Pedido #3 entregue a Bia, que ainda está trabalhando.'), 'Bia'), 'Mensagem a Bia · resposta a caminho')
   assert.equal(sendRowText('result', result('Entregue a Bia. A resposta, se houver, chega nesta conversa.'), 'Bia'), 'Aviso entregue a Bia')
   assert.equal(sendRowText('result', result('Bia não conseguiu responder (motivo técnico: x).'), 'Bia'), 'Bia não conseguiu responder')
+  assert.equal(sendRowText('result', result('O pedido #4 a Bia ainda está em andamento; a resposta entra sozinha nesta conversa.'), 'Bia'), 'Mensagem a Bia · resposta a caminho')
+  assert.equal(sendRowText('result', result('Bia terminou o pedido #2 sem responder em texto.'), 'Bia'), 'Bia respondeu')
   assert.equal(sendRowText('result', result('Não há bot chamado Rui.', true), 'Rui'), 'A mensagem a Rui não foi')
   assert.equal(callArg({ args: { text: (key) => (key === 'para' ? 'Bia' : undefined) } }, 'para'), 'Bia')
   assert.equal(callArg({ call: { argsRaw: '{"para":"Bia","mensagem":"Oi"}' } }, 'mensagem'), 'Oi')

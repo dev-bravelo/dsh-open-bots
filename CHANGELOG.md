@@ -6,6 +6,16 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+From the code review of 0.4.1 (after its first review) and 0.4.2:
+
+### Changed
+
+- The bots route sends the screen only the start of each request and answer (500 characters): the
+  whole board goes again at every change of any bot, and 0.4.2 had raised what is kept to 1500
+  characters each (up to about 450 KB per update with a full board). The bot's own context keeps more.
+- The `bot_send` row in the steps also reads "resposta a caminho" for a request still running and
+  "respondeu" for an answer with no text.
+
 ## [0.4.2] - 2026-12-01
 
 Checked by unit tests (365) and on `dsh web` 0.2.2 with a real model and two bots: the leader asked

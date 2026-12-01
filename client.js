@@ -1324,8 +1324,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       if (phase !== 'result') return `Mandando mensagem a ${name}…`
       const text = (block?.content ?? []).filter((part) => part?.type === 'text').map((part) => part.text).join('\n')
       if (block?.isError) return `A mensagem a ${name} não foi`
-      if (/^Resposta de /.test(text)) return `${name} respondeu`
-      if (/^Pedido #\d+ entregue/.test(text)) return `Mensagem a ${name} · resposta a caminho`
+      if (/^Resposta de |terminou o pedido #\d+ sem responder/.test(text)) return `${name} respondeu`
+      if (/^Pedido #\d+ entregue|ainda está em andamento/.test(text)) return `Mensagem a ${name} · resposta a caminho`
       if (/^Entregue a /.test(text)) return `Aviso entregue a ${name}`
       if (/não conseguiu|interrompido/.test(text)) return `${name} não conseguiu responder`
       return `Mensagem a ${name}`

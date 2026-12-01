@@ -44,6 +44,9 @@ export const ANSWER_PREVIEW = 1500
 export const RECENT_WORK_LIMIT = 6
 const RECENT_WORK_HOURS = 24
 const CONTEXT_ANSWER = 900
+/** How much of a request and of its answer the screen gets (the bots route sends the board at every change). */
+export const SCREEN_TEXT = 500
+const preview = (text) => (typeof text === 'string' && text.length > SCREEN_TEXT ? `${text.slice(0, SCREEN_TEXT - 1).trimEnd()}…` : text)
 
 /** The turn running in a conversation: the latest record that carries a turn number. */
 function currentTurn(agent) {
@@ -386,7 +389,21 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
      * (para), the work conversation, the state and the start of the answer.
      */
     board: () => [
-      ...done.map(({ numero, trabalho, de, conversa, turno, para, pedido, mensagem, estado, resposta, inicio, fim }) => ({ numero, trabalho, de, conversa, turno, para, pedido, mensagem, estado, resposta, inicio, fim })),
+      // The screen gets the start of each text: the whole list goes again at every change of any bot.
+      ...done.map(({ numero, trabalho, de, conversa, turno, para, pedido, mensagem, estado, resposta, inicio, fim }) => ({
+        numero,
+        trabalho,
+        de,
+        conversa,
+        turno,
+        para,
+        pedido,
+        mensagem: preview(mensagem),
+        estado,
+        resposta: preview(resposta),
+        inicio,
+        fim,
+      })),
       ...[...requests.values()].map((request) => {
         const { numero, trabalho, de, conversa, turno, para, pedido, inicio } = recordOf(request)
         return { numero, trabalho, de, conversa, turno, para, pedido, estado: 'andamento', inicio }

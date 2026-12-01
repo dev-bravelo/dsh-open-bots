@@ -396,6 +396,18 @@ test("the asked bot's own conversation knows the work it did for other bots: the
   assert.equal(messages.workContextFor('ana'), '', 'the one who asked already has it in its own conversation')
 })
 
+test('the board sends the screen only the start of long texts; the bot keeps more of them', async () => {
+  const long = `${'x'.repeat(1200)} FIM`
+  const { ctx, shared, ana } = setup({ work: () => long })
+  const messages = createMessages(ctx, shared, { waitMs: 1000 })
+  await messages.send(ana, 'Bia', `Pedido ${'y'.repeat(1200)}`)
+  await settle()
+  const [item] = messages.board()
+  assert.ok(item.resposta.length <= 500 && item.resposta.endsWith('…'))
+  assert.ok(item.mensagem.length <= 500 && item.mensagem.endsWith('…'))
+  assert.ok(messages.workContextFor('bia').includes('x'.repeat(800)), 'the context keeps more than the screen')
+})
+
 test('a bot already working for someone is told, in the new request, what it is doing, so an overlap is said and not repeated', async () => {
   let finish
   const { ctx, shared, ana, starts } = setup({ work: () => new Promise((resolve) => (finish = resolve)) })

@@ -9,11 +9,6 @@ import { randomUUID } from 'node:crypto'
 
 /** The size of a fact's line. A longer text is not refused: it becomes the fact's body (factLine). */
 export const FACT_LIMIT = 400
-/**
- * The size of a topic's active facts from which the topic is due for the brain's consolidation. It
- * does not refuse a write: until 2026-11-24 it did, and the bot was told to forget facts to make room.
- */
-export const TOPIC_FILE_LIMIT = 30000
 /** How much of a long text goes on the fact's line, before the cut at a sentence or word. */
 const SUMMARY_CHARS = 240
 const SUMMARY_MIN = 80
@@ -83,46 +78,6 @@ export function parseFacts(text) {
   }
   return facts
 }
-
-/**
- * Marks the fact with this id as superseded, keeping the line: it leaves every context and search,
- * and whoever reads the file by hand can bring it back by writing "ativo". Returns the new text and
- * whether it was found.
- */
-export const supersedeFact = (text, id) => withStatus(text, id, 'superado')
-
-/** Marks a superseded fact as active again (the undo of supersedeFact); returns the new text and whether it was found. */
-export const reviveFact = (text, id) => withStatus(text, id, 'ativo')
-
-function withStatus(text, id, situacao) {
-  let found = false
-  const lines = text.replace(/\r\n/g, '\n').split('\n').map((line) => {
-    const match = FACT_LINE.exec(line)
-    if (match?.[3] !== id) return line
-    found = true
-    const carried = carriedOf(match[4])
-    return formatFact(match[2], id, { date: match[1], origem: carried.origem, assunto: carried.assunto, situacao, corpo: carried.corpo })
-  })
-  return { text: lines.join('\n'), found }
-}
-
-/** A topic's text split into what stays (every line but the superseded facts) and the superseded fact lines. */
-export function splitSuperseded(text) {
-  const kept = []
-  const superseded = []
-  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
-    const match = FACT_LINE.exec(line)
-    ;(match && carriedOf(match[4]).situacao === 'superado' ? superseded : kept).push(line)
-  }
-  return { kept: kept.join('\n'), superseded }
-}
-
-/**
- * The size that counts toward a topic's limit: every line but the superseded facts, which stay in the
- * file only to be brought back. On 2026-11-12 a topic in use was at 29,372 of 30,000 characters; a
- * consolidation that supersedes its repeats must free that room.
- */
-export const activeLength = (text) => splitSuperseded(text).kept.length
 
 /** Removes the line of the fact with this id; returns the new text and whether it was found. */
 export function removeFact(text, id) {
@@ -220,11 +175,8 @@ function overlap(a, b) {
   return common >= SIMILAR_MIN_COMMON ? common / Math.min(left.size, right.size) : 0
 }
 
-/** The two texts say almost the same thing (note subject, fact): the criterion of similarFact. */
-export const sameMeaning = (a, b) => overlap(a, b) >= SIMILAR_OVERLAP
-
 /** How many subject words (by stem) two texts share. */
-export function sharedWords(a, b) {
+function sharedWords(a, b) {
   const right = meaning(b)
   let common = 0
   for (const word of meaning(a)) if (right.has(word)) common++
@@ -232,33 +184,8 @@ export function sharedWords(a, b) {
 }
 
 /**
- * The numbers in a text that none of the sources has (amounts, dates, times, versions), compared without
- * thousands separators. The subject words leave out anything under four characters, and a changed
- * amount or date is the worst thing a rewrite can bring.
- */
-export function newNumbers(text, sources) {
-  const numbers = (value) => (fold(value).match(/\d+(?:[.,]\d+)*/g) ?? []).map((number) => number.replace(/[.,](?=\d{3}\b)/g, ''))
-  const known = new Set(sources.flatMap(numbers))
-  return [...new Set(numbers(text))].filter((number) => !known.has(number))
-}
-
-/**
- * How much of a text's meaning comes from the sources: the share of its subject words (by stem) that
- * appear in any of them, from 0 to 1; 1 for a text with no subject word. A consolidation rewrites and
- * never adds: what the model writes must come from the facts it replaces.
- */
-export function covered(text, sources) {
-  const own = meaning(text)
-  if (!own.size) return 1
-  const from = new Set(sources.flatMap((source) => [...meaning(source)]))
-  let found = 0
-  for (const word of own) if (from.has(word)) found++
-  return found / own.size
-}
-
-/**
  * The active fact that says almost the same as the new text: the same subject, or mostly the
- * same meaningful words (by stem). In brain stage A2, a conversation saved "the user is
+ * same meaningful words (by stem). In a trial run (2026-11-03), a conversation saved "the user is
  * vegetarian" four times in different words, and refusing identical text caught none of them.
  * Returns the fact, or nothing.
  */

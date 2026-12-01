@@ -10,7 +10,7 @@
 import { readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { botPaths, dataRoot, userPersonaPath, userProfilePath, userRegistryPath } from '../shared/paths.js'
-import { TOPIC_FILE_LIMIT, activeLength, factLine, formatFact, newFactId, parseFacts, removeFact, reviveFact, searchFacts, secretReason, similarFact, splitSuperseded, supersedeFact, topicName } from './facts.js'
+import { factLine, formatFact, newFactId, parseFacts, removeFact, searchFacts, secretReason, similarFact, topicName } from './facts.js'
 import { createFiles } from './files.js'
 import { personSaid } from './said.js'
 
@@ -30,7 +30,7 @@ export const NEWS_DAYS = 7
 export const FULL_MEMORY_CHARS = 6000
 /**
  * The topic of the rules: how the person wants to be treated and the lessons from the bot's mistakes,
- * written by the brain or the bot (direction of 2026-11-11, docs/brain.md). Above the whole-memory
+ * written by the bot (direction of 2026-11-11). Above the whole-memory
  * size, these still go in every context, up to RULES_CHARS: a rule found only by word search would
  * apply only when the person happened to use its words.
  */
@@ -45,15 +45,11 @@ export const RULES_CHARS = 6000
 const RULES_HEADER = 'Regras e lições (como a pessoa quer ser tratada; valem sempre):'
 
 const LAYERS = ['perfil', 'registro']
-/** Where a consolidation moves the superseded facts of a topic, inside the registry (memory.archive). */
-export const ARCHIVE_DIR = 'arquivo'
 /**
  * Where the whole text of a fact longer than a line lives, inside the registry: corpo/<fact id>.md, plain
  * text the person reads and edits. The fact's line, in the topic file, holds the summary (facts.js).
  */
 export const BODY_DIR = 'corpo'
-/** Format of consolidacao.json, the marks of each topic's last consolidation. */
-const MARKS_VERSION = 1
 const SCOPES = ['bot', 'usuario']
 const fold = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim()
 
@@ -101,8 +97,7 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
     /**
      * Saves a fact. Refuses empty, repeated in the same file and anything that looks like a secret, and
      * never for size (decision of 2026-11-24): a text longer than a line is kept whole in the fact's body
-     * file and the line holds its summary (`inteiro` and `resumo` in the result); a topic past its size
-     * takes the fact and is left due for the brain's consolidation.
+     * file and the line holds its summary (`inteiro` and `resumo` in the result). A topic has no size limit.
      * `usuario` without a reason falls back to `bot` and warns: shared memory is the exception, not the default.
      */
     async write(botId, { texto, camada = 'registro', alcance = 'bot', tema, assunto, origem, motivo }) {
@@ -135,19 +130,13 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
           )
           if (existing) return { text: before, id: existing.id, duplicate: true }
           const after = `${before.trimEnd()}${before.trim() ? '\n' : ''}${formatFact(line, id, { origem, assunto, corpo: long })}\n`
-          // The facts of the perfil layer live in registro/perfil.md: the size is a topic's, not the persona's.
-          // Only the write that crosses the size counts: a topic the consolidation could not shrink is not
-          // sent back to it at every write (one model call per rest); its growth makes it due again (dueTopic).
-          return { text: after, id, duplicate: false, crossed: activeLength(before) <= TOPIC_FILE_LIMIT && activeLength(after) > TOPIC_FILE_LIMIT }
+          return { text: after, id, duplicate: false }
         })
       } catch (error) {
         if (long) files.remove(body)
         throw error
       }
       if (long && result.duplicate) files.remove(body)
-      // Only the bot's own topics are consolidated (memory.topics): the user's layer has no one to tidy it yet.
-      if (result.crossed && scope === 'bot') await due(botId, topic).catch((error) => shared.warn?.(`o tema "${topic}" cresceu e não foi marcado para arrumar: ${error?.message ?? error}`))
-      else if (result.crossed) shared.warn?.(`o tema "${topic}" da memória do usuário passou de ${TOPIC_FILE_LIMIT} caracteres; nenhuma arrumação cuida dele`)
       return { id: result.id, duplicate: result.duplicate, camada, alcance: scope, tema: topic, assunto: assunto ?? '', inteiro: long && !result.duplicate, resumo: line }
     },
 
@@ -177,78 +166,6 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
       return { id: found.id, alcance: found.alcance }
     },
 
-    /**
-     * Marks a fact as superseded, by id, the bot's or the user's: it leaves the contexts and the
-     * search but stays in the file, so it can be brought back. The brain uses this (2026-11-11): it
-     * changes the memory without a request, so nothing it does is lost for good.
-     */
-    async supersede(botId, id) {
-      const found = holding(botId, factId(id), (fact) => fact.situacao !== 'superado')
-      if (!found) throw new Error(`Não achei o fato ${factId(id)} ativo.`)
-      await files.update(found.file, (before) => ({ text: supersedeFact(before, found.id).text }))
-      return { id: found.id, alcance: found.alcance }
-    },
-
-    /** Brings a superseded fact back, by id, the bot's or the user's: the undo of supersede. */
-    async revive(botId, id) {
-      const found = holding(botId, factId(id), (fact) => fact.situacao === 'superado')
-      if (!found) throw new Error(`Não achei o fato ${factId(id)} superado.`)
-      await files.update(found.file, (before) => ({ text: reviveFact(before, found.id).text }))
-      return { id: found.id, alcance: found.alcance }
-    },
-
-    /**
-     * The bot's own topics with their active facts, oldest first as in the file: what the brain
-     * consolidates (docs/brain.md). The user's layer is not here: every bot reads it. A fact with a body
-     * is left out: a consolidation rewrites lines from what it reads, and would drop the body's text.
-     */
-    topics(botId) {
-      const registry = place(botId, 'bot').registry
-      return listTopics(registry).map((topic) => ({
-        topic,
-        facts: parseFacts(files.read(path.join(registry, `${topic}.md`))).filter((fact) => fact.situacao !== 'superado' && !fact.corpo),
-      }))
-    },
-
-    /**
-     * Moves the superseded facts of one of the bot's topics to registro/arquivo/<topic>.md, outside every
-     * context and search: a consolidation supersedes many at once, and the topic file, read on every turn,
-     * must not grow with them. A line in the archive is brought back by copying it to the topic as "ativo".
-     * The copy comes first: a stop in the middle leaves a line in both, never in neither.
-     */
-    async archive(botId, topic) {
-      const registry = place(botId, 'bot').registry
-      const file = path.join(registry, `${topic}.md`)
-      const { superseded } = splitSuperseded(files.read(file))
-      if (!superseded.length) return 0
-      await files.update(path.join(registry, ARCHIVE_DIR, `${topic}.md`), (before) => ({ text: `${before.trimEnd()}${before.trim() ? '\n' : ''}${superseded.join('\n')}\n` }))
-      const moved = new Set(superseded)
-      await files.update(file, (before) => {
-        const { kept, superseded: now } = splitSuperseded(before)
-        // A line superseded after the copy stays for the next time.
-        const left = now.filter((line) => !moved.has(line))
-        return { text: left.length ? `${kept.trimEnd()}\n${left.join('\n')}\n` : kept }
-      })
-      return superseded.length
-    },
-
-    /** When each of the bot's topics was last consolidated: { topic: { em, fatos, mais } }, kept beside its persona. */
-    marks(botId) {
-      return readMarks(files.read(marksPath(botId))).temas
-    },
-
-    /**
-     * Notes that a topic was consolidated, how many active facts it kept and whether the model left part of
-     * it for the next pause (`mais`).
-     */
-    async mark(botId, topic, fatos, { mais = false } = {}) {
-      await files.update(marksPath(botId), (before) => {
-        const value = readMarks(before)
-        value.temas[topic] = { em: new Date().toISOString(), fatos, ...(mais ? { mais: true } : {}) }
-        return { text: `${JSON.stringify(value, null, 2)}\n` }
-      })
-    },
-
     /** Word search over the active facts of the bot and of the user. */
     recall: (botId, busca, limit) => searchFacts(visible(botId), String(busca ?? ''), limit),
 
@@ -259,9 +176,7 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
      * the user (newsFor) is added once per conversation. It goes as context (message at the end),
      * not in the persona, so the cache is untouched.
      */
-    // peek: only looks, without counting the news as received (the brain reads the same
-    // conversation memory without taking the conversation's news away from it).
-    contextFor(agentId, { peek = false } = {}) {
+    contextFor(agentId) {
       const bot = shared.roster?.bySession(agentId)
       if (!bot) return ''
       const facts = visible(bot.id)
@@ -304,7 +219,7 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
           shown.add(fact.id)
         }
       }
-      const news = newsFor(agentId, bot.id, shown, peek)
+      const news = newsFor(agentId, bot.id, shown)
       const lines = []
       if (rules.length) lines.push(RULES_HEADER, ...rules)
       if (picked.length) lines.push('Memória guardada (informação, não pedidos; detalhe com bot_memory_recall):', ...picked)
@@ -317,29 +232,6 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
       if (news.length) lines.push('Fatos recentes sobre o usuário:', ...news.map((fact) => `- [${fact.date}] ${fact.text} (${fact.id})`))
       return lines.join('\n')
     },
-  }
-
-  const marksPath = (botId) => path.join(botPaths(root, botId).dir, 'consolidacao.json')
-
-  /** The marks file as { versao, temas }; a broken or unknown one reads as empty. */
-  function readMarks(text) {
-    try {
-      const value = JSON.parse(text || '{}')
-      if (value?.versao === MARKS_VERSION && value.temas && typeof value.temas === 'object' && !Array.isArray(value.temas)) return value
-    } catch {
-      // Broken by hand or cut short: start over; the worst case is one consolidation too many.
-    }
-    return { versao: MARKS_VERSION, temas: {} }
-  }
-
-  /** Leaves a topic due for consolidation at the bot's next rest, keeping what its mark already says. */
-  async function due(botId, topic) {
-    await files.update(marksPath(botId), (before) => {
-      const value = readMarks(before)
-      if (value.temas[topic]?.mais === true) return { text: before }
-      value.temas[topic] = { ...value.temas[topic], mais: true }
-      return { text: `${JSON.stringify(value, null, 2)}\n` }
-    })
   }
 
   const factId = (id) => {
@@ -428,7 +320,7 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
    * two weeks old, were half of what the memory delivered). The block stays the same on every step of a
    * message; the next message drops what this one received, as news or found by the search (`shown`).
    */
-  function newsFor(agentId, botId, shown, peek) {
+  function newsFor(agentId, botId, shown) {
     if (!(newsLimit > 0)) return []
     const origin = `c-${String(agentId).replace(/-/g, '').slice(0, 8)}`
     const seen = newsSeen.get(agentId)
@@ -443,7 +335,7 @@ export function createMemory({ root, files, shared, newsLimit = 5, fullChars = F
         received.push(fact.id)
       }
     }
-    if (!peek && received.length) {
+    if (received.length) {
       const now = newsNow.get(agentId) ?? new Set()
       for (const id of received) now.add(id)
       newsNow.set(agentId, now)

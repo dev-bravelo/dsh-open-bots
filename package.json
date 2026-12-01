@@ -1,8 +1,8 @@
 {
   "name": "dsh-open-bots",
-  "version": "0.2.10",
+  "version": "0.3.0",
   "private": true,
-  "description": "DeepSeek Harness plugin: lasting bots with their own name, photo, persona, memory, voice and model, configured by talking to them, each with a hidden brain that follows the conversation and prepares what will help.",
+  "description": "DeepSeek Harness plugin: lasting bots with their own name, photo, persona, memory, voice and model, configured by talking to them, that talk to each other.",
   "keywords": [
     "deepseek-harness",
     "dsh",

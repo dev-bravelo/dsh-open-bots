@@ -122,6 +122,23 @@ test('the bot list waits for the next change and answers at once when it comes',
   dispose()
 })
 
+test('the brain left in 0.3.0: no brain route, its actions are unknown, and the bot list carries no brain fields', async () => {
+  const ctx = fakeContext({ connection: {} })
+  const shared = mount(ctx)
+  const routes = new Map()
+  const connection = { fetch: { register: (route) => (routes.set(route.path, route), () => routes.delete(route.path)) } }
+  const dispose = applyFake(ctx.plugins[MODULES.findIndex((module) => module.name === 'api')], { connection })
+  assert.equal(routes.has('/api/open-bots/brain'), false)
+  shared.roster = { list: () => [{ id: 'lia', name: 'Lia' }], setBrainModel: async () => ({}), setBrainMode: async () => ({}) }
+  const post = async (body) =>
+    (await routes.get('/api/open-bots/action').fetch(new Request('http://localhost/api/open-bots/action', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))).json()
+  for (const action of ['setBrainModel', 'setBrainMode']) assert.deepEqual(await post({ action, id: 'lia', mode: 'off' }), { ok: false, error: `ação desconhecida: ${action}` })
+  const [bot] = (await (await routes.get('/api/open-bots/bots').fetch(new Request('http://localhost/api/open-bots/bots'))).json()).bots
+  assert.equal('brainWorking' in bot, false)
+  assert.equal('brainAt' in bot, false)
+  dispose()
+})
+
 test('a service that throws when read counts as absent', () => {
   const ctx = fakeContext()
   ctx.get = () => {

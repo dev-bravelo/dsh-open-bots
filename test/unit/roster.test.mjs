@@ -450,6 +450,7 @@ test('a reasoning level is saved only when the model offers it, and never blocks
   assert.deepEqual((await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })).model, { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
   assert.deepEqual((await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'max' })).model, { provider: 'nvidia', model: 'vl' })
   assert.equal('brain' in leader, false, 'a new bot carries no brain fields')
+  assert.equal('brainMode' in leader, false)
   h.dispose()
 })
 

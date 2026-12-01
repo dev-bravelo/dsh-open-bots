@@ -80,6 +80,18 @@ test('bot_model switches the model of the bot itself, warns if it does not read 
   h.dispose()
 })
 
+test('bot_model asked for the brain (a "camada" from before 0.3.0) refuses and leaves the conversation model alone', async () => {
+  const { h, shared, leader, exec } = await setup()
+  const before = h.models.get(leader.sessionId)
+  for (const camada of ['cerebro', 'cérebro', 'Cerebro']) {
+    await assert.rejects(tools.botModel(shared).execute({ modelo: 'nvidia/vl', camada }, exec), /não tem mais cérebro/)
+  }
+  assert.equal(shared.roster.get(leader.id).model, null, 'the conversation model did not change')
+  assert.deepEqual(h.models.get(leader.sessionId), before)
+  assert.equal(await tools.botModel(shared).execute({ modelo: 'nvidia/vl', camada: 'conversa' }, exec), 'Modelo trocado para nvidia/vl. Vale a partir da sua próxima resposta.', 'the conversation layer still works')
+  h.dispose()
+})
+
 test('bot_model with an effort: a level the model offers is saved; one it does not offer never blocks the change', async () => {
   const { h, shared, leader, exec } = await setup()
   assert.equal(await tools.botModel(shared).execute({ modelo: 'nvidia/vl', esforco: 'low' }, exec), 'Modelo trocado para nvidia/vl. Raciocínio: low. Vale a partir da sua próxima resposta.')

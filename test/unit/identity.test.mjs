@@ -278,6 +278,15 @@ test('undo goes back one change at a time and protects a hand edit', async () =>
   assert.equal(shared.files.read(botPaths(home, leader.id).persona), 'Editado à mão.\n')
 })
 
+test('a brain-model entry in the history (before 0.3.0) is skipped by undo, which goes back to the change before it', async () => {
+  const { shared, exec, leader } = await setup()
+  await tools.botIdentityUpdate(shared).execute({ name: 'Ana' }, exec)
+  await shared.identity.record(leader.id, { kind: 'brain-model', before: null, after: { provider: 'nvidia', model: 'vl' }, reason: 'pedido' })
+  assert.match(await tools.botUndo(shared).execute({}, exec), /voltou a ser Assistente/)
+  assert.equal(shared.roster.get(leader.id).name, 'Assistente')
+  await assert.rejects(tools.botUndo(shared).execute({}, exec), /Não há mudança para desfazer/)
+})
+
 test('voice: the switch goes to the roster and the history, and undo brings back the previous voice', async () => {
   const { shared, exec, leader } = await setup()
   const first = { provider: 'elevenlabs', id: 'mf4', name: 'MF4', speed: 1 }

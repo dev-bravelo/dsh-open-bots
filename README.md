@@ -5,8 +5,9 @@ outlives the conversation and has its own name, photo, persona, memory, voice an
 configure it by talking to it ("from now on your name is Ana", "be more direct", "use this
 photo"), and it runs on any model in your Harness catalog, open-weight models included.
 
-> **Status: 0.1.0, the first public release.** Tested on DeepSeek Harness 0.2.1-rc.3, Desktop
-> and `dsh web`, on Windows. macOS is expected to work (no native modules, no shell commands) but
+> **Status: 0.3.0.** Tested on Windows: on `dsh web` 0.2.2 with a real model, and by the runtime
+> tests on DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3. Earlier versions also ran in the Desktop
+> window. macOS is expected to work (no native modules, no shell commands) but
 > was not tested. See [Compatibility](#compatibility) and [CHANGELOG.md](CHANGELOG.md).
 >
 > **Language:** the interface and the text the bots receive (persona rules, tool messages) are in
@@ -195,8 +196,8 @@ text to the voice service you configured.
 
 ## Compatibility
 
-- **DeepSeek Harness:** `>=0.2.1-rc.3 <0.3.0-0` (`engines.dsh`). Tested on 0.2.1-rc.3, Desktop
-  and `dsh web`, on Windows.
+- **DeepSeek Harness:** `>=0.2.1-rc.3 <0.3.0-0` (`engines.dsh`). Tested on 0.2.1-rc.3 and
+  0.2.3-alpha.3 (runtime tests) and on `dsh web` 0.2.2, on Windows.
 - **Official APIs only:** the plugin does not patch the Harness application.
 - **When the Harness updates:** each module is a sub-plugin with its own dependencies, and what is
   not a public contract sits in a small adapter with its own test, so an update breaks a test, not

@@ -92,6 +92,9 @@ export function botModel(shared) {
     output: text,
     async execute(args, exec) {
       const bot = callerOf(shared, exec)
+      // The brain left in 0.3.0. The tool schema does not refuse extra fields, so an old call that still
+      // names the brain's layer would quietly switch the conversation's model instead (review, 2026-12-01).
+      if (/^c[eé]rebro$/i.test(String(args.camada ?? '').trim())) throw new Error('Este bot não tem mais cérebro: o bot_model troca só o modelo da conversa.')
       if (!shared.model) throw new Error(MODEL_OFF)
       let selection = parseModelRef(args.modelo)
       // A level the model does not offer never blocks the change (maintainer, 2026-11-11): the model is

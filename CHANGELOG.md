@@ -6,6 +6,51 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+Checked by unit tests (343), by an independent review of the whole change, by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and
+0.2.3-alpha.3 (346 each), and on `dsh web` 0.2.2 with a real model (Nemotron VL on the free NVIDIA
+route): the same seven checks before and after the removal (a turn, saving a fact and recalling it,
+switching the model and back, creating a bot, one bot asking another), all passing, and the
+conversation tabs are Chat, Trajectory and Voz. Not checked: the Desktop window before installing;
+voice with a real key; the media of an old brain result in a real conversation (covered by a unit
+test).
+
+### Removed
+
+- **The brain.** The hidden subagent behind each bot leaves, by decision of the maintainer: it was
+  not useful enough for what it cost and complicated. With it go the review of each exchange, the
+  board and its notes ("Anotações de bastidor", "Como conduzir", "Para corrigir"), the memory
+  tidying (consolidation, the archive and the consolidation marks), the tools `cerebro_tarefa` and
+  `cerebro_cancelar`, the "Cérebro" tab and its journal, the brain signs in the list and in the
+  header, the brain's model and level in the bot settings, the `cerebro` configuration, the route
+  `/api/open-bots/brain` and the actions `setBrainModel` and `setBrainMode`.
+- **`bot_model`** has no `camada` (layer) any more: it switches the conversation's model only. A call
+  that still names the brain's layer is refused with one sentence, instead of switching the
+  conversation's model in silence (the tool schema lets an extra field through).
+- **The brain trial runs** (`ensaio-cerebro`, `ensaio-ativo`, `ensaio-modelos`,
+  `ensaio-consolidacao`) and their answer keys.
+
+### Changed
+
+- **Long work goes to a subagent.** A persona rule tells the bot to hand long or multi-step work to a
+  Harness subagent, which runs in parallel and brings the result back to the conversation.
+- **Memory:** a topic has no size limit and nothing tidies it. Facts the brain marked as superseded
+  before 0.3.0 are still read as superseded and stay out of every context and search.
+- **Stored bots** lose the `brain` and `brainMode` fields when read; they leave the record at its next
+  save. Media from an old brain task result in a conversation before 0.3.0 still shows.
+- **Left on disk, no longer read:** `bots/<id>/cerebro.jsonl`, `bots/<id>/consolidacao.json` and
+  `registro/arquivo/`. They can be deleted.
+
+### Development
+
+- **`scripts/ensaio.mjs`** takes one route with several models (`ENSAIO_MODELS`, with `image`, `ctx`
+  and `max` per model), names the route (`ENSAIO_PROVIDER`), reads the key from the Harness vault by
+  name (`ENSAIO_API_KEY_REF`, never written anywhere) and keeps its test folder in `dev/ensaio`.
+- **`docs/layers.md`**, the layers proposal, and the entry question in `AGENTS.md` for new rules.
+- **Fixed in the docs:** `SECURITY.md` said the brain's other tools were hidden from it, which was no
+  longer true since 2026-11-11; the README status line still said 0.1.0.
+
 ## [0.2.10] - 2026-11-25
 
 Checked by unit tests (429), by the runtime tests against DeepSeek Harness 0.2.1-rc.3 and

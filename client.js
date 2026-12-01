@@ -613,7 +613,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
        * Not shown for a model that offers none, nor while the choice is the default: a level belongs
        * to a model, and choosing one there would pin the model without saying so.
        */
-      function effortField(selection, action, label) {
+      function effortField(selection, label) {
         const efforts = entryOf(selection)?.efforts ?? []
         if (!selection || !efforts.length) return null
         const { reasoningEffort, ...plain } = selection
@@ -630,7 +630,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
             disabled: busy,
             onChange: (event) => {
               const effort = event.currentTarget.value
-              run('Trocando o raciocínio', () => store.act(action, { id: bot.id, model: effort ? { ...plain, reasoningEffort: effort } : plain }))
+              run('Trocando o raciocínio', () => store.act('setModel', { id: bot.id, model: effort ? { ...plain, reasoningEffort: effort } : plain }))
             },
           },
           h('option', { value: '' }, fallback ? `Raciocínio padrão (${fallback})` : 'Raciocínio padrão'),
@@ -684,7 +684,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                   { id: `${regionId}-modelo`, className: 'dob-select', value: current, disabled: busy || !value, onChange: chooseModel },
                   value ? modelOptions(`Padrão do usuário (${modelKey(value.default)})`, current) : h('option', { value: current }, 'Carregando modelos…'),
                 ),
-                effortField(bot.model, 'setModel', `Raciocínio do modelo de ${bot.name}`),
+                effortField(bot.model, `Raciocínio do modelo de ${bot.name}`),
               ),
           images === false
             ? h('p', { className: 'dob-help dob-warn' }, 'Este modelo não lê imagens: uma foto mandada na conversa não chega ao bot. Use "Escolher imagem" aqui.')

@@ -106,7 +106,6 @@ The Harness has no official data folder for plugins. The root is `DSH_HOME`, or 
     perfil.md                       legacy profile (with a .bak copy after the migration)
     registro/<topic>.md             also registro/perfil.md, the facts of the "perfil" layer
     registro/corpo/<fact id>.md     the whole text of a fact longer than a line
-    registro/arquivo/<topic>.md     superseded facts a consolidation moved out of the topic
     skills/<name>.md
     historico.jsonl
     fotos/foto-<version>.<ext>
@@ -159,7 +158,7 @@ One line per fact, with a short id, a date and the fields judgment needs, so tha
 | `assunto` ("subject") | The axis of the fact, one or two words, used to compare similar facts |
 | `ativo` or `superado` | Active or superseded; superseded facts are neither delivered nor searched |
 
-- **Sizes:** a fact's line up to 400 characters and a topic about 30,000 of active facts (superseded lines do not count), and neither refuses a save: a longer text is kept whole in `registro/corpo/<id>.md` with its beginning on the line, and a topic past its size is left due for consolidation ([memory.md](memory.md)). **Limits:** the bot's persona up to 4,000 and the user's up to 2,000 (they go on every step). A persona above its limit is clipped in the prompt with a note, and `bot_profile_update` refuses to grow past 4,000.
+- **Sizes:** a fact's line up to 400 characters, and a topic has no size; neither refuses a save: a longer text is kept whole in `registro/corpo/<id>.md` with its beginning on the line, and nothing tidies a topic that grows ([memory.md](memory.md)). Left by versions before 0.3.0 and no longer read: `registro/arquivo/`, `consolidacao.json` and `cerebro.jsonl`. **Limits:** the bot's persona up to 4,000 and the user's up to 2,000 (they go on every step). A persona above its limit is clipped in the prompt with a note, and `bot_profile_update` refuses to grow past 4,000.
 - **Identity field limits:** name 60, title 80, description 500, role 80, method 300.
 - **Repeats.** A fact with exactly the same text as an active one in the same file is never saved twice; the tool returns the existing id. A *similar* fact (the same subject, or at least two meaningful words in common and 60% of the smaller fact's words) is returned as a warning instead of being saved, and calling again with the same text skips the warning and saves it. The rule is to inform, not to lock.
 - **Secret filter.** The text is refused if it has a known key format (`sk-`, `nvapi-`, `hf_`, `gh*_` tokens, AWS key ids), a private key header, a label such as `senha:` ("password:"), `token:` or `api key:` followed by `:` or `=`, a long run of 32 or more characters mixing upper case, lower case and digits (links are left out first), or a 15 to 19 digit number that passes the Luhn check.
@@ -578,7 +577,7 @@ dsh-open-bots/
 - **Trial runs** (`ensaio` in the script names). `node scripts/ensaio.mjs` installs the package in a separate test web profile (its own `DSH_HOME`, never the everyday one) and starts `dsh web`. One script calls a real model on the API and spends credits, so it runs only on request; its answer key is written before running (`test/ensaio/`):
   - the memory trial measures whether the stored fact reached the turn (search, no model), whether the model answered with it (criterion: 80% or more) and whether it saved without being asked what the key marks, and did not save what the key marks as passing;
 - **Cut-reply trial** (no credits): `node test/ensaio/fake-stream-provider.mjs 18555 2 error-event` starts a local provider that cuts the first two replies with its own error event, then `dsh --profile headless --patch test/ensaio/stream-errors-patch.yml "Responda só a palavra PRONTO."` runs in a test `DSH_HOME` with the package installed. With the `streamErrors` module the answer is "PRONTO" after two `llm/retry` events with code `SERVER`; `http402` and `early-error` (the same error event before any output) must end at once, with no retry. Run without the module after a Harness update to see whether the Harness now retries on its own.
-- **Per-model battery.** Before a model is released for bots, the criteria are that it calls the right tool, respects the persona, does not save secrets, uses the memory that arrives in the turn (and `bot_memory_recall` for detail) instead of inventing, and saves or skips according to the answer key. The trial scripts above cover the memory points and, in part, tool calling and delegation; there is no scripted check yet for the persona and secret points. Results of manual runs are recorded locally, not committed.
+- **Per-model battery.** Before a model is released for bots, the criteria are that it calls the right tool, respects the persona, does not save secrets, uses the memory that arrives in the turn (and `bot_memory_recall` for detail) instead of inventing, and saves or skips according to the answer key. The memory trial covers the memory points; there is no scripted check yet for tool calling, the persona and the secret points. Results of manual runs are recorded locally, not committed.
 
 ## 11. Planned work and open points
 

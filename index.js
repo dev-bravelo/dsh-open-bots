@@ -6,10 +6,8 @@ import { dataRoot } from './src/shared/paths.js'
 import * as api from './src/host/api.js'
 import * as appearance from './src/host/appearance.js'
 import * as archive from './src/host/archive.js'
-import * as brain from './src/host/brain.js'
 import { createFiles } from './src/host/files.js'
 import { createIdentity } from './src/host/identity.js'
-import { createJournal } from './src/host/journal.js'
 import * as memory from './src/host/memory.js'
 import * as failures from './src/host/failures.js'
 import * as media from './src/host/media.js'
@@ -33,7 +31,7 @@ export const name = 'dsh-open-bots'
 export const inject = []
 
 /** Phase 1 modules, in the order they are mounted. */
-export const MODULES = [roster, archive, sessionLog, model, prompt, memory, tools, messages, failures, streamErrors, permission, appearance, preview, voice, speech, voiceMode, brain, media, api]
+export const MODULES = [roster, archive, sessionLog, model, prompt, memory, tools, messages, failures, streamErrors, permission, appearance, preview, voice, speech, voiceMode, media, api]
 
 export function apply(ctx, config = {}) {
   mount(ctx, config)
@@ -61,8 +59,6 @@ export function mount(ctx, config = {}) {
   const files = createFiles()
   const shared = { status, notices, warn, pulse, files, scopes: createScopes(warn), roster: undefined }
   shared.identity = createIdentity({ root: dataRoot(config), files, shared })
-  // What each bot's brain did, for the "Cérebro" tab; a new entry wakes the interface.
-  shared.journal = createJournal({ root: dataRoot(config), files, onChange: () => pulse.bump() })
   shared.memory = undefined
   shared.messages = undefined
   shared.photos = undefined
@@ -71,7 +67,6 @@ export function mount(ctx, config = {}) {
   shared.voice = undefined
   shared.speech = undefined
   shared.voiceMode = undefined
-  shared.brain = undefined
   shared.media = undefined
   for (const module of MODULES) {
     status.declare(module.name, module.inject)

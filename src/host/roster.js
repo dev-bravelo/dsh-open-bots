@@ -74,8 +74,6 @@ function newBot({ name, title = '', description = '', role = '', metodo = '', le
     metodo,
     leader,
     model,
-    brain: null,
-    brainMode: null,
     sessionId: '',
     previousSessions: [],
     createdAt: now,
@@ -152,7 +150,7 @@ export function apply(ctx, config, shared) {
       // A blank draft (each "New Session", the one the Harness opens at start) is the bot's at once, so
       // its first step already runs with the bot's persona, model and mode. It becomes the bot's
       // current conversation only with the person's first message: until then the real one stays
-      // current, with its brain, and drafts left unused leave the list instead of piling up.
+      // current, and drafts left unused leave the list instead of piling up.
       const draft = isDraft(agent)
       let saved
       if (draft) {
@@ -420,33 +418,6 @@ export function apply(ctx, config, shared) {
         // switch, the conversation stays pinned to the choice (modelPinned), even going back to the default.
         if (bot.sessionId) await shared.model.apply(bot.sessionId, model)
         const saved = await save({ ...bot, model, modelPinned: Boolean(bot.sessionId) || Boolean(bot.modelPinned) })
-        changed()
-        return saved
-      }),
-    /**
-     * Chooses the bot's brain model (null uses the bot's). Applies to the next brain, without
-     * touching the conversation (decisions 6 and 19 of docs/brain.md). Outside the catalog, refused.
-     */
-    setBrainModel: (id, selection) =>
-      serial(async () => {
-        const bot = find(id)
-        const brain = await checkModel(parseModel(selection ?? null))
-        const saved = await save({ ...bot, brain })
-        changed()
-        return saved
-      }),
-    /**
-     * Turns the bot's brain on or off, by the person's choice on the screen (docs/brain.md, "On and
-     * off"). It is the bot's: it applies to every one of its conversations, from the brain's next
-     * piece of work. Returns the bot, saved only when the choice changed.
-     */
-    setBrainMode: (id, mode) =>
-      serial(async () => {
-        const bot = find(id)
-        if (mode !== 'on' && mode !== 'off') throw new Error('O cérebro tem dois estados: ligado ou desligado.')
-        const brainMode = mode === 'off' ? 'off' : null
-        if ((bot.brainMode ?? null) === brainMode) return bot
-        const saved = await save({ ...bot, brainMode })
         changed()
         return saved
       }),

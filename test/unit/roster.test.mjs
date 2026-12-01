@@ -439,7 +439,7 @@ test('bot model: when chosen, it goes to the conversation; outside the catalog, 
   h.dispose()
 })
 
-test('a reasoning level is saved only when the model offers it, for the conversation and for the brain, and never blocks the change', async () => {
+test('a reasoning level is saved only when the model offers it, and never blocks the change', async () => {
   const h = harness()
   const shared = sharedFor()
   shared.model = createModelService(h.ctx)
@@ -449,17 +449,7 @@ test('a reasoning level is saved only when the model offers it, for the conversa
   // The fake vl offers low and high.
   assert.deepEqual((await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })).model, { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
   assert.deepEqual((await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'max' })).model, { provider: 'nvidia', model: 'vl' })
-  assert.deepEqual((await shared.roster.setBrainModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })).brain, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })
-  assert.deepEqual((await shared.roster.setBrainModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'max' })).brain, { provider: 'nvidia', model: 'vl' })
-  assert.equal((await shared.roster.setBrainModel(leader.id, null)).brain, null, 'empty follows the conversation again')
-  // The brain on or off: a new bot has it on, only "off" is kept, and another word is refused.
-  assert.equal(leader.brainMode, null)
-  assert.equal((await shared.roster.setBrainMode(leader.id, 'off')).brainMode, 'off')
-  assert.equal(shared.roster.get(leader.id).brainMode, 'off')
-  const stamp = shared.roster.get(leader.id).updatedAt
-  assert.equal((await shared.roster.setBrainMode(leader.id, 'off')).updatedAt, stamp, 'the same choice saves nothing')
-  assert.equal((await shared.roster.setBrainMode(leader.id, 'on')).brainMode, null)
-  await assert.rejects(shared.roster.setBrainMode(leader.id, 'talvez'), /ligado ou desligado/)
+  assert.equal('brain' in leader, false, 'a new bot carries no brain fields')
   h.dispose()
 })
 

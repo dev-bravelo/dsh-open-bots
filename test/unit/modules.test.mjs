@@ -21,7 +21,7 @@ function applyFake(definition, extra = {}) {
 
 test('each module has a unique name, inject and apply', () => {
   const names = MODULES.map((module) => module.name)
-  assert.deepEqual(names, ['roster', 'archive', 'sessionLog', 'model', 'prompt', 'memory', 'tools', 'messages', 'failures', 'streamErrors', 'permission', 'appearance', 'preview', 'voice', 'speech', 'voiceMode', 'brain', 'media', 'api'])
+  assert.deepEqual(names, ['roster', 'archive', 'sessionLog', 'model', 'prompt', 'memory', 'tools', 'messages', 'failures', 'streamErrors', 'permission', 'appearance', 'preview', 'voice', 'speech', 'voiceMode', 'media', 'api'])
   assert.equal(new Set(names).size, names.length)
   for (const module of MODULES) {
     assert.ok(Array.isArray(module.inject), module.name)
@@ -119,65 +119,6 @@ test('the bot list waits for the next change and answers at once when it comes',
   abort.abort()
   await gaveUp
   assert.ok(Date.now() - started < 5000)
-  dispose()
-})
-
-test('each bot in the list says whether its brain is working now, for the brain icon in the UI', async () => {
-  const ctx = fakeContext({ connection: {} })
-  const shared = mount(ctx)
-  const routes = new Map()
-  const connection = { fetch: { register: (route) => (routes.set(route.path, route), () => routes.delete(route.path)) } }
-  const dispose = applyFake(ctx.plugins[MODULES.findIndex((module) => module.name === 'api')], { connection })
-  shared.roster = { list: () => [{ id: 'lia', name: 'Lia' }, { id: 'rui', name: 'Rui' }] }
-  const read = async () => (await (await routes.get('/api/open-bots/bots').fetch(new Request('http://localhost/api/open-bots/bots'))).json()).bots
-  assert.deepEqual((await read()).map((bot) => bot.brainWorking), [false, false], 'without a brain module, no bot shows it working')
-  shared.brain = { working: (botId) => botId === 'rui' }
-  assert.deepEqual((await read()).map((bot) => bot.brainWorking), [false, true])
-  dispose()
-})
-
-test('the screen chooses the brain model and level through the action route', async () => {
-  const ctx = fakeContext({ connection: {} })
-  const shared = mount(ctx)
-  const routes = new Map()
-  const connection = { fetch: { register: (route) => (routes.set(route.path, route), () => routes.delete(route.path)) } }
-  const dispose = applyFake(ctx.plugins[MODULES.findIndex((module) => module.name === 'api')], { connection })
-  const calls = []
-  shared.roster = { setBrainModel: async (id, model) => (calls.push([id, model]), { id, brain: model }) }
-  const post = async (body) =>
-    (await routes.get('/api/open-bots/action').fetch(new Request('http://localhost/api/open-bots/action', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))).json()
-  const model = { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' }
-  assert.deepEqual(await post({ action: 'setBrainModel', id: 'lia', model }), { ok: true, value: { id: 'lia', brain: model } })
-  assert.deepEqual((await post({ action: 'setBrainModel', id: 'lia' })).value, { id: 'lia', brain: null }, 'no model: the brain follows the conversation')
-  assert.deepEqual(calls, [['lia', model], ['lia', null]])
-
-  // The brain on or off: a change is told to the brain and written to its journal; the same choice is neither.
-  let mode = null
-  const recorded = []
-  const told = []
-  shared.roster = {
-    get: (id) => ({ id, brainMode: mode }),
-    setBrainMode: async (id, next) => {
-      if (next !== 'on' && next !== 'off') throw new Error('O cérebro tem dois estados: ligado ou desligado.')
-      mode = next === 'off' ? 'off' : null
-      return { id, brainMode: mode }
-    },
-  }
-  // A journal of the test's own: the real one writes under the data root.
-  shared.journal = { record: async (id, entry) => recorded.push([id, entry]) }
-  shared.brain = { switched: (bot) => told.push(bot.brainMode) }
-  assert.deepEqual(await post({ action: 'setBrainMode', id: 'lia', mode: 'off' }), { ok: true, value: { id: 'lia', brainMode: 'off' } })
-  await post({ action: 'setBrainMode', id: 'lia', mode: 'off' })
-  assert.deepEqual(recorded, [['lia', { kind: 'switch', to: 'off' }]])
-  assert.deepEqual(told, ['off'])
-  await post({ action: 'setBrainMode', id: 'lia', mode: 'on' })
-  assert.deepEqual(recorded.at(-1), ['lia', { kind: 'switch', to: 'on' }])
-  assert.deepEqual(told, ['off', null])
-  assert.match((await post({ action: 'setBrainMode', id: 'lia', mode: 'talvez' })).error, /ligado ou desligado/)
-  assert.equal(recorded.length, 2)
-  // A journal that cannot be written does not undo the choice.
-  shared.journal = { record: async () => Promise.reject(new Error('disco cheio')) }
-  assert.equal((await post({ action: 'setBrainMode', id: 'lia', mode: 'off' })).value.brainMode, 'off')
   dispose()
 })
 

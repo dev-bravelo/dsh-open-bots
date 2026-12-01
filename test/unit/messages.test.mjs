@@ -117,8 +117,9 @@ test('the bot chain stops at the limit, skips Harness blocks and the team collea
     await messages.send(from, to, `rodada ${i}`, { wait: false })
     ;[from, to] = from === ana ? [bia, 'Ana'] : [ana, 'Bia']
   }
-  // The Harness blocks (the environment context comes after each line), the brain's result and a
-  // team-mode colleague's message do not restart the chain: they are not the person.
+  // The Harness blocks (the environment context comes after each line), a brain result from a
+  // conversation before 0.3.0 and a team-mode colleague's message do not restart the chain: they are
+  // not the person.
   agents.get(from.sessionId).events.push(
     { type: 'user/message', data: { source: { kind: 'open-bots-cerebro' } } },
     { type: 'user/message', data: { source: { kind: 'agent-message', form: 'relay', senderSessionId: 's-colega' } } },

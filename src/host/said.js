@@ -1,8 +1,8 @@
 // What the person said in a conversation, from the log (session/event). The log also carries, as
 // "user message", the Harness's own blocks (environment context, time, skills catalog, the plugins'
-// contexts) and the messages between bots; only the one with source `user` is the person (brain
-// stage B2, 2026-11-03: the brain took the environment context for a line from the person, and the
-// automatic memory search searched for it).
+// contexts) and the messages between bots; only the one with source `user` is the person (real case,
+// 2026-11-03: the environment context was taken for a line from the person, and the automatic memory
+// search searched for it).
 
 /** The text of a message: the text parts, without images or calls. */
 export const textOf = (message) =>
@@ -26,7 +26,7 @@ export function personSaid(event, { bots = false } = {}) {
 /**
  * Who asked for the turn, given the bot roster (`roster`): the last line in the log that is from the
  * person or from another bot. It skips the Harness blocks (which are always the last "user
- * message"), the brain's result and the agent message that does not come from a bot, such as a
+ * message"), a subagent's result and the agent message that does not come from a bot, such as a
  * team-mode colleague's: none of them changes who asked. Returns { by: 'person' } or
  * { by: 'bot', sessionId }, or undefined with no line.
  * Accumulation review, 2026-11-03: the bot-to-bot hop ceiling and the failure notice only looked at

@@ -37,10 +37,11 @@ test('the persona carries identity, profiles and rules, with no empty parts, and
   assert.match(text, /## Seu perfil\nFala curto\./)
   assert.doesNotMatch(text, /Sobre o usuário/)
   assert.match(text, /## Regras\n- Quando o usuário pedir/)
-  // Leak fix (0.0.24): the brain only comes up if the person asks, and guidance is to be applied.
-  assert.match(text, /não fale em anotações, bastidor ou cérebro, a não ser que a pessoa pergunte dele diretamente/)
-  assert.match(text, /bloco "Como conduzir".*aplique com as suas palavras.*sem repetir a frase de uma nota.*Não conte a técnica nem a anuncie/)
-  assert.match(text, /pode passar com para "usar" e seguir a conversa, sem anunciar/)
+  // The brain left in 0.3.0: no rule mentions it or its blocks, and long work goes to a subagent.
+  assert.doesNotMatch(text, /cérebro|cerebro_|bastidor|Como conduzir|Para corrigir/)
+  assert.match(text, /Trabalho longo ou de várias etapas pode ir a um subagente \(subagent\), que trabalha em paralelo/)
+  assert.match(text, /Colega de equipe \(spawn_teammate\) só quando a pessoa pedir trabalho em equipe/)
+  assert.match(text, /"Regras e lições" é como a pessoa quer ser tratada/, 'the rules block comes from the memory and stays')
   assert.equal(buildPersona({ bot, botProfile: 'Fala curto.' }), text)
   const long = buildPersona({ bot, botProfile: 'x'.repeat(PERSONA_LIMITS.botProfile + 10) })
   assert.match(long, /cortado: passou de 4000 caracteres/)
@@ -111,7 +112,7 @@ test('renaming ("agora você se chama Ana") changes name and title, renames the 
 })
 
 test('method: changes through conversation, goes to the history, enters the persona and has a limit', async () => {
-  // Common layer for whoever leads (0.0.26): the bot approach applies to it and to the brain.
+  // Common layer for whoever leads (0.0.26): the method is part of the bot's persona.
   const { shared, exec, leader } = await setup()
   await tools.botIdentityUpdate(shared).execute({ metodo: 'psicanálise', motivo: 'conduz sessões' }, exec)
   assert.equal(shared.roster.get(leader.id).metodo, 'psicanálise')

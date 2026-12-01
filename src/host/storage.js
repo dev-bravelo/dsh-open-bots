@@ -92,15 +92,10 @@ export function parseBot(raw) {
     // A corrupted model becomes the user's default.
   }
   bot.model = model
-  // Brain model (docs/brain.md, decision 17): null uses the bot's; a corrupted one does too.
-  let brain = null
-  try {
-    brain = parseModel(bot.brain)
-  } catch {}
-  bot.brain = brain
-  // The brain turned off by the person (docs/brain.md, "On and off"): only 'off' is kept, anything
-  // else is the brain on. A word and not a flag: the same field takes the later levels of presence.
-  bot.brainMode = bot.brainMode === 'off' ? 'off' : null
+  // The brain left in 0.3.0: its model and on/off fields are dropped here, so they leave the stored
+  // record at its next save.
+  delete bot.brain
+  delete bot.brainMode
   // The current conversation once had a chosen model and no longer follows the default on its own.
   bot.modelPinned = bot.modelPinned === true
   bot.appearance = parseAppearance(bot.appearance)

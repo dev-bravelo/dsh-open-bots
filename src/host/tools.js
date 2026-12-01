@@ -78,19 +78,14 @@ export function botModels(shared) {
   })
 }
 
-/**
- * The bot switches its own model, or the brain's, when the user asks. The conversation's takes effect
- * from the next reply; the brain's, from the next brain, without interrupting anything (decision 19
- * of docs/brain.md).
- */
+/** The bot switches its own model when the user asks; it takes effect from the next reply. */
 export function botModel(shared) {
   return defineTool({
     name: 'bot_model',
     description:
-      'Troca o seu modelo de linguagem, ou o do seu cérebro, e o nível de raciocínio dele, quando o usuário pedir. Veja as opções e os níveis de cada modelo com bot_models; "padrao" volta ao padrão (na conversa, o do usuário; no cérebro, o seu).',
+      'Troca o seu modelo de linguagem e o nível de raciocínio dele, quando o usuário pedir. Veja as opções e os níveis de cada modelo com bot_models; "padrao" volta ao padrão do usuário.',
     parameters: {
       modelo: { type: 'string', required: true, description: 'provedor/modelo, como aparece em bot_models, ou "padrao".' },
-      camada: { type: 'string', description: '"conversa" (padrão) ou "cerebro".' },
       esforco: { type: 'string', description: 'O nível de raciocínio, como aparece em bot_models (por exemplo low ou high). Vazio: o padrão do modelo.' },
       motivo: { type: 'string', description: 'Por que trocou, em poucas palavras.' },
     },
@@ -113,11 +108,6 @@ export function botModel(shared) {
             ? ` Este modelo não tem o nível "${wanted}" (tem ${offered.join(', ')}); vale o padrão dele.`
             : ' Este modelo não oferece níveis de raciocínio; vale o padrão dele.'
         }
-      }
-      if (/^c[eé]rebro$/i.test(String(args.camada ?? '').trim())) {
-        await shared.roster.setBrainModel(bot.id, selection)
-        await shared.identity?.record?.(bot.id, { kind: 'brain-model', before: bot.brain ?? null, after: selection, reason: args.motivo ?? '' })?.catch(() => {})
-        return `Modelo do seu cérebro trocado para ${selection ? modelLabel(selection) : 'o mesmo da conversa'}.${effortNote} Vale a partir do próximo trabalho dele; a conversa segue como está.`
       }
       await shared.roster.setModel(bot.id, selection)
       await shared.identity?.record?.(bot.id, { kind: 'model', before: bot.model, after: selection, reason: args.motivo ?? '' })?.catch(() => {})
@@ -424,9 +414,8 @@ const WARNED_LIMIT = 200
 
 /**
  * The similar-fact warning, or nothing. The memory does not refuse: it returns the fact that already
- * exists, and whoever saves decides; sending the same text again saves it (decision 16 of
- * docs/brain.md: inform, do not lock). The warning counts for whoever received it: another origin
- * sending the same text is warned too.
+ * exists, and whoever saves decides; sending the same text again saves it (inform, do not lock).
+ * The warning counts for whoever received it: another origin sending the same text is warned too.
  */
 export function similarWarning(memory, bot, args, origem) {
   const near = memory.similar?.(bot.id, args)

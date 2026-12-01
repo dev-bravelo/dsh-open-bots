@@ -10,7 +10,6 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { json } from '../shared/http.js'
 import { sniffImage } from './appearance.js'
-import { SOURCE_KIND as BRAIN_SOURCE } from './brain.js'
 import { textOf } from './said.js'
 
 export const name = 'media'
@@ -43,11 +42,12 @@ const MAX_REGISTERED = 5000
 /** Kept across Harness restarts by the browser; a changed file gets a new address. */
 const CACHE = 'private, max-age=31536000, immutable'
 /**
- * Messages delivered into the conversation whose text counts. `delivery`: what another bot, the
- * brain's task or a subagent reported (it names its results). `tool`: a background job's completion
- * notice, which carries the job's output and may also list inputs, so it gets the tool rule.
+ * Messages delivered into the conversation whose text counts. `delivery`: what another bot or a
+ * subagent reported (it names its results); `open-bots-cerebro` is the brain's task result in
+ * conversations from before 0.3.0, kept so their media still shows. `tool`: a background job's
+ * completion notice, which carries the job's output and may also list inputs, so it gets the tool rule.
  */
-const DELIVERED = { 'agent-message': 'delivery', [BRAIN_SOURCE]: 'delivery', 'subagent-settled': 'delivery', 'tool-jobs': 'tool' }
+const DELIVERED = { 'agent-message': 'delivery', 'open-bots-cerebro': 'delivery', 'subagent-settled': 'delivery', 'tool-jobs': 'tool' }
 /** ISO media brands of HEIF images, which browsers cannot draw (AVIF is told apart by its brands). */
 const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1', 'miaf'])
 
@@ -206,8 +206,8 @@ function declaredCwd(event) {
 /**
  * Every turn of a log in one pass: for each turn number, its working directory, when it began and
  * each mention with where it came from (`text` the reply, `present` a delivered file, `tool` a tool
- * result or a background job notice, `delivery` a message from another bot, the brain or a
- * subagent). Also when the conversation began. The person's own lines and the Harness's context
+ * result or a background job notice, `delivery` a message from another bot or a subagent, or an
+ * old brain result). Also when the conversation began. The person's own lines and the Harness's context
  * blocks do not count.
  */
 export function collectTurns(events, { cwd: fallbackCwd, createdAt } = {}) {

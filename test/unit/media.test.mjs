@@ -8,7 +8,6 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { after, test } from 'node:test'
 import { MAX_EXAMINED, MAX_PER_TURN, STEP_BYTES, createMedia, findPaths, parseRange, resolvePath, sniffMedia, turnReferences } from '../../src/host/media.js'
-import { SOURCE_KIND as BRAIN_SOURCE } from '../../src/host/brain.js'
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'open-bots-media-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -154,7 +153,8 @@ test('one turn of the log: its folder, its start and each mention with where it 
     { type: 'turn/start', time: 5000, data: { turn: 2 } },
     fromUser('a pessoa cita C:\\pessoa\\p.png'),
     fromUser('outro bot mandou C:\\bot\\b.png', { kind: 'agent-message', form: 'relay', senderSessionId: 's9' }),
-    fromUser('o cérebro achou C:\\cerebro\\c.mp4', { kind: BRAIN_SOURCE, form: 'notice' }),
+    // A brain task result in a conversation from before 0.3.0: its media still counts.
+    fromUser('o cérebro achou C:\\cerebro\\c.mp4', { kind: 'open-bots-cerebro', form: 'notice' }),
     fromUser('subagente terminou: C:\\sub\\s.webm', { kind: 'subagent-settled', form: 'notice', senderSessionId: 'filho' }),
     fromUser('job pronto, saída: C:\\job\\j.mp4', { kind: 'tool-jobs', form: 'notice' }),
     fromUser('contexto: C:\\ctx\\k.png', { kind: 'time-context' }),

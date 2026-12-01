@@ -7,7 +7,6 @@ import path from 'node:path'
 import { json } from '../shared/http.js'
 import { dataRoot } from '../shared/paths.js'
 import { appearancePatch, largePhoto, photosDir } from './appearance.js'
-import { switchEntry } from './journal.js'
 
 export const name = 'api'
 export const inject = ['connection']
@@ -22,7 +21,6 @@ export const VOICES_PATH = '/api/open-bots/voices'
 export const LIVE_PATH = '/api/open-bots/live'
 export const MEDIA_PATH = '/api/open-bots/media'
 export const MEDIA_FILE_PATH = '/api/open-bots/media/file'
-export const BRAIN_PATH = '/api/open-bots/brain'
 /** Maximum deadline of the waiting response; the UI asks again right after. */
 export const MAX_WAIT_MS = 25_000
 
@@ -43,19 +41,6 @@ const ACTIONS = {
   create: (roster, p) => roster.create({ name: p.name, title: p.title, description: p.description, model: p.model }),
   setLeader: (roster, p) => roster.setLeader(p.id),
   setModel: (roster, p) => roster.setModel(p.id, p.model ?? null),
-  setBrainModel: (roster, p) => roster.setBrainModel(p.id, p.model ?? null),
-  // The person turns the bot's brain on or off (docs/brain.md, "On and off"). A change lets go of
-  // what the brain had waiting and goes to its journal, where the person reads it.
-  setBrainMode: async (roster, p, shared) => {
-    const before = roster.get?.(p.id)?.brainMode === 'off' ? 'off' : 'on'
-    const saved = await roster.setBrainMode(p.id, p.mode)
-    const now = saved.brainMode === 'off' ? 'off' : 'on'
-    if (now !== before) {
-      shared.brain?.switched?.(saved)
-      await Promise.resolve(shared.journal?.record(saved.id, switchEntry({ to: now }))).catch((error) => shared.warn?.(`o diário do cérebro de ${saved.id} não foi gravado: ${error?.message ?? error}`))
-    }
-    return saved
-  },
   newConversation: (roster, p) => roster.newConversation(p.id),
   conversationFolder: (roster, p) => roster.conversationFolder(p.sessionId),
   startIn: (roster, p) => roster.startIn(p.id, { sessionId: p.sessionId, folder: p.folder ?? null }),
@@ -166,11 +151,9 @@ export function apply(ctx, config, shared) {
       permissionModes: shared.permission?.choices() ?? [],
       // A voice service that speaks exists (with a key): the UI shows "Ouvir" on every conversation.
       speaks: shared.speech ? (await shared.speech.available().catch(() => [])).length > 0 : false,
-      // Each bot's failure that has not been explained yet, for a discreet signal in the UI, and
-      // whether its brain is working right now (triaging, looking at an exchange or on a task), and
-      // when its brain's journal last grew (brainAt), for the "Cérebro" tab to read it again.
+      // Each bot's failure that has not been explained yet, for a discreet signal in the UI.
       bots: roster
-        ? roster.list().map((bot) => ({ ...bot, photoUrl: photoUrl(root, bot), photoLargeUrl: photoLargeUrl(root, bot), failure: shared.failures?.get(bot.id) ?? null, brainWorking: shared.brain?.working?.(bot.id) ?? false, brainAt: shared.journal?.lastAt(bot.id) ?? 0 }))
+        ? roster.list().map((bot) => ({ ...bot, photoUrl: photoUrl(root, bot), photoLargeUrl: photoLargeUrl(root, bot), failure: shared.failures?.get(bot.id) ?? null }))
         : null,
     })
   })
@@ -260,21 +243,6 @@ export function apply(ctx, config, shared) {
     } catch (error) {
       return json({ error: error?.message ?? String(error) }, 400)
     }
-  })
-  // The brain's journal (docs/brain.md#the-journal): GET ?session=<id> gives what the brain of that
-  // conversation's bot is doing now and a page of what it did, newest first; before=<entry id> gives
-  // the page before that entry. Read-only, and only for a conversation that is a bot's.
-  route(BRAIN_PATH, 'dsh-open-bots: rota do diário do cérebro', async (request) => {
-    const params = new URL(request.url, 'http://local').searchParams
-    const session = params.get('session') ?? ''
-    const bot = shared.roster?.bySession?.(session)
-    if (!bot) return json({ error: 'esta conversa não é de um bot' }, 404)
-    if (!shared.journal) return json({ error: 'o diário do cérebro está indisponível' }, 503)
-    return json({
-      bot: { id: bot.id, name: bot.name },
-      status: shared.brain?.status?.(bot, session) ?? null,
-      ...shared.journal.read(bot.id, { before: params.get('before') ?? '', limit: Number(params.get('limit')) || undefined }),
-    })
   })
   // The bytes of one listed file, by id, with byte ranges (206) for the video player.
   route(MEDIA_FILE_PATH, 'dsh-open-bots: rota de arquivo de mídia', async (request) => {

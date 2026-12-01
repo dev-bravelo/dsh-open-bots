@@ -16,6 +16,14 @@ test('fills in the optional fields and keeps the ones it does not know', () => {
   assert.deepEqual(parsed.aparenciaFutura, { cor: 'azul' })
 })
 
+test('a record from before 0.3.0 loses the brain fields and keeps the rest', () => {
+  const parsed = parseBot({ ...bot, brain: { provider: 'nvidia', model: 'vl' }, brainMode: 'off', model: { provider: 'nvidia', model: 'vl' } })
+  assert.equal('brain' in parsed, false)
+  assert.equal('brainMode' in parsed, false)
+  assert.deepEqual(parsed.model, { provider: 'nvidia', model: 'vl' })
+  assert.equal(parsed.name, 'Ana')
+})
+
 test('fixes a corrupted record, so it does not keep the roster from opening', () => {
   assert.equal(parseBot({ ...bot, name: '  ' }).name, 'Bot b123')
   assert.equal(parseBot({ ...bot, name: 'x'.repeat(61) }).name.length, 60)

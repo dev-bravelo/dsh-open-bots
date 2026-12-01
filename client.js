@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
       memory: 'memória',
       tools: 'ferramentas dos bots',
       messages: 'mensagens entre bots',
+      meeting: 'salas de bots',
       permission: 'permissão por bot',
       appearance: 'fotos',
       preview: 'última mensagem',

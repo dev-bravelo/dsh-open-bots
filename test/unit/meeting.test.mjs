@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { createFiles } from '../../src/host/files.js'
+import { createMeeting, turnPrompt } from '../../src/host/meeting.js'
+import { USER, createRooms } from '../../src/host/rooms.js'
+
+/**
+ * A fake Harness: sessions created by the controller become agents; a followup runs a turn that
+ * answers with `reply(text)` (a string, '' for no text, or a promise).
+ */
+function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) => line.startsWith('[#')) ?? ''}` } = {}) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'reuniao-'))
+  const bots = new Map([
+    ['ana', { id: 'ana', name: 'Ana' }],
+    ['bia', { id: 'bia', name: 'Bia' }],
+  ])
+  const works = new Map()
+  const agents = new Map()
+  const created = []
+  const prompts = []
+  const makeAgent = (sessionId) => {
+    const events = []
+    const agent = {
+      id: sessionId,
+      status: 'idle',
+      session: { snapshotEvents: () => events },
+      followup(message) {
+        const text = message.content.map((part) => part.text).join('')
+        prompts.push({ sessionId, text })
+        agent.status = 'running'
+        events.push({ type: 'user/message', data: message })
+        Promise.resolve(reply(text, sessionId)).then((answer) => {
+          if (answer) events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: answer }] } } })
+          events.push({ type: 'turn/end', data: {} })
+          agent.status = 'idle'
+        })
+      },
+    }
+    agents.set(sessionId, agent)
+    return agent
+  }
+  const ctx = {
+    agents: { get: (id) => agents.get(id) },
+    sessionController: {
+      create: async ({ sessionId, cwd }) => {
+        created.push({ sessionId, cwd, owner: works.get(sessionId) })
+        makeAgent(sessionId)
+        return { sessionId }
+      },
+      rename: async () => {},
+    },
+  }
+  const shared = {
+    roster: {
+      get: (id) => bots.get(id),
+      addWork: (sessionId, botId) => works.set(sessionId, botId),
+      dropWork: (sessionId) => works.delete(sessionId),
+    },
+    scopes: { attach: () => {} },
+  }
+  let ids = 0
+  const rooms = createRooms({ root, files: createFiles(), exists: (id) => bots.has(id), newId: () => `sala${++ids}` })
+  const meeting = createMeeting(ctx, shared, { rooms, root, pollMs: 5, guardMs: 2000 })
+  return { meeting, rooms, created, prompts, works, agents, done: () => rmSync(root, { recursive: true, force: true }) }
+}
+
+test('the turn prompt says the room, who is in it, and the new messages with who spoke and which are its own', () => {
+  const room = { nome: 'Lançamento', membros: ['ana', 'bia'] }
+  const text = turnPrompt(room, { id: 'ana', name: 'Ana' }, [
+    { seq: 1, de: USER, texto: 'Ideias?' },
+    { seq: 2, de: 'bia', texto: 'Uma ideia', respondeA: 1 },
+    { seq: 3, de: 'ana', texto: 'Outra', proprio: true },
+  ], (id) => ({ ana: 'Ana', bia: 'Bia' })[id])
+  assert.match(text, /^Sala "Lançamento"\. Você é Ana\. Na sala: o usuário e Bia\./)
+  assert.match(text, /\[#1\] Usuário: Ideias\?\n\[#2\] Bia \(respondendo a #1\): Uma ideia\n\[#3\] Você: Outra/)
+  assert.match(text, /sem bot_send/)
+})
+
+test("a member's first turn creates its own conversation, the bot's from birth, in its own folder; the answer goes to the room", async () => {
+  const { meeting, rooms, created, works, done } = setup()
+  try {
+    const { id } = await rooms.create({ nome: 'Sala', membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: 'Bom dia' })
+    const result = await meeting.turn(id, 'ana')
+    assert.equal(result.desfecho, 'falou')
+    assert.equal(result.mensagem.de, 'ana')
+    assert.equal(result.mensagem.texto, 'Resposta a: [#1] Usuário: Bom dia')
+    assert.equal(created.length, 1)
+    assert.equal(created[0].owner, 'ana', 'registered as the bot\'s before it was born')
+    assert.equal(created[0].cwd, path.join(path.dirname(path.dirname(created[0].cwd)), 'ana', 'trabalho'))
+    assert.equal(rooms.get(id).conversas.ana, created[0].sessionId)
+    assert.equal(works.get(created[0].sessionId), 'ana')
+    // Nobody spoke while Ana worked: her own message is not new for her.
+    assert.deepEqual(rooms.newFor(id, 'ana'), [])
+    assert.deepEqual(rooms.newFor(id, 'bia').map((m) => m.seq), [1, 2])
+  } finally {
+    done()
+  }
+})
+
+test('the conversation continues: the second turn goes to the same conversation, with only what is new', async () => {
+  const { meeting, rooms, created, prompts, done } = setup()
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: 'Primeira' })
+    await meeting.turn(id, 'ana')
+    await rooms.post(id, { de: USER, texto: 'Segunda' })
+    await meeting.turn(id, 'ana')
+    assert.equal(created.length, 1, 'one conversation per member and room')
+    assert.equal(prompts.length, 2)
+    assert.equal(prompts[1].sessionId, prompts[0].sessionId)
+    assert.match(prompts[1].text, /\[#3\] Usuário: Segunda/)
+    assert.doesNotMatch(prompts[1].text, /Primeira/, 'only what is new')
+    assert.equal((await meeting.turn(id, 'ana')).desfecho, 'nada', 'nothing new, no turn')
+  } finally {
+    done()
+  }
+})
+
+test('what another member said while one worked is still new for it; turns of one member never overlap', async () => {
+  let release
+  const { meeting, rooms, prompts, done } = setup({
+    reply: (text, sessionId) => (prompts.length === 1 ? new Promise((resolve) => (release = () => resolve('Ana fala'))) : 'Bia fala'),
+  })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: 'Ideias?' })
+    const ana = meeting.turn(id, 'ana')
+    const anaAgain = meeting.turn(id, 'ana')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const bia = await meeting.turn(id, 'bia')
+    assert.equal(bia.desfecho, 'falou')
+    release()
+    await ana
+    assert.equal((await anaAgain).desfecho, 'falou', 'the second waited for the first, then got what Bia said')
+    assert.match(prompts.at(-1).text, /Bia: Bia fala/)
+  } finally {
+    done()
+  }
+})
+
+test('a turn never starts while an earlier one still runs in the member conversation; a gone conversation is replaced', async () => {
+  const { meeting, rooms, agents, works, created, done } = setup()
+  try {
+    const { id } = await rooms.create({ membros: ['ana'] })
+    await rooms.post(id, { de: USER, texto: 'Oi' })
+    await meeting.turn(id, 'ana')
+    const first = rooms.get(id).conversas.ana
+    // An earlier turn still running (a wait that gave up): the new turn waits, then fails without reading its end.
+    agents.get(first).status = 'running'
+    await rooms.post(id, { de: USER, texto: 'De novo' })
+    const busy = await meeting.turn(id, 'ana')
+    assert.equal(busy.desfecho, 'falhou')
+    assert.match(busy.motivo, /ocupada/)
+    // The busy turn delivered nothing: "De novo" is still new. The conversation is gone: a new one is
+    // born, gets it, and the old id is no longer the bot's.
+    agents.delete(first)
+    const again = await meeting.turn(id, 'ana')
+    assert.equal(again.desfecho, 'falou')
+    assert.match(again.mensagem.texto, /De novo/)
+    assert.equal(created.length, 2)
+    assert.equal(works.has(first), false)
+  } finally {
+    done()
+  }
+})
+
+test('a member that answers no text speaks nothing; one too slow fails; only members take turns', async () => {
+  // Ana gets only #1 and answers no text; Bia gets #1 and #2 and never answers.
+  const { meeting, rooms, done } = setup({ reply: (text) => (text.includes('[#2]') ? new Promise(() => {}) : '') })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: 'fique calado' })
+    assert.equal((await meeting.turn(id, 'ana')).desfecho, 'vazio')
+    assert.equal(rooms.get(id).fio.length, 1, 'nothing posted')
+    await rooms.post(id, { de: USER, texto: 'responda' })
+    const slow = await meeting.turn(id, 'bia')
+    assert.equal(slow.desfecho, 'falhou')
+    await assert.rejects(meeting.turn(id, 'cris'), /não está na sala/)
+    await assert.rejects(meeting.turn('nenhuma', 'ana'), /Não há essa sala/)
+  } finally {
+    done()
+  }
+})

@@ -11,6 +11,7 @@ import { createIdentity } from './src/host/identity.js'
 import * as memory from './src/host/memory.js'
 import * as failures from './src/host/failures.js'
 import * as media from './src/host/media.js'
+import * as meeting from './src/host/meeting.js'
 import * as messages from './src/host/messages.js'
 import * as model from './src/host/model.js'
 import * as permission from './src/host/permission.js'
@@ -31,7 +32,7 @@ export const name = 'dsh-open-bots'
 export const inject = []
 
 /** Phase 1 modules, in the order they are mounted. */
-export const MODULES = [roster, archive, sessionLog, model, prompt, memory, tools, messages, failures, streamErrors, permission, appearance, preview, voice, speech, voiceMode, media, api]
+export const MODULES = [roster, archive, sessionLog, model, prompt, memory, tools, messages, meeting, failures, streamErrors, permission, appearance, preview, voice, speech, voiceMode, media, api]
 
 export function apply(ctx, config = {}) {
   mount(ctx, config)

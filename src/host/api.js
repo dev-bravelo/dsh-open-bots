@@ -7,6 +7,7 @@ import path from 'node:path'
 import { json } from '../shared/http.js'
 import { dataRoot } from '../shared/paths.js'
 import { appearancePatch, largePhoto, photosDir } from './appearance.js'
+import { USER } from './rooms.js'
 
 export const name = 'api'
 export const inject = ['connection']
@@ -34,6 +35,12 @@ const photoLargeUrl = (root, bot) => fileUrl(root, bot, largePhoto(root, bot.id,
 function speechOf(shared) {
   if (!shared.speech) throw new Error('a fala está indisponível: o módulo de fala do plugin não está ativo')
   return shared.speech
+}
+
+/** The rooms of bots, or the reason there are none. */
+function meetingOf(shared) {
+  if (!shared.meeting) throw new Error('as salas de bots estão indisponíveis: o módulo de salas do plugin não está ativo')
+  return shared.meeting
 }
 
 /** What the UI can ask of the roster, with the fields of each request. */
@@ -76,6 +83,12 @@ const ACTIONS = {
     return { audio: bytes.toString('base64'), mime: mediaType }
   },
   voiceKeep: (_roster, p, shared) => speechOf(shared).keep(p.id, { previa: p.previa, nome: p.nome, motivo: p.motivo ?? 'prévia escolhida no painel' }),
+  // Rooms of bots (meeting.js): create, read, the person's message, and one member's turn.
+  rooms: (_roster, _p, shared) => meetingOf(shared).rooms.list(),
+  room: (_roster, p, shared) => meetingOf(shared).rooms.get(p.id) ?? null,
+  roomCreate: (roster, p, shared) => meetingOf(shared).rooms.create({ nome: p.nome, membros: p.membros, nomes: (p.membros ?? []).map((id) => roster.get(id)?.name).filter(Boolean) }),
+  roomPost: (_roster, p, shared) => meetingOf(shared).rooms.post(p.id, { de: USER, texto: p.texto, respondeA: p.respondeA }),
+  roomTurn: (_roster, p, shared) => meetingOf(shared).turn(p.id, p.bot),
   send: (roster, p, shared) => {
     if (!shared.messages) throw new Error('as mensagens entre bots estão indisponíveis')
     const from = roster.get(p.from)

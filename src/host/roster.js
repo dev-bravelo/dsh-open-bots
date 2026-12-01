@@ -595,6 +595,8 @@ export function apply(ctx, config, shared) {
         } catch (error) {
           warn(`os pedidos de ${bot.name} não foram interrompidos: ${error?.message ?? error}`)
         }
+        // It leaves every room it was in (the rooms keep their thread).
+        shared.meeting?.rooms?.forgetBot?.(bot.id)?.catch?.((error) => warn(`${bot.name} não saiu das salas: ${error?.message ?? error}`))
         for (const [sessionId, botId] of works) {
           if (botId !== bot.id) continue
           works.delete(sessionId)

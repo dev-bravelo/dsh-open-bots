@@ -102,7 +102,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     async create({ nome, membros, nomes = [] }) {
       const members = checkedMembers(membros)
       const name = String(nome ?? '').trim().slice(0, NAME_LIMIT) || nomes.join(', ').slice(0, NAME_LIMIT) || 'Sala'
-      const room = { id: newId(), nome: name, membros: members, criadaEm: new Date(now()).toISOString(), fio: [], lidoAte: Object.fromEntries(members.map((id) => [id, 0])) }
+      const room = { id: newId(), nome: name, membros: members, criadaEm: new Date(now()).toISOString(), fio: [], lidoAte: Object.fromEntries(members.map((id) => [id, 0])), conversas: {} }
       await files.write(roomPath(root, room.id), serialize(room))
       return copy(room)
     },
@@ -122,6 +122,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
       return change(roomId, (room) => {
         const start = Math.max(0, lastSeq(room) - joinBacklog)
         room.lidoAte = Object.fromEntries(members.map((id) => [id, room.lidoAte[id] ?? start]))
+        room.conversas = Object.fromEntries(Object.entries(room.conversas ?? {}).filter(([id]) => members.includes(id)))
         room.membros = members
         return copy(room)
       })
@@ -167,6 +168,15 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
       })
     },
 
+    /** Each member's own conversation in the room (meeting.js), kept so it continues after a restart. */
+    async setConversation(roomId, botId, sessionId) {
+      return change(roomId, (room) => {
+        if (!room.membros.includes(botId)) throw new Error('Esse bot não está na sala.')
+        room.conversas = { ...(room.conversas ?? {}), [botId]: sessionId }
+        return sessionId
+      })
+    },
+
     async remove(roomId) {
       if (!isId(roomId) || !read(roomId)) return false
       return files.remove(roomPath(root, roomId))
@@ -180,6 +190,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
         await change(id, (room) => {
           room.membros = room.membros.filter((member) => member !== botId)
           delete room.lidoAte[botId]
+          if (room.conversas) delete room.conversas[botId]
         }).catch(() => {})
       }
     },

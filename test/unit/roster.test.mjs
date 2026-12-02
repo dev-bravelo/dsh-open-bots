@@ -14,7 +14,7 @@ import { isInside, samePath } from '../../src/shared/paths.js'
 import * as tools from '../../src/host/tools.js'
 import { fakeAgent, fakeStorage, harness, settle, sharedFor } from '../fakes.mjs'
 
-const BOT_TOOLS = ['bot_create', 'bot_models', 'bot_model', 'bot_identity_update', 'bot_profile_update', 'bot_undo', 'bot_appearance', 'bot_voice', 'bot_permission', 'bot_send', 'bot_memory_write', 'bot_memory_forget', 'bot_memory_recall']
+const BOT_TOOLS = ['bot_create', 'bot_models', 'bot_model', 'bot_identity_update', 'bot_profile_update', 'bot_undo', 'bot_appearance', 'bot_voice', 'bot_permission', 'bot_send', 'bot_group_send', 'bot_memory_write', 'bot_memory_forget', 'bot_memory_recall']
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'open-bots-roster-'))
 after(() => rmSync(home, { recursive: true, force: true }))

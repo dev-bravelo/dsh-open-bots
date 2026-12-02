@@ -323,7 +323,9 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     const bot = shared.roster.get(botId)
     if (!bot || !room.membros.includes(botId)) throw new Error('Esse bot não está no grupo.')
     const items = rooms.newFor(roomId, botId)
-    if (!items.length) return { desfecho: 'nada', bot: bot.name }
+    // Only its own messages new (sent from its own chat): no turn just to read them; they stay unread and
+    // reach its group conversation with the next message from someone else.
+    if (!items.length || items.every((item) => item.proprio)) return { desfecho: 'nada', bot: bot.name }
     started()
     const nameOf = (id) => shared.roster.get(id)?.name ?? 'um bot apagado'
     const agent = await conversationOf(room, bot)
@@ -366,6 +368,8 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
   const rotation = new Map()
   /** Who is still waiting for the turn in each room, for the screen. */
   const waiting = new Map()
+  /** The message that started each room's conversation (its seq), for the queue's order. */
+  const triggers = new Map()
   const membersOf = (room) => room.membros.map((id) => shared.roster.get(id)).filter(Boolean)
 
   /**
@@ -374,7 +378,9 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
    * starts one further at each message of the person, so the same bot does not always open.
    */
   function queueFor(room) {
-    const last = [...room.fio].reverse().find((message) => message.de === USER)
+    // The message that started this conversation: the person's, or one a bot sent from its own chat.
+    const started = triggers.get(room.id)
+    const last = (started && room.fio.find((message) => message.seq === started)) ?? [...room.fio].reverse().find((message) => message.de === USER)
     const called = last ? mentionsIn(last.texto, membersOf(room)).ids.filter((id) => room.membros.includes(id)) : []
     const others = room.membros.filter((id) => !called.includes(id))
     const start = others.length ? (rotation.get(room.id) ?? 0) % others.length : 0
@@ -508,12 +514,52 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     async say(roomId, texto, { respondeA } = {}) {
       const message = await rooms.post(roomId, { de: USER, texto, respondeA })
       bump()
+      triggers.set(roomId, message.seq)
       // The uncalled members' order starts one further at each message of the person.
       rotation.set(roomId, (rotation.get(roomId) ?? 0) + 1)
       generations.set(roomId, (generations.get(roomId) ?? 0) + 1)
       await interrupt(roomId)
       converse(roomId).catch((error) => shared.warn?.(`a conversa do grupo parou: ${error?.message ?? error}`))
       return message
+    },
+    /**
+     * A bot speaks in a group from its own chat (the bot_group_send tool): its message enters the
+     * thread as its own and the others answer in the queue. Unlike the person, it does not stop what is
+     * running: a conversation already going takes the message up for the members still to speak.
+     * `grupo` is a group's name or part of it; empty means the only group the bot is in.
+     */
+    async postAsBot(botId, grupo, texto) {
+      const mine = rooms.list().filter((room) => room.membros.includes(botId))
+      if (!mine.length) throw new Error('Você não está em nenhum grupo.')
+      const wanted = plain(String(grupo ?? '').trim())
+      const found = wanted ? mine.filter((room) => plain(room.nome) === wanted || room.id === grupo) : mine
+      const matches = found.length ? found : wanted ? mine.filter((room) => plain(room.nome).includes(wanted)) : found
+      if (matches.length !== 1) {
+        const names = mine.map((room) => `"${room.nome}"`).join(', ')
+        throw new Error(wanted && matches.length ? `Há mais de um grupo com esse nome. Diga qual: ${names}.` : `Diga em qual grupo. Você está em: ${names}.`)
+      }
+      const room = matches[0]
+      const message = await rooms.post(room.id, { de: botId, texto })
+      bump()
+      const called = mentionsIn(message.texto, membersOf(rooms.get(room.id) ?? room)).ids.filter((id) => id !== botId)
+      const start = () => {
+        triggers.set(room.id, message.seq)
+        converse(room.id).catch((error) => shared.warn?.(`a conversa do grupo parou: ${error?.message ?? error}`))
+      }
+      const current = running.get(room.id)
+      if (!current) start()
+      else {
+        // A conversation already going may end before every other member heard it (they all passed
+        // earlier in the pass): then a new one starts for this message, once the current one is over.
+        current.finally(() =>
+          setTimeout(() => {
+            const now = rooms.get(room.id)
+            if (!now || running.has(room.id)) return
+            if (now.membros.some((id) => id !== botId && (now.lidoAte[id] ?? 0) < message.seq)) start()
+          }, 0),
+        )
+      }
+      return { grupo: room.nome, seq: message.seq, chamados: called.map((id) => shared.roster.get(id)?.name).filter(Boolean) }
     },
   }
 }

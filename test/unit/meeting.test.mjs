@@ -183,6 +183,58 @@ test('the queue: the called go first in their order; a bot called by another goe
   }
 })
 
+test('a bot sends a message to its group from its own chat: it enters as its own and the others answer in the queue', async () => {
+  const { meeting, rooms, prompts, done } = setup({ reply: (text) => (text.includes('Você é Bia') ? 'Bia responde' : PASS) })
+  try {
+    const { id } = await rooms.create({ nome: 'Time', membros: ['ana', 'bia', 'cris'] })
+    await assert.rejects(meeting.postAsBot('zeca', '', 'oi'), /não está em nenhum grupo/)
+    const sent = await meeting.postAsBot('ana', '', '@Bia, você viu o relatório?')
+    assert.deepEqual([sent.grupo, sent.seq, sent.chamados], ['Time', 1, ['Bia']])
+    for (let i = 0; i < 100 && meeting.busy(id); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    // Bia first (called); then Ana, who now hears Bia's answer to her question (her own message comes
+    // with it, marked as hers); then Cris.
+    assert.deepEqual(prompts.map((p) => /Você é (\w+)/.exec(p.text)[1]), ['Bia', 'Ana', 'Cris'])
+    assert.match(prompts[0].text, /\[#1\] Ana: @Bia, você viu o relatório\?/)
+    assert.match(prompts[1].text, /\[#1\] Você: @Bia, você viu o relatório\?\n\[#2\] Bia: Bia responde/)
+    assert.deepEqual(rooms.get(id).fio.map((m) => [m.de, m.texto]), [['ana', '@Bia, você viu o relatório?'], ['bia', 'Bia responde']])
+  } finally {
+    done()
+  }
+})
+
+test('a message sent from the chat while the group is talking is still answered after that talk ends', async () => {
+  let release
+  const { meeting, rooms, prompts, done } = setup({
+    reply: (text) => (prompts.length === 1 ? new Promise((resolve) => (release = () => resolve(PASS))) : text.includes('@Cris') && text.includes('Você é Cris') ? 'Cris viu' : PASS),
+  })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'cris'] })
+    await meeting.say(id, '@Cris, oi')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    // Cris is in her turn (and will pass); Ana sends a message from her chat meanwhile.
+    await meeting.postAsBot('ana', '', '@Cris, olha isso')
+    release()
+    for (let i = 0; i < 200 && (meeting.busy(id) || !rooms.get(id).fio.some((m) => m.texto === 'Cris viu')); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.deepEqual(rooms.get(id).fio.map((m) => m.texto), ['@Cris, oi', '@Cris, olha isso', 'Cris viu'])
+  } finally {
+    done()
+  }
+})
+
+test('sending from the chat: by name or part of it; with several groups and no name, it says which', async () => {
+  const { meeting, rooms, done } = setup({ reply: () => PASS })
+  try {
+    await rooms.create({ nome: 'Lançamento', membros: ['ana', 'bia'] })
+    await rooms.create({ nome: 'Financeiro', membros: ['ana', 'cris'] })
+    await assert.rejects(meeting.postAsBot('ana', '', 'oi'), /Diga em qual grupo\. Você está em: "(Lançamento|Financeiro)", "(Lançamento|Financeiro)"\./)
+    assert.equal((await meeting.postAsBot('ana', 'lancamento', 'oi')).grupo, 'Lançamento', 'without accents')
+    assert.equal((await meeting.postAsBot('ana', 'finan', 'oi')).grupo, 'Financeiro', 'part of the name')
+    await assert.rejects(meeting.postAsBot('bia', 'Financeiro', 'oi'), /Diga em qual grupo/, 'not in that group')
+  } finally {
+    done()
+  }
+})
+
 test('the whole conversation has a time limit: past it, the queue stops', async () => {
   const { meeting, rooms, prompts, done } = setup({ conversationMs: 60, reply: () => new Promise((resolve) => setTimeout(() => resolve('devagar'), 50)) })
   try {

@@ -322,6 +322,32 @@ ${result.answer}` : `${result.target} terminou o pedido #${result.number} sem re
   })
 }
 
+/**
+ * Sends a message, as the bot, to a group it is in, from its own chat (2026-12-01: the person asked a
+ * bot to post in the group, and there was no way). The others answer there, in the group's queue.
+ */
+export function botGroupSend(shared) {
+  return defineTool({
+    name: 'bot_group_send',
+    description: [
+      'Manda uma mensagem sua a um grupo de bots em que você está, a partir desta conversa. Use quando o usuário pedir para você falar no grupo, levar algo ao grupo ou avisar o grupo.',
+      'A mensagem aparece no grupo como sua, e os outros bots respondem lá, em fila; chame alguém com @Nome para ele falar primeiro. A conversa do grupo fica no grupo: aqui volta só a confirmação.',
+      'Sem o nome do grupo, vale o único grupo em que você está; se estiver em mais de um, a ferramenta diz quais são.',
+    ].join('\n'),
+    parameters: {
+      grupo: { type: 'string', description: 'Nome do grupo (pode ser parte do nome). Vazio: o único grupo em que você está.' },
+      mensagem: { type: 'string', required: true, description: 'O que dizer no grupo, completo: os outros não veem esta conversa.' },
+    },
+    output: text,
+    async execute(args, exec) {
+      const bot = callerOf(shared, exec)
+      if (!shared.meeting) throw new Error('Os grupos de bots estão indisponíveis agora. Tente de novo em instantes.')
+      const result = await shared.meeting.postAsBot(bot.id, args.grupo ?? '', args.mensagem)
+      return `Mandei no grupo "${result.grupo}" (mensagem #${result.seq}). Os outros respondem lá, na fila${result.chamados.length ? `, começando por ${result.chamados.join(', ')}` : ''}. Diga ao usuário que a conversa segue no grupo.`
+    },
+  })
+}
+
 /** Changes its own appearance: shape, color, emoji or photo. */
 export function botAppearance(shared) {
   return defineTool({
@@ -503,6 +529,7 @@ export function apply(ctx, _config, shared) {
     botVoice(shared),
     botPermission(shared),
     botSend(shared),
+    botGroupSend(shared),
     botMemoryWrite(shared),
     botMemoryForget(shared),
     botMemoryRecall(shared),

@@ -1286,9 +1286,9 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
     }
 
     /** The queue in words, for screen readers: "Bia está digitando; Cris e Davi esperam a vez." */
-    function liveSentence(typing, queued) {
+    function liveSentence(typing, queued, working = false) {
       const parts = []
-      if (typing.length) parts.push(`${namesSentence(typing.map((bot) => bot.name))} ${typing.length > 1 ? 'estão' : 'está'} digitando`)
+      if (typing.length) parts.push(`${namesSentence(typing.map((bot) => bot.name))} ${typing.length > 1 ? 'estão' : 'está'} ${working ? 'trabalhando' : 'digitando'}`)
       if (queued.length) parts.push(`${namesSentence(queued.map((bot) => bot.name))} ${queued.length > 1 ? 'esperam' : 'espera'} a vez`)
       return parts.length ? `${parts.join('; ')}.` : ''
     }
@@ -1297,7 +1297,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
     function roomMeta(room, nameOf) {
       if (room.pensando?.length) {
         const names = room.pensando.map(nameOf)
-        return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), `${namesSentence(names)} ${names.length > 1 ? 'estão' : 'está'} digitando…`)
+        const working = room.pensando.every((id) => (room.trabalhando ?? []).includes(id))
+        return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), `${namesSentence(names)} ${names.length > 1 ? 'estão' : 'está'} ${working ? 'trabalhando' : 'digitando'}…`)
       }
       if (!room.previa) return 'Sem mensagens ainda'
       return `${room.previa.de === 'usuario' ? 'Você: ' : ''}${room.previa.texto.replace(/\s+/g, ' ')}`
@@ -1597,6 +1598,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       }
       const thinking = (room.pensando ?? []).map(botOf).filter(Boolean)
       const queued = (room.fila ?? []).map(botOf).filter(Boolean)
+      // Using tools (researching, checking): "trabalhando", as the turn may take minutes.
+      const working = thinking.length > 0 && thinking.every((bot) => (room.trabalhando ?? []).includes(bot.id))
       // A failure stays in the thread, at its time, as a note: never as a bot's message.
       const entries = [...room.fio.map((message) => ({ kind: 'msg', em: message.em, message })), ...(room.avisos ?? []).map((notice, index) => ({ kind: 'note', em: notice.em, notice, index }))].sort((a, b) =>
         a.em < b.em ? -1 : a.em > b.em ? 1 : 0,
@@ -1678,9 +1681,9 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                 'p',
                 { className: 'dob-room-live', role: 'status' },
                 // A live region reads its text, not a label: the sentence goes in as hidden text.
-                h('span', { className: 'dob-hidden' }, liveSentence(thinking, queued)),
+                h('span', { className: 'dob-hidden' }, liveSentence(thinking, queued, working)),
                 thinking.length
-                  ? h('span', { className: 'dob-room-typing', 'aria-hidden': true }, h(StackedAvatars, { bots: thinking, size: 18 }), `${namesSentence(thinking.map((bot) => bot.name))} ${thinking.length > 1 ? 'estão' : 'está'} digitando…`)
+                  ? h('span', { className: 'dob-room-typing', 'aria-hidden': true }, h(StackedAvatars, { bots: thinking, size: 18 }), `${namesSentence(thinking.map((bot) => bot.name))} ${thinking.length > 1 ? 'estão' : 'está'} ${working ? 'trabalhando' : 'digitando'}…`)
                   : null,
                 queued.length
                   ? h('span', { className: 'dob-room-queue', 'aria-hidden': true, title: `Na fila: ${namesSentence(queued.map((bot) => bot.name))}` }, h(StackedAvatars, { bots: queued, size: 18, max: 5 }), 'lendo')

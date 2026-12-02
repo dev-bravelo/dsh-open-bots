@@ -6,6 +6,21 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A bot thinks in a group and in work conversations as it does in its own chat.** On the Desktop,
+  Silvano ran Opus at the top reasoning level with the person and the default model in the group.
+  The person had switched them with the Harness's picker in the chat, which the plugin never saw. The
+  plugin now reads the chat's current model and reasoning level from its own record (`selection.js`:
+  the latest `request/header` or `model/selection`, the same from 0.2.1 to 0.2.3). The group
+  conversation follows it before each turn, and a work conversation takes it when it opens.
+- **"Vou pesquisar" and nothing.** Pablito promised to research and his turn ended. The rules now say:
+  asked to research, check or do something, do it now in your turn and bring the result; do not
+  leave it for another bot "to bring later", call it with `@Name` instead; do not speak only to thank
+  or agree. A turn may take up to 10 minutes (it was 3), and the whole conversation up to 20. A bot
+  using tools shows as "fulano está trabalhando…".
+- A bot copying the way messages reach it ("[#4] Bia: …") has that prefix taken off.
+
 ## [0.5.1] - 2026-12-01
 
 After the first real use of groups, the user asked for a real queue: who goes first, and the others

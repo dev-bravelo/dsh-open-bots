@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createFiles } from '../../src/host/files.js'
-import { PASS, createMeeting, isPass, mentionsIn, turnPrompt } from '../../src/host/meeting.js'
+import { PASS, createMeeting, isPass, mentionsIn, turnPrompt, withoutEcho } from '../../src/host/meeting.js'
 import { USER, createRooms } from '../../src/host/rooms.js'
 
 /**
@@ -50,6 +50,14 @@ function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) =
         Promise.resolve(reply(text, sessionId)).then((answer) => {
           if (settled) return
           settled = true
+          if (answer && typeof answer === 'object' && answer.trabalho) {
+            // A turn that uses a tool before it answers.
+            events.push({ type: 'tool/call', data: {} })
+            return new Promise((resolve) => setTimeout(resolve, answer.ms ?? 40)).then(() => {
+              events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: answer.trabalho }] } } })
+              end({ kind: 'completed' })
+            })
+          }
           if (answer && typeof answer === 'object') return end({ kind: 'error', error: { message: answer.erro } })
           if (answer) events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: answer }] } } })
           end({ kind: 'completed' })
@@ -122,6 +130,14 @@ test('a pass is a queue: one at a time, each reads what the ones before it said;
   } finally {
     done()
   }
+})
+
+test('a reply without the transcript prefix the bot may copy; the rest untouched', () => {
+  assert.equal(withoutEcho('[#4] Bia1416: Valeu, Assistente!', 'Bia1416'), 'Valeu, Assistente!')
+  assert.equal(withoutEcho('Bia: Concordo.', 'Bia'), 'Concordo.')
+  assert.equal(withoutEcho('[#7] Você: Feito.', 'Bia'), 'Feito.')
+  assert.equal(withoutEcho('Bia, a Cris disse: [#2] foi ontem.', 'Bia'), 'Bia, a Cris disse: [#2] foi ontem.', 'a name that starts a sentence is not a prefix')
+  assert.equal(withoutEcho('Assistente: oi', 'Bia'), 'Assistente: oi', 'another bot name stays (the bot is quoting)')
 })
 
 test('who a message calls: @todos and @Name, in order, without accents, a longer name winning', () => {
@@ -331,7 +347,7 @@ test('the screen sees who is thinking only while a member has something to read,
   const { meeting, rooms, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? new Promise((resolve) => (release = () => resolve({ erro: 'sem cota' }))) : 'Oi') })
   try {
     const { id } = await rooms.create({ membros: ['ana', 'bia'] })
-    assert.deepEqual(meeting.live(id), { ocupada: false, pensando: [], fila: [], avisos: [] })
+    assert.deepEqual(meeting.live(id), { ocupada: false, pensando: [], trabalhando: [], fila: [], avisos: [] })
     await meeting.turn(id, 'bia')
     assert.deepEqual(meeting.live(id).pensando, [], 'nothing new for Bia: never shown as thinking')
     await rooms.post(id, { de: USER, texto: 'Oi, Ana' })
@@ -379,9 +395,49 @@ test('the group conversation runs as the bot: its model, its permission mode, an
     await rooms.post(id, { de: USER, texto: 'Oi' })
     await meeting.turn(id, 'ana')
     const session = rooms.get(id).conversas.ana
-    assert.deepEqual(applied, [['modelo', session, 'm1'], ['modo', session, 'read-only']])
+    assert.deepEqual(applied, [['modo', session, 'read-only'], ['modelo', session, 'm1']])
     const policy = agents.get(session).session.snapshotEvents().find((event) => event.type === 'approval/policy')
     assert.deepEqual(policy?.data, { policy: 'never' })
+  } finally {
+    done()
+  }
+})
+
+test("each turn the group conversation takes the model and level of the bot's own chat, as the person set it there", async () => {
+  const { meeting, rooms, agents, shared, done } = setup()
+  try {
+    const applied = []
+    shared.model = { available: async () => true, apply: async (sessionId, selection) => applied.push([sessionId, selection.model, selection.reasoningEffort]) }
+    // Ana's own chat: switched to Opus at the top level with the Harness's picker; her record has no model.
+    const chat = [{ type: 'request/header', data: { header: { config: { provider: 'claude', model: 'opus', reasoningEffort: 'xhigh' } } } }]
+    agents.set('chat-ana', { id: 'chat-ana', status: 'idle', session: { snapshotEvents: () => chat } })
+    shared.roster.get = (id) => ({ ana: { id: 'ana', name: 'Ana', sessionId: 'chat-ana' } })[id]
+    const { id } = await rooms.create({ membros: ['ana'] })
+    await rooms.post(id, { de: USER, texto: 'Oi' })
+    await meeting.turn(id, 'ana')
+    const group = rooms.get(id).conversas.ana
+    assert.deepEqual(applied, [[group, 'opus', 'xhigh']])
+    // The person moves Ana to Sonnet in her chat: the next turn follows.
+    chat.push({ type: 'model/selection', data: { provider: 'claude', model: 'sonnet', reasoningEffort: 'high' } })
+    await rooms.post(id, { de: USER, texto: 'De novo' })
+    await meeting.turn(id, 'ana')
+    assert.deepEqual(applied.at(-1), [group, 'sonnet', 'high'])
+  } finally {
+    done()
+  }
+})
+
+test('a bot using a tool in its turn is shown as working; the turn waits for its result', async () => {
+  const { meeting, rooms, done } = setup({ reply: () => ({ trabalho: 'Pesquisei: três fontes.', ms: 80 }) })
+  try {
+    const { id } = await rooms.create({ membros: ['ana'] })
+    await rooms.post(id, { de: USER, texto: 'Ana, pesquise isso' })
+    const turn = meeting.turn(id, 'ana')
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.deepEqual(meeting.live(id).trabalhando, ['ana'])
+    const result = await turn
+    assert.equal(result.mensagem.texto, 'Pesquisei: três fontes.')
+    assert.deepEqual(meeting.live(id).trabalhando, [])
   } finally {
     done()
   }

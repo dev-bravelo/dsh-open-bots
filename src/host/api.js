@@ -190,7 +190,10 @@ export function apply(ctx, config, shared) {
       // Requests between bots, running and lately ended, so the screen shows the conversation between them.
       requests: shared.messages?.board?.() ?? [],
       // Rooms of bots, for the column: name, members, the last message and who is taking a turn now.
-      rooms: (shared.meeting?.rooms.list() ?? []).map((room) => ({ ...room, pensando: shared.meeting.live(room.id).pensando })),
+      rooms: (shared.meeting?.rooms.list() ?? []).map((room) => {
+        const live = shared.meeting.live(room.id)
+        return { ...room, pensando: live.pensando, trabalhando: live.trabalhando }
+      }),
     })
   })
   route(MODELS_PATH, 'dsh-open-bots: rota de modelos', async () => {

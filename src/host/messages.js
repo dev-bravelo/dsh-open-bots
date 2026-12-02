@@ -21,6 +21,7 @@ import { dataRoot, requestsPath } from '../shared/paths.js'
 import { createFiles } from './files.js'
 import { liveAgent as wake } from './live.js'
 import { lastAsker } from './said.js'
+import { botSelection } from './selection.js'
 
 export const name = 'messages'
 export const inject = ['agents', 'sessionController', 'subagents']
@@ -248,7 +249,9 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     openers.set(childId, { hops, from: from.id })
     // Counted as running from now: the same request made again while this one opens is not opened twice.
     requests.set(request.number, request)
-    const model = target.model ?? shared.model?.defaultSelection?.()
+    // The work conversation thinks as the asked bot does with the person: the model and reasoning level
+    // its own chat uses now (selection.js), not only the model of its record.
+    const model = (await botSelection(ctx, shared, target).catch(() => target.model)) ?? shared.model?.defaultSelection?.()
     try {
       request.activation = await ctx.subagents.startActivation({
         provider: 'spawn',

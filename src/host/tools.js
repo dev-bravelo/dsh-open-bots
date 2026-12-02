@@ -122,6 +122,8 @@ export function botModel(shared) {
 }
 
 const SPEECH_OFF = 'A voz está indisponível agora: o módulo de fala do plugin não está ativo.'
+const ACCOUNT_IN_WORK =
+  'Criar, adotar ou salvar uma voz mexe na conta do usuário e pode gastar crédito: isso só vale na sua conversa com ele. Aqui você pode ver as vozes, buscar na biblioteca e trocar por uma voz que já está na conta.'
 
 /**
  * The bot sees and switches its own voice when the user asks: with no voice or speed, it only shows
@@ -155,6 +157,9 @@ export function botVoice(shared) {
       if (!speech) throw new Error(SPEECH_OFF)
       const speed = (value) => `${String(value).replace('.', ',')}x`
       const given = (value) => value !== undefined && value !== null && String(value).trim() !== ''
+      // Another bot's request may switch the voice, never spend the person's credit or change their
+      // account (repository rule: no credits spent without the person's explicit request).
+      if ((given(args.criar) || given(args.previa) || given(args.adotar)) && shared.roster?.isWork?.(exec.agent.id)) throw new Error(ACCOUNT_IN_WORK)
       if (given(args.criar)) {
         const { count, seconds } = await speech.design(bot.id, { descricao: args.criar, amostra: args.amostra })
         return `${count} prévias prontas (${seconds.map((value) => `${Math.round(value)} s`).join(', ')}). O usuário ouve nos ajustes deste bot, no painel Bots, e escolhe; depois, use previa com o número. As prévias valem por 30 minutos.`
@@ -540,8 +545,25 @@ export function botMemoryRecall(shared) {
   })
 }
 
-/** The only bot_* tools in a work conversation: asking another bot, reading memory, seeing the models. */
-export const WORK_TOOLS = new Set(['bot_send', 'bot_memory_recall', 'bot_models'])
+/**
+ * The bot_* tools in a work conversation: asking another bot, reading memory, seeing the models and
+ * changing itself (identity, persona, appearance, voice, model, and undoing the last change). The bot
+ * changes itself there even when the request comes from another bot (maintainer's decision, 2026-12-02:
+ * a bot asked to apply a photo had no tool for it). Creating bots and writing memory stay with the
+ * person's own conversation. The permission mode stays out too: it is the limit the person sets, and
+ * loosening it needs their "yes" on a screen nobody sees there.
+ */
+export const WORK_TOOLS = new Set([
+  'bot_send',
+  'bot_memory_recall',
+  'bot_models',
+  'bot_model',
+  'bot_identity_update',
+  'bot_profile_update',
+  'bot_undo',
+  'bot_appearance',
+  'bot_voice',
+])
 
 export function apply(ctx, _config, shared) {
   const tools = [
@@ -564,8 +586,8 @@ export function apply(ctx, _config, shared) {
   ctx.effect(
     () =>
       shared.scopes.use((agent) => {
-        // A work conversation answers another bot: there the bot does not change itself, create bots
-        // or write to memory, which the tools reserve for the person's request (plan R6, 2026-12-01).
+        // A work conversation answers another bot: there the bot changes itself, but does not create
+        // bots, write to memory or change its permission mode (WORK_TOOLS).
         // A group conversation also takes a subject to the bot's own chat with the person (bot_private_send),
         // which makes sense only there.
         const work = Boolean(shared.roster?.isWork?.(agent.id))

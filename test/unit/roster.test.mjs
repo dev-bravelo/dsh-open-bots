@@ -274,9 +274,11 @@ test("a work conversation registered before birth runs as the bot from its first
   assert.equal(shared.roster.isWork('trabalho-1'), true)
   assert.equal(shared.roster.isWork('trabalho-de-ninguem'), false, 'only for a bot that exists')
   assert.equal(shared.scopes.has('trabalho-1'), true, 'persona, memory and tools are installed at birth')
-  // There, the bot asks other bots and reads memory; it does not change itself, create bots or write memory.
+  // There, the bot asks other bots, reads memory and changes itself, even at another bot's request; it
+  // does not create bots, write memory or change its permission mode (maintainer's decision, 2026-12-02).
   tools.apply({ effect: (execute) => execute() }, {}, shared)
-  assert.deepEqual([...child.tools].sort(), ['bot_memory_recall', 'bot_models', 'bot_send'])
+  const work = ['bot_appearance', 'bot_identity_update', 'bot_memory_recall', 'bot_model', 'bot_models', 'bot_profile_update', 'bot_send', 'bot_undo', 'bot_voice']
+  assert.deepEqual([...child.tools].sort(), work)
   // A group conversation also takes a subject to the bot's private chat; a work conversation does not.
   shared.roster.addWork('grupo-1', bia.id)
   shared.meeting = { groupOf: (sessionId) => (sessionId === 'grupo-1' ? { roomId: 'g1', botId: bia.id } : undefined) }
@@ -284,7 +286,7 @@ test("a work conversation registered before birth runs as the bot from its first
   inGroup.session.header = { origin: 'subagent', parentSessionId: shared.roster.leader().sessionId }
   ctx.emit('agent/created', { agent: inGroup, source: 'create' })
   await settle()
-  assert.deepEqual([...inGroup.tools].sort(), ['bot_memory_recall', 'bot_models', 'bot_private_send', 'bot_send'])
+  assert.deepEqual([...inGroup.tools].sort(), [...work, 'bot_private_send'].sort())
   // If telling a group conversation apart fails, the conversation still gets its work tools.
   shared.roster.addWork('grupo-2', bia.id)
   shared.meeting = {
@@ -296,7 +298,7 @@ test("a work conversation registered before birth runs as the bot from its first
   unsure.session.header = { origin: 'subagent', parentSessionId: shared.roster.leader().sessionId }
   ctx.emit('agent/created', { agent: unsure, source: 'create' })
   await settle()
-  assert.deepEqual([...unsure.tools].sort(), ['bot_memory_recall', 'bot_models', 'bot_send'])
+  assert.deepEqual([...unsure.tools].sort(), work)
   delete shared.meeting
   // A failure there is that request's outcome: no failure listener, no failure context.
   failures.apply({ effect: (execute) => execute() }, {}, shared)

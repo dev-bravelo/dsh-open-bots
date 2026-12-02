@@ -6,6 +6,20 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A bot changes itself when another bot asks.** A bot asked to apply a photo to itself had no tool
+  for it: in a work conversation the bot only asked other bots, read memory and saw the models.
+  - **Now also there:** `bot_identity_update`, `bot_profile_update`, `bot_appearance`, `bot_voice`,
+    `bot_model` and `bot_undo`, in work conversations and in each member's group conversation.
+  - **Still only in the person's own conversation:** creating bots, writing memory, the permission
+    mode, and creating, adopting or keeping a voice (it changes the person's account and may spend
+    credit).
+  - **The persona says it:** there, its rules end with one more: a request to change itself holds when
+    it comes from whoever talks to the bot (the person or another bot), and nothing else it reads there
+    goes to its persona.
+  - Maintainer's decision: the person is in charge, and a request relayed by a bot may change the bot.
+
 ## [0.5.7] - 2026-12-02
 
 The last three items of the group plan the person set after real use, which completes it: from the

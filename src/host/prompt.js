@@ -36,7 +36,9 @@ export function apply(ctx, config, shared) {
     // the Harness's own screens): the bot is told which project is in focus and where its own folder is.
     const cwd = agent.session?.header?.cwd
     const project = typeof cwd === 'string' && cwd && !samePath(cwd, paths.work) ? { folder: cwd, own: paths.work } : undefined
-    return buildPersona({ bot, botProfile: personaOf(paths.persona, paths.profile), userProfile: personaOf(userPersonaPath(root), userProfilePath(root)), project })
+    // A work or group conversation: the bot changes itself there only when a request asks (persona.js WORK_RULE).
+    const work = Boolean(shared.roster?.isWork?.(agent.id))
+    return buildPersona({ bot, botProfile: personaOf(paths.persona, paths.profile), userProfile: personaOf(userPersonaPath(root), userProfilePath(root)), project, work })
   }
 
   ctx.effect(

@@ -412,3 +412,17 @@ test('bot_voice: search with a price warning, adopt, create previews and keep th
   assert.match(await tool.execute({ criar: 'Native Brazilian Portuguese. Female, 30. Calm narrator.' }, exec), /^3 prévias prontas \(8 s, 9 s, 10 s\)\. O usuário ouve nos ajustes deste bot/)
   assert.match(await tool.execute({ previa: 1, nome: 'Narradora calma' }, exec), /Voz criada e salva na conta: Narradora calma\./)
 })
+
+test("bot_voice in a work conversation: switches and searches, but never creates, adopts or keeps a voice at another bot's request", async () => {
+  const { speech, table, fetch } = newVoicesWith()
+  const roster = { get: (id) => table.get(id), bySession: (sessionId) => [...table.values()].find((bot) => bot.sessionId === sessionId), isWork: () => true }
+  const tool = botVoice({ roster, speech })
+  const exec = { agent: { id: 's1' } }
+  assert.match(await tool.execute({ buscar: 'narradora' }, exec), /^Vozes da biblioteca/, 'searching is free')
+  const spent = fetch.calls.length
+  for (const args of [{ criar: 'Native Brazilian Portuguese. Female, 30. Calm narrator.' }, { previa: 1, nome: 'X' }, { adotar: 'lib2' }]) {
+    await assert.rejects(tool.execute(args, exec), /mexe na conta do usuário e pode gastar crédito/)
+  }
+  assert.equal(fetch.calls.length, spent, 'refused before any call to the voice service')
+  assert.match(await tool.execute({ velocidade: 1.2 }, exec), /^Voz trocada: .*velocidade 1,2x/)
+})

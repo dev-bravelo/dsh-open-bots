@@ -6,6 +6,14 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-01
+
+From the person's use of groups on the Desktop. Checked by unit tests (400), by the runtime tests on
+DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3, and on `dsh web` 0.2.2 with real models:
+- a bot's group conversation used the model picked in its chat;
+- a bot asked to run a command did it in its turn, showed as "trabalhando" and answered with the real
+  output, while the others passed.
+
 ### Fixed
 
 - **A bot thinks in a group and in work conversations as it does in its own chat.** On the Desktop,

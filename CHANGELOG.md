@@ -6,6 +6,33 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-02
+
+From the person's real use of groups: the answers were confusing and unformatted. The bots
+reviewed the proposal in the group itself and then Dra. Helena reviewed the code, four times.
+Checked by unit tests (409, three times in a row), by the runtime tests on DeepSeek Harness 0.2.1-rc.3
+and 0.2.3-alpha.3, and on `dsh web` 0.2.2: screenshots of formatted bubbles, and a comparison of the
+two modes with free NVIDIA models and fresh bots.
+- On the single-answer question, 3 messages became 1, and then 1 plus a sourced correction, in the two
+  runs.
+- On the open question, the choppy style went away, each bot keeping its angle; no saving was proven,
+  since one run had 2 messages and the other 5.
+
+### Changed
+
+- **Group bubbles show the bots' Markdown** (bold, lists, tables, links, code), through the chat's
+  own renderer, which the screen lends to plugins; the plain text when it is missing or fails. The
+  person's own messages stay as typed.
+- **Each bot answers from its role.** On an open question to everyone it gives its angle; on a question
+  with a single answer, the first of the order answers in full and the others only check. A message
+  that arrives mid-work no longer makes answers choppy: keep the answer whole, cut only repetition.
+
+### Fixed
+
+- "[passo] Não — tenho algo novo…" posted the pass mark; it is now the message. Other "[passo] …"
+  notes stay passes and go to the log.
+- A silent opener on a single-answer question leaves a notice instead of a silent group.
+
 ## [0.5.5] - 2026-12-01
 
 The person: while bots work in a group, their own windows show nothing; in the Grok they show as

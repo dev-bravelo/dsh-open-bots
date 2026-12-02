@@ -105,7 +105,7 @@ function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) =
   let ids = 0
   const rooms = createRooms({ root, files: createFiles(), exists: (id) => bots.has(id), newId: () => `sala${++ids}` })
   const meeting = createMeeting(ctx, shared, { rooms, root, pollMs: 5, guardMs: 2000, ...options })
-  return { meeting, rooms, root, created, prompts, works, agents, cancelled, injections, shared, done: () => rmSync(root, { recursive: true, force: true }) }
+  return { meeting, rooms, root, ctx, created, prompts, works, agents, cancelled, injections, shared, done: () => rmSync(root, { recursive: true, force: true }) }
 }
 
 test('the turn prompt says the room, who is in it, and the new messages with who spoke and which are its own', () => {
@@ -372,7 +372,7 @@ test('a pass leaves a "read and passed" mark up to what the bot read; speaking c
 })
 
 test('to the private chat: only the bot named; with nobody named, one bot only, freed if its delivery fails', async () => {
-  const { meeting, rooms, agents, shared, done } = setup({ reply: () => PASS })
+  const { meeting, rooms, ctx, agents, shared, done } = setup({ reply: () => PASS })
   try {
     const got = []
     const chat = (name) => ({ id: `chat-${name}`, status: 'idle', followup: (message) => got.push([name, message]), steer: (message) => got.push([name, message]) })
@@ -420,8 +420,8 @@ test('to the private chat: only the bot named; with nobody named, one bot only, 
     await settle(id)
     assert.equal((await meeting.toPrivate(bia, 'b')).bot, 'Bia')
     assert.equal((await meeting.toPrivate(ana, 'a')).bot, 'Ana')
-    // An address is no call: "joao@bia2.com" names nobody, so one bot takes it.
-    await meeting.say(id, 'alguém me chama no privado? manda pra joao@bia2.com')
+    // An address is no call: "joao@bia.com" names nobody, so one bot takes it.
+    await meeting.say(id, 'alguém me chama no privado? manda pra joao@bia.com')
     await settle(id)
     assert.equal((await meeting.toPrivate(ana, 'eu')).bot, 'Ana')
     await assert.rejects(meeting.toPrivate(bia, 'eu'), /Ana já levou/)
@@ -436,6 +436,22 @@ test('to the private chat: only the bot named; with nobody named, one bot only, 
     assert.match(raced[0].reason.message, /Não consegui abrir a conversa de Ana/)
     assert.equal(raced[1].status, 'fulfilled', 'Bia waited for Ana and took it when Ana failed')
     assert.equal(raced[1].value.bot, 'Bia')
+    // While Bia waits for Ana's slow failing delivery, the person writes again: the old request is left behind.
+    await meeting.say(id, 'quem me chama no privado, de novo?')
+    await settle(id)
+    const rename = ctx.sessionController.rename
+    ctx.sessionController.rename = () => new Promise((resolve) => setTimeout(resolve, 150))
+    agents.delete('chat-ana')
+    const slow = Promise.allSettled([meeting.toPrivate(ana, 'a'), meeting.toPrivate(bia, 'b')])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await meeting.say(id, 'esquece o privado, mudei de assunto')
+    const late = await slow
+    ctx.sessionController.rename = rename
+    agents.set('chat-ana', original)
+    await settle(id)
+    assert.equal(late[0].status, 'rejected')
+    assert.equal(late[1].status, 'rejected')
+    assert.match(late[1].reason.message, /escreveu de novo no grupo enquanto você esperava/)
   } finally {
     done()
   }
@@ -503,6 +519,13 @@ test('who a message names, with or without "@", for the private chat; an address
   assert.deepEqual(namedIn('alguém me chama no privado?', members), [])
   assert.deepEqual(namedIn('silvanos e pablitos', members), [], 'whole words only')
   assert.deepEqual(mentionsIn('cópia pra joao@silvano.com.br', members).ids, [], 'an e-mail address is no mention')
+  assert.deepEqual(namedIn('cópia pra joao@silvano.com.br e veja github.com/pablito/repo', members), [], 'nor a name: addresses and links are left out')
+  // Short names: the last word when no word has four letters; the letters of a word with digits.
+  const short = [{ id: 'a', name: 'Dra. Ana' }, { id: 'z', name: 'Tio Zé' }, { id: 'b', name: 'Bia1416' }]
+  assert.deepEqual(namedIn('Ana, me chama no privado', short), ['a'])
+  assert.deepEqual(namedIn('Zé, me chama no privado', short), ['z'])
+  assert.deepEqual(namedIn('Bia, me chama no privado', short), ['b'])
+  assert.deepEqual(namedIn('alguém me chama no privado', short), [])
   assert.deepEqual(mentionsIn('ok @Silvano', members).ids, ['s'])
   assert.equal(mentionsIn('x@todos', members).todos, false)
 })

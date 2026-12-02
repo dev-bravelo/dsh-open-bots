@@ -11,7 +11,8 @@ All notable changes are listed here. The format follows
 - **Only one bot takes a request to the private chat.** In real use, a request named one bot and two
   took it to their private chats.
   - **The rule, now in code:** a message that names bots lets only them take it. A name counts with or
-    without "@", whole or by a word of it with four letters or more. `@todos` names everyone.
+    without "@", whole or by a word of it (short names included), and addresses or links never count as
+    names. `@todos` names everyone.
   - **Nobody named:** one bot takes it, the first to do so. Another bot waits for that delivery and takes
     the request if the delivery fails; otherwise it is told to pass.
   - **Mentions:** a "@" inside a word or an e-mail address is no longer a mention.

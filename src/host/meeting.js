@@ -65,19 +65,25 @@ export function mentionsIn(text, members) {
 }
 
 /**
- * The members a message names, with or without "@": the whole name, or a word of it with four letters
- * or more ("Helena" for "Dra. Helena Psicanalista"), as a whole word. Wider than mentionsIn, for the
- * decisions where leaving out the bot the person meant is worse than letting one more in (who takes a
- * request to the private chat).
+ * The members a message names, with or without "@", as a whole word: the whole name; a word of it with
+ * four letters or more ("Helena" for "Dra. Helena Psicanalista"), or the last word when none has
+ * ("Ana" for "Dra. Ana", "Zé" for "Tio Zé"); and the letters of a word that has digits ("Bia" for
+ * "Bia1416"). Addresses and links are left out first ("joao@bia.com", "site.com/silvano"). Wider than
+ * mentionsIn, for the decisions where leaving out the bot the person meant is worse than letting one more
+ * in (who takes a request to the private chat).
  */
 export function namedIn(text, members) {
-  const said = plain(text)
+  const said = plain(text).replace(/\S*[\p{L}\p{N}]@\S*|\S*\/\S*/gu, ' ')
   const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const length = (value) => Array.from(value).length
   return members
     .filter((bot) => {
       const name = plain(bot.name).trim()
-      const words = name.split(/[^\p{L}\p{N}]+/u).filter((word) => Array.from(word).length >= 4)
-      return [name, ...words].filter(Boolean).some((needle) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(needle)}(?![\\p{L}\\p{N}])`, 'u').test(said))
+      const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+      const long = words.filter((word) => length(word) >= 4)
+      const lettersOfNumbered = words.filter((word) => /\p{N}/u.test(word)).flatMap((word) => word.match(/\p{L}+/gu) ?? []).filter((part) => length(part) >= 2)
+      const needles = [name, ...(long.length ? long : words.slice(-1)), ...lettersOfNumbered].filter((needle) => length(needle) >= 2)
+      return needles.some((needle) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(needle)}(?![\\p{L}\\p{N}])`, 'u').test(said))
     })
     .map((bot) => bot.id)
 }
@@ -726,7 +732,8 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       const where = groupOf(groupSessionId)
       if (!where) throw new Error('Isto só funciona na conversa de um grupo.')
       const bot = shared.roster.get(where.botId)
-      const room = rooms.get(where.roomId)
+      // Read again after waiting for another bot's delivery (below): the lines carried are the latest.
+      let room = rooms.get(where.roomId)
       if (!bot || !room) throw new Error('Não achei o grupo ou o bot.')
       if (!bot.sessionId) throw new Error(`${bot.name} ainda não tem um chat privado com o usuário.`)
       const summary = String(texto ?? '').trim()
@@ -760,6 +767,9 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
         if (delivered) throw new Error(`${shared.roster.get(owner.botId)?.name ?? 'Outro bot'} já levou este assunto ao privado. Aqui, passe.`)
         // Its delivery failed: free now; look again at who owns it.
         if (privateOwner.get(ownerKey) === owner) privateOwner.delete(ownerKey)
+        // While it waited, the person may have written again: the old request is no longer the talk.
+        if (triggers.get(where.roomId) !== trigger.seq) throw new Error('O usuário escreveu de novo no grupo enquanto você esperava: este pedido de ir ao privado ficou para trás. Aqui, passe.')
+        room = rooms.get(where.roomId) ?? room
       }
       const key = `${where.roomId}:${where.botId}:${trigger.seq}`
       if (sentToPrivate.has(key)) return { grupo: room.nome, bot: bot.name, ja: true }

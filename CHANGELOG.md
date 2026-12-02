@@ -6,6 +6,25 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-01
+
+The person, after a research request on the Desktop: one bot worked for 85 seconds while the other
+three waited for their turn. Asked for: everyone working, and a message that comes out first
+entering the others' turn for them to take into account. Checked by unit tests (405, twice), by the
+runtime tests on DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3, and on `dsh web` 0.2.2 with a real
+model and three bots:
+- all three worked at once;
+- Cris answered first at 7 s;
+- the Assistant, still working, received her message and commented on it at 15 s;
+- Bia commented on both at 20 s.
+
+### Changed
+
+- **In a group everyone works at once.** The message of whoever finishes first reaches the ones still
+  working inside their turn (the Harness's `inject`), and they continue their analysis knowing it,
+  without starting over. It replaces the one-at-a-time queue of 0.5.1. A member whose turn just
+  ended hears a later message in the next pass, never losing it.
+
 ## [0.5.3] - 2026-12-01
 
 The person asked a bot, in its own chat, to post in a group it is in, and there was no way to.

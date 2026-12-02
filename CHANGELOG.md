@@ -6,6 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-02
+
+Requests between bots: every one gets its outcome, also across a restart. Installed at the person's request.
+- **Tests:** unit tests (454) and runtime tests on 0.2.1-rc.3 and 0.2.3-alpha.3.
+- **Not yet tried in a real Harness before this install.** Stored data: `pedidos.v2.json` is new, and a copy
+  of `pedidos.json` is kept on the first run.
+
 ### Changed
 
 - **`bot_send`: a request always gets its answer; a notice is only information.** Before, not waiting

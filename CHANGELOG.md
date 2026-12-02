@@ -6,6 +6,21 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`bot_private_send`: from the group to the bot's private chat.** The person asked in the group
+  "@Silvano pode mandar um alô no meu privado?" and there was no way; the reverse of `bot_group_send`.
+  - **What goes:** the bot, in its group conversation, takes the subject to its own chat with the
+    person, with its summary and the last 8 group lines, as the Grok does when continuing with a bot.
+  - **The chat answers the person there.**
+  - **Limits:** only in a talk the person opened (the turn rules ask for the person's request), once
+    per message, and never from a talk a bot started.
+  - **Proved on the trial run** (`dsh web` 0.2.2, free NVIDIA model), with the limits in place: asked
+    in the group to say a code word in private, the bot took the subject, said in the group that the
+    talk went on there, and said the word in its chat.
+  - Checked by unit tests (410, three times in a row), the runtime tests on 0.2.1-rc.3 and
+    0.2.3-alpha.3, a code review and two reviews by Dra. Helena.
+
 ## [0.5.6] - 2026-12-02
 
 From the person's real use of groups: the answers were confusing and unformatted. The bots

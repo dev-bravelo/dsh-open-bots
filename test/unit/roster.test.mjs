@@ -277,6 +277,27 @@ test("a work conversation registered before birth runs as the bot from its first
   // There, the bot asks other bots and reads memory; it does not change itself, create bots or write memory.
   tools.apply({ effect: (execute) => execute() }, {}, shared)
   assert.deepEqual([...child.tools].sort(), ['bot_memory_recall', 'bot_models', 'bot_send'])
+  // A group conversation also takes a subject to the bot's private chat; a work conversation does not.
+  shared.roster.addWork('grupo-1', bia.id)
+  shared.meeting = { groupOf: (sessionId) => (sessionId === 'grupo-1' ? { roomId: 'g1', botId: bia.id } : undefined) }
+  const inGroup = fakeAgent('grupo-1')
+  inGroup.session.header = { origin: 'subagent', parentSessionId: shared.roster.leader().sessionId }
+  ctx.emit('agent/created', { agent: inGroup, source: 'create' })
+  await settle()
+  assert.deepEqual([...inGroup.tools].sort(), ['bot_memory_recall', 'bot_models', 'bot_private_send', 'bot_send'])
+  // If telling a group conversation apart fails, the conversation still gets its work tools.
+  shared.roster.addWork('grupo-2', bia.id)
+  shared.meeting = {
+    groupOf: () => {
+      throw new Error('arquivo travado')
+    },
+  }
+  const unsure = fakeAgent('grupo-2')
+  unsure.session.header = { origin: 'subagent', parentSessionId: shared.roster.leader().sessionId }
+  ctx.emit('agent/created', { agent: unsure, source: 'create' })
+  await settle()
+  assert.deepEqual([...unsure.tools].sort(), ['bot_memory_recall', 'bot_models', 'bot_send'])
+  delete shared.meeting
   // A failure there is that request's outcome: no failure listener, no failure context.
   failures.apply({ effect: (execute) => execute() }, {}, shared)
   assert.equal(child.contexts.length, 0)

@@ -41,8 +41,17 @@ export function lastAsker(events, roster) {
     if (source.kind === 'agent-message' && isBotSession(roster, source.senderSessionId)) {
       return { by: 'bot', sessionId: source.senderSessionId }
     }
+    // A subject a bot took from a group to its own chat at the person's request (bot_private_send): the
+    // person asked, whatever came before it in the chat (review, 2026-12-02). Known by the fixed header the
+    // plugin writes, and only in an agent message with no sender, which no other bot can send.
+    if (source.kind === 'agent-message' && !source.senderSessionId && PRIVATE_HEADER.test(textOf(event.data?.message ?? event.data))) {
+      return { by: 'person' }
+    }
   }
 }
+
+/** The fixed start of a subject taken from a group to a bot's private chat (meeting.toPrivate). */
+export const PRIVATE_HEADER = /^Do grupo ".*?": a pedido do usuário, /
 
 /** Is the session a roster bot's, in its current conversation or an earlier one? */
 export function isBotSession(roster, sessionId) {

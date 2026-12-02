@@ -6,6 +6,8 @@ import { test } from 'node:test'
 import { createFiles } from '../../src/host/files.js'
 import { PASS, createMeeting, isPass, mentionsIn, passWithNote, turnPrompt, withoutEcho } from '../../src/host/meeting.js'
 import { USER, createRooms } from '../../src/host/rooms.js'
+import { lastAsker } from '../../src/host/said.js'
+import * as tools from '../../src/host/tools.js'
 
 /**
  * A fake Harness: sessions created by the controller become agents; a followup runs a turn that
@@ -95,6 +97,7 @@ function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) =
       get: (id) => bots.get(id),
       addWork: (sessionId, botId) => works.set(sessionId, botId),
       dropWork: (sessionId) => works.delete(sessionId),
+      isWork: (sessionId) => works.has(sessionId),
     },
     scopes: { attach: () => {} },
   }
@@ -234,6 +237,97 @@ test('a pass with a note posts nothing and goes to the log; the opener is never 
     assert.match(JSON.stringify(silent.meeting.live(id).avisos), /quem abria a resposta não respondeu/)
   } finally {
     silent.done()
+  }
+})
+
+test('from the group to the private chat: the subject, what the bot understood and the last 8 lines reach its own chat', async () => {
+  const { meeting, rooms, agents, shared, done } = setup({ reply: () => PASS })
+  try {
+    const got = []
+    agents.set('chat-ana', { id: 'chat-ana', status: 'idle', followup: (message) => got.push(['followup', message]), steer: (message) => got.push(['steer', message]) })
+    shared.roster.get = (id) => ({ ana: { id: 'ana', name: 'Ana', sessionId: 'chat-ana' }, bia: { id: 'bia', name: 'Bia' } })[id]
+    const settle = async (roomId) => {
+      for (let i = 0; i < 200 && meeting.busy(roomId); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const { id } = await rooms.create({ nome: 'Time', membros: ['ana', 'bia'] })
+    for (let i = 1; i <= 8; i++) await rooms.post(id, { de: i % 2 ? USER : 'bia', texto: `fala ${i}` })
+    await rooms.post(id, { de: 'ana', texto: `antes\ndepois ${'😀'.repeat(700)}` })
+    await meeting.say(id, '@Ana pode mandar um alô no meu privado?')
+    await settle(id)
+    const group = rooms.get(id).conversas.ana
+    assert.deepEqual({ ...meeting.groupOf(group) }, { roomId: id, botId: 'ana' })
+    assert.equal(meeting.groupOf('chat-ana'), undefined, 'the private chat is not a group conversation')
+    // Known after a restart: a fresh meeting on the same rooms learns it from the rooms' files.
+    const again = createMeeting({ agents: { get: () => undefined }, sessionController: {} }, shared, { rooms, root: 'x' })
+    assert.equal(again.groupOf(group), undefined)
+    again.remember(group, id, 'ana')
+    assert.deepEqual({ ...again.groupOf(group) }, { roomId: id, botId: 'ana' })
+    again.remember('antiga', id, 'ana')
+    assert.equal(again.groupOf('antiga'), undefined, 'an entry the room no longer lists answers no')
+    await assert.rejects(meeting.toPrivate(group, '   '), /Escreva o que você entendeu/)
+    const result = await meeting.toPrivate(group, 'O usuário pediu um alô no privado.')
+    assert.deepEqual({ ...result }, { grupo: 'Time', bot: 'Ana' })
+    assert.equal(got.length, 1)
+    assert.equal(got[0][0], 'followup', 'an idle chat gets it as its next turn')
+    const text = got[0][1].content[0].text
+    assert.match(text, /^Do grupo "Time": a pedido do usuário, você trouxe um assunto/)
+    assert.match(text, /O seu resumo, feito no grupo:\nO usuário pediu um alô no privado\./)
+    assert.match(text, /\[#10\] Usuário: @Ana pode mandar um alô no meu privado\?/)
+    assert.equal((text.match(/^\[#\d+\]/gm) ?? []).length, 8, 'the last 8 lines')
+    assert.match(text, /\[#9\] Você: antes\n {4}depois 😀+…/u, 'its own line as "Você", continuation indented, cut without splitting an emoji')
+    assert.equal(got[0][1].source.senderSessionId, undefined, 'the request is the person\'s, not a bot\'s')
+    // As the chat reads it: the relay is skipped and the last asker is the person (a failure there reaches
+    // the leader). With the group conversation as sender, it would have read as a bot's request.
+    const roster = { bySession: (sid) => (sid === group ? { id: 'ana' } : undefined), list: () => [] }
+    const chat = [{ type: 'user/message', data: { source: { kind: 'user' } } }, { type: 'user/message', data: got[0][1] }]
+    assert.deepEqual({ ...lastAsker(chat, roster) }, { by: 'person' })
+    // Also when a bot's line came before it in the chat (an answer to a request, a notice).
+    const botLine = { type: 'user/message', data: { source: { kind: 'agent-message', form: 'relay', senderSessionId: group } } }
+    assert.deepEqual({ ...lastAsker([chat[0], botLine, chat[1]], roster) }, { by: 'person' })
+    // A group name with quotes in it still reads as the person's.
+    const quoted = { ...got[0][1], content: [{ type: 'text', text: got[0][1].content[0].text.replace('"Time"', '"Time "A""') }] }
+    assert.deepEqual({ ...lastAsker([chat[0], botLine, { type: 'user/message', data: quoted }], roster) }, { by: 'person' })
+    // The same header sent by a bot is still a bot's request.
+    const asBot = { ...got[0][1], source: { ...got[0][1].source, senderSessionId: group } }
+    assert.equal(lastAsker([chat[0], { type: 'user/message', data: asBot }], roster).by, 'bot')
+    // Once per message of the person.
+    assert.equal((await meeting.toPrivate(group, 'De novo.')).ja, true)
+    assert.equal(got.length, 1)
+    // A new request of the person, with the chat running: it goes inside its turn.
+    await meeting.say(id, '@Ana manda mais um no privado')
+    await settle(id)
+    agents.get('chat-ana').status = 'running'
+    await meeting.toPrivate(group, 'Mais um.')
+    assert.equal(got[1][0], 'steer')
+    // A delivery that fails does not count: the next try delivers, never a false "already".
+    await meeting.say(id, '@Ana e mais este no privado')
+    await settle(id)
+    const chatAgent = agents.get('chat-ana')
+    agents.delete('chat-ana')
+    await assert.rejects(meeting.toPrivate(group, 'Falha.'), /Não consegui abrir a conversa de Ana/)
+    agents.set('chat-ana', chatAgent)
+    const retried = await meeting.toPrivate(group, 'De novo, agora abre.')
+    assert.equal(retried.ja, undefined)
+    assert.equal(got.length, 3)
+    // A talk started by a bot posting from its chat never takes anything to the private chat.
+    await meeting.postAsBot('bia', '', '@Ana leva isso pro privado do usuário')
+    await settle(id)
+    await assert.rejects(meeting.toPrivate(group, 'x'), /só levo um assunto ao privado numa conversa aberta por uma fala do usuário/i)
+    await assert.rejects(meeting.toPrivate('chat-ana', 'x'), /só funciona na conversa de um grupo/)
+    // The tool itself: from the calling conversation, its words when already taken, and no meeting.
+    shared.meeting = meeting
+    const tool = tools.botPrivateSend(shared)
+    await assert.rejects(tool.execute({ mensagem: 'x' }, { agent: { id: group } }), /aberta por uma fala do usuário/)
+    shared.meeting = { toPrivate: async () => ({ grupo: 'Time', bot: 'Ana', ja: true }) }
+    assert.match(await tool.execute({ mensagem: 'x' }, { agent: { id: group } }), /Já levei este assunto/)
+    shared.meeting = { toPrivate: async (sid) => ({ grupo: sid, bot: 'Ana' }) }
+    assert.match(await tool.execute({ mensagem: 'x' }, { agent: { id: group } }), new RegExp(`grupo "${group}"`), 'the calling conversation is passed on')
+    shared.meeting = undefined
+    await assert.rejects(tool.execute({ mensagem: 'x' }, { agent: { id: group } }), /indisponíveis/)
+    shared.roster.get = (rid) => ({ ana: { id: 'ana', name: 'Ana' } })[rid]
+    await assert.rejects(meeting.toPrivate(group, 'x'), /ainda não tem um chat privado/)
+  } finally {
+    done()
   }
 })
 

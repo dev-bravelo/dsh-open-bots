@@ -348,6 +348,32 @@ export function botGroupSend(shared) {
   })
 }
 
+/**
+ * From a group conversation to the bot's own chat with the person (the reverse of bot_group_send):
+ * the subject goes there with what the bot understood and the last group lines, and the chat answers
+ * the person there. Only in group conversations.
+ */
+export function botPrivateSend(shared) {
+  return defineTool({
+    name: 'bot_private_send',
+    description: [
+      'Leva um assunto deste grupo para o seu chat privado com o usuário. Use só quando o usuário pedir para falar no privado, nunca a pedido de outro bot.',
+      'Escreva o seu resumo do grupo: o assunto, o que ficou decidido, o que está pendente e o que o usuário pediu. As últimas falas do grupo vão junto, sozinhas. Lá no privado você responde ao usuário.',
+      'Depois, aqui no grupo, diga numa frase que levou o assunto para o privado.',
+    ].join('\n'),
+    parameters: {
+      mensagem: { type: 'string', required: true, description: 'O que você entendeu no grupo e o que o usuário pediu, completo: o chat privado não vê este grupo.' },
+    },
+    output: text,
+    async execute(args, exec) {
+      if (!shared.meeting) throw new Error('Os grupos de bots estão indisponíveis agora. Tente de novo em instantes.')
+      const result = await shared.meeting.toPrivate(exec.agent.id, args.mensagem)
+      if (result.ja) return `Já levei este assunto ao seu chat privado nesta conversa; não precisa levar de novo. Aqui no grupo "${result.grupo}", diga numa frase que ele continua no privado.`
+      return `Levei o assunto para o seu chat privado com o usuário; lá você responde a ele. Aqui no grupo "${result.grupo}", diga numa frase que o assunto continua no privado.`
+    },
+  })
+}
+
 /** Changes its own appearance: shape, color, emoji or photo. */
 export function botAppearance(shared) {
   return defineTool({
@@ -530,6 +556,7 @@ export function apply(ctx, _config, shared) {
     botPermission(shared),
     botSend(shared),
     botGroupSend(shared),
+    botPrivateSend(shared),
     botMemoryWrite(shared),
     botMemoryForget(shared),
     botMemoryRecall(shared),
@@ -539,7 +566,19 @@ export function apply(ctx, _config, shared) {
       shared.scopes.use((agent) => {
         // A work conversation answers another bot: there the bot does not change itself, create bots
         // or write to memory, which the tools reserve for the person's request (plan R6, 2026-12-01).
-        const own = shared.roster?.isWork?.(agent.id) ? tools.filter((tool) => WORK_TOOLS.has(tool.name)) : tools
+        // A group conversation also takes a subject to the bot's own chat with the person (bot_private_send),
+        // which makes sense only there.
+        const work = Boolean(shared.roster?.isWork?.(agent.id))
+        let group = false
+        try {
+          // Reads a room's file: a failure must never leave the conversation without its tools.
+          group = work && Boolean(shared.meeting?.groupOf?.(agent.id))
+        } catch {
+          group = false
+        }
+        const own = work
+          ? tools.filter((tool) => WORK_TOOLS.has(tool.name) || (group && tool.name === 'bot_private_send'))
+          : tools.filter((tool) => tool.name !== 'bot_private_send')
         const undo = own.map((tool) => agent.ctx.tools.register(tool))
         return () => undo.forEach((dispose) => dispose())
       }),

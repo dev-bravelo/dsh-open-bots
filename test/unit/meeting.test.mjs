@@ -371,6 +371,50 @@ test('a pass leaves a "read and passed" mark up to what the bot read; speaking c
   }
 })
 
+test('to the private chat: only the bot named; with nobody named, one bot only, freed if its delivery fails', async () => {
+  const { meeting, rooms, agents, shared, done } = setup({ reply: () => PASS })
+  try {
+    const got = []
+    const chat = (name) => ({ id: `chat-${name}`, status: 'idle', followup: (message) => got.push([name, message]), steer: (message) => got.push([name, message]) })
+    agents.set('chat-ana', chat('ana'))
+    agents.set('chat-bia', chat('bia'))
+    shared.roster.get = (id) => ({ ana: { id: 'ana', name: 'Ana', sessionId: 'chat-ana' }, bia: { id: 'bia', name: 'Bia', sessionId: 'chat-bia' } })[id]
+    const settle = async (roomId) => {
+      for (let i = 0; i < 200 && meeting.busy(roomId); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const { id } = await rooms.create({ nome: 'Time', membros: ['ana', 'bia'] })
+    // Named: only the one called.
+    await meeting.say(id, '@Ana me chama no privado?')
+    await settle(id)
+    const { ana, bia } = rooms.get(id).conversas
+    await assert.rejects(meeting.toPrivate(bia, 'x'), /O pedido de ir ao privado foi para Ana, não para você\. Aqui, passe\./)
+    assert.equal((await meeting.toPrivate(ana, 'Pediu o privado.')).bot, 'Ana')
+    assert.deepEqual(got.map(([name]) => name), ['ana'])
+    // Nobody named, two bots at once: one takes it, the other is told to pass.
+    await meeting.say(id, 'alguém me chama no privado?')
+    await settle(id)
+    const both = await Promise.allSettled([meeting.toPrivate(ana, 'a'), meeting.toPrivate(bia, 'b')])
+    assert.deepEqual(both.map((one) => one.status), ['fulfilled', 'rejected'])
+    assert.match(both[1].reason.message, /Ana já levou este assunto ao privado\. Aqui, passe\./)
+    assert.deepEqual(got.map(([name]) => name), ['ana', 'ana'])
+    // Its delivery fails: the request is free again for another bot.
+    await meeting.say(id, 'e agora, alguém no privado?')
+    await settle(id)
+    const anaChat = agents.get('chat-ana')
+    agents.delete('chat-ana')
+    await assert.rejects(meeting.toPrivate(ana, 'falha'), /Não consegui abrir a conversa de Ana/)
+    agents.set('chat-ana', anaChat)
+    assert.equal((await meeting.toPrivate(bia, 'agora eu')).bot, 'Bia')
+    // "@todos" names everyone: each may take it.
+    await meeting.say(id, '@todos me chamem no privado')
+    await settle(id)
+    assert.equal((await meeting.toPrivate(ana, 'eu')).bot, 'Ana')
+    assert.equal((await meeting.toPrivate(bia, 'eu também')).bot, 'Bia')
+  } finally {
+    done()
+  }
+})
+
 test("what a bot's own chat knows of its groups: recent groups it is in, newest first, a few short lines each", async () => {
   const { meeting, rooms, root, shared, done } = setup()
   try {

@@ -6,6 +6,15 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Only one bot takes a request to the private chat.** In real use, a request named one bot and two
+  took it to their private chats.
+  - **The rule, now in code:** a message that names bots lets only them take it (`@todos` names
+    everyone). A message that names nobody lets one bot take it, the first to do so; the others are told
+    to pass.
+  - **Release:** if that bot's delivery fails, another may take it.
+
 ## [0.5.9] - 2026-12-02
 
 Fixes from Dra. Helena's reviews of what 0.5.8 added, installed at the person's request.

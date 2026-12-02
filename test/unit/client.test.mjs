@@ -724,6 +724,76 @@ test('voice section: rendering asks for the status only once, with no loop, usin
   assert.equal(gets, 1)
 })
 
+test('group bubbles: the chat\'s Markdown renderer when the screen lends it, with mentions in bold; plain text otherwise', () => {
+  const load = (primitives, { component = true } = {}) => {
+    const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+    vm.runInNewContext(source, { window, document: { baseURI: 'dsh-app://app/' }, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise }, { filename: 'client.js' })
+    // As React's: the constructor keeps the props.
+    class Component {
+      constructor(props) {
+        this.props = props
+      }
+    }
+    const react = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), ...(component ? { Component } : {}), useState: () => [null, () => {}], useEffect() {}, useRef: () => ({}), useMemo: (f) => f(), useCallback: (f) => f, useSyncExternalStore: (_s, get) => get() }
+    const exports = window.entry.factory((name) => {
+      if (name === 'react') return react
+      if (name === '@deepseek-ai/dsh-client-ui-primitives' && primitives) return primitives
+      throw new Error(`the Client part does not ask for ${name}`)
+    })
+    exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+    return exports.internals
+  }
+  const members = [{ id: 'ana', name: 'Ana' }, { id: 'ap', name: 'Ana Paula' }]
+  const MarkdownText = () => null
+  const lent = load({ MarkdownText })
+  assert.equal(lent.boldMentions('@Ana Paula e @ana, vejam. @todos', members), '**@Ana Paula** e **@ana**, vejam. **@todos**')
+  assert.equal(lent.boldMentions('já **@Ana** e email@Ana.com', members), 'já **@Ana** e email@Ana.com', 'already bold or inside a word: untouched')
+  assert.equal(lent.boldMentions('veja https://x.com/@Ana e `@Ana` e\n```\n@Ana\n```\n@Ana', members), 'veja https://x.com/@Ana e `@Ana` e\n```\n@Ana\n```\n**@Ana**', 'not in a link address nor in code')
+  // The cases the review ran against the first version: none may get asterisks.
+  for (const kept of [
+    'https://x.com/?to=@Ana',
+    '[perfil](https://x.com/u?id=@Ana)',
+    '~~~\n@Ana\n~~~',
+    '````\n```\n@Ana\n```\n````',
+    '``a @Ana b``',
+    '`a\n@Ana`',
+    'site.com/@Ana',
+  ]) assert.equal(lent.boldMentions(kept, members), kept, kept)
+  assert.equal(lent.boldMentions('`x` @Ana `y`', members), '`x` **@Ana** `y`', 'between code pieces it is still bold')
+  // The second review's rarer cases.
+  for (const kept of ['[a](u?id=@Ana "titulo")', 'www.x.com/?to=@Ana', '[1]: /x?u=@Ana', '\\@Ana']) assert.equal(lent.boldMentions(kept, members), kept, kept)
+  // The reply preview: a bot's Markdown marks go, the rest stays; the person's text stays as typed.
+  assert.equal(lent.previewText('## Título\n**pedido #9** em `a_b.txt`, a > b e snake_case\n| x | y |'), 'Título pedido #9 em a_b.txt, a > b e snake_case x y')
+  assert.equal(lent.previewText('**oi** #9 a_b', true), '**oi** #9 a_b')
+  assert.equal(lent.previewText('#9 é o pedido\n> citação'), '#9 é o pedido citação', 'a "#" with no space after is no heading')
+  // The page's bubble: the person's message plain, a bot's in Markdown.
+  assert.equal(lent.bubbleText({ de: 'usuario', texto: '# oi' }, members).props.plain, true)
+  assert.equal(lent.bubbleText({ de: 'ana', texto: '# oi' }, members).props.plain, false)
+  const guarded = lent.RoomText({ text: '**Oi** @Ana', members })
+  assert.ok(guarded.props.fallback, 'guarded, with the plain text as fallback')
+  // The guard itself: once the renderer threw, it shows the plain text.
+  const Guard = guarded.type
+  // React puts the children in the props; this test's createElement keeps them apart.
+  const guard = new Guard({ ...guarded.props, children: guarded.children[0] })
+  assert.deepEqual({ ...guard.state }, { failed: false })
+  assert.equal(guard.render(), guarded.children[0])
+  guard.state = { ...Guard.getDerivedStateFromError(new Error('x')) }
+  assert.equal(guard.render(), guarded.props.fallback)
+  // The person's own message stays as typed.
+  const own = lent.RoomText({ text: 'D:\\pasta\\.dados\n# não é título', members, plain: true })
+  assert.equal(own.props.className, 'dob-room-text')
+  const md = guarded.children[0].children[0]
+  assert.equal(md.type, MarkdownText)
+  assert.equal(md.props.text, '**Oi** **@Ana**')
+  assert.equal(md.props.variant, 'compact')
+  assert.deepEqual(Object.keys(md.props.labels), ['code', 'footnotes'])
+  const plainOnly = load(undefined).RoomText({ text: '**Oi** @Ana', members })
+  assert.equal(plainOnly.type, 'div')
+  assert.equal(plainOnly.props.className, 'dob-room-text', 'without the renderer: the plain text, as before')
+  const noComponent = load({ MarkdownText }, { component: false }).RoomText({ text: '**Oi**', members })
+  assert.equal(noComponent.props.className, 'dob-room-text', 'a screen without React.Component: no renderer, plain text')
+})
+
 test('group chip: in the bot\'s own chat while it is in a turn in a group; a click opens the group; nothing elsewhere', async () => {
   const { react, render } = hookedReact()
   let tree = null

@@ -1,8 +1,10 @@
 // Client part of dsh-open-bots (the screen). The Harness finds it through the dsh.client field and the
 // ./client export in package.json, and loads it as a plain script, not as an ES module: the file
 // registers itself with the screen loader (window.__ModuleLoader__), in the same format as the
-// official packages. Only react arrives through the factory's require (and react-dom, optional, for the
-// media viewer's portal); no internal Harness component packages, which change without notice. Colors come from the theme's --dsw-alias-* tokens.
+// official packages. react arrives through the factory's require (and react-dom, optional, for the
+// media viewer's portal). Of the Harness component packages, which change without notice, only the
+// chat's Markdown renderer is used, for the group bubbles, optional and guarded: missing or failing, the
+// bubbles fall back to plain text. Colors come from the theme's --dsw-alias-* tokens.
 //
 // What the screen has:
 // - the "Bots" panel: an icon in the sidebar list (sidebar.panellist) and the page in the main slot,
@@ -226,6 +228,80 @@ window.__ModuleLoader__.load({
     let h
     /** react-dom, when the screen gives it: the large media view opens over everything. */
     let ReactDOM
+    /** The chat's Markdown renderer, when the screen lends it (group bubbles). */
+    let MarkdownText
+    /** Its fixed chrome labels: one object for the whole session, as the renderer caches by identity. */
+    const MD_LABELS = { code: { copyLabel: 'Copiar', copiedLabel: 'Copiado', toolbarLabels: { codeLabel: 'Código', wrapLabel: 'Quebrar linhas', unwrapLabel: 'Não quebrar linhas' } }, footnotes: 'Notas' }
+
+    /**
+     * A group message as the chat shows it: Markdown (bold, lists, tables, links, code; raw HTML never
+     * renders), with the "@Name" of members in bold. Without the renderer, or if it fails, the plain text
+     * with the colored mentions, as before.
+     */
+    function RoomText({ text, members, plain = false }) {
+      const simple = h('div', { className: 'dob-room-text' }, withMentions(text, members))
+      // The person's own messages stay as typed, as in the chat: line breaks, Windows paths and a "#" or
+      // "1." at the start of a line show as written (review, 2026-12-02).
+      if (plain || !MarkdownText) return simple
+      let source
+      try {
+        source = boldMentions(text, members)
+      } catch {
+        source = String(text)
+      }
+      return h(MarkdownGuard, { fallback: simple }, h('div', { className: 'dob-room-text dob-room-md' }, h(MarkdownText, { text: source, labels: MD_LABELS, variant: 'compact' })))
+    }
+
+    /**
+     * "@Name" of members (and "@todos") in bold, unless already marked, escaped ("\@") or inside a word.
+     * Pieces that show text as it is or point somewhere are left untouched: fenced code (``` or ~~~,
+     * any length), inline code (any number of backticks), web addresses (http(s):// or www.), link
+     * destinations (with or without a title) and reference definitions. Accepted limits: indented code
+     * blocks are not detected, and a fence in the middle of a line counts as one, so the mentions after
+     * it stay plain (the safe side: nothing is broken).
+     */
+    function boldMentions(text, members) {
+      const names = members.map((bot) => bot.name).filter(Boolean).concat(['todos']).sort((a, b) => b.length - a.length)
+      const escaped = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      const kept = '(([`~]{3,})[\\s\\S]*?(?:\\2|$)|(`+)[\\s\\S]*?\\3|https?:\\/\\/\\S+|www\\.\\S+|\\]\\([^)]*\\)|\\[[^\\]\\n]+\\]:[ \\t]*\\S+)'
+      const pattern = new RegExp(`${kept}|(?<![*\\p{L}\\p{N}/\\\\])@(?:${escaped.join('|')})(?![\\p{L}\\p{N}*])`, 'giu')
+      return String(text).replace(pattern, (match, piece) => (piece ? match : `**${match}**`))
+    }
+
+    /**
+     * A reply preview on one line. A bot's text loses only its Markdown marks: paired **, __, ~~ and
+     * backticks, a heading or quote mark at the start of a line, and the pipes of table rows; a "#9",
+     * "snake_case" or "a > b" in the middle stays. The person's own text stays as typed (`plain`).
+     */
+    function previewText(text, plain = false) {
+      let value = String(text)
+      if (!plain) {
+        value = value
+          .replace(/^[ \t]{0,3}(?:#{1,6}(?=[ \t])|>+)[ \t]*/gm, '')
+          .replace(/^[ \t]*\|(.*)\|[ \t]*$/gm, (_row, cells) => cells.replace(/\|/g, ' '))
+          .replace(/\*\*|__|~~|`+/g, '')
+      }
+      return value.replace(/\s+/g, ' ').trim()
+    }
+
+    /** The text of one group bubble: the person's own message as typed, a bot's in Markdown. */
+    const bubbleText = (message, members) => h(RoomText, { text: message.texto, members, plain: message.de === 'usuario' })
+
+    /** Shows the fallback when the renderer throws, instead of taking down the group page. */
+    let MarkdownGuard
+    const makeGuard = () =>
+      class extends React.Component {
+        constructor(props) {
+          super(props)
+          this.state = { failed: false }
+        }
+        static getDerivedStateFromError() {
+          return { failed: true }
+        }
+        render() {
+          return this.state.failed ? this.props.fallback : this.props.children
+        }
+      }
 
     const CSS = `
 .dob-page{container-type:inline-size;box-sizing:border-box;height:100%;overflow:auto;color:var(--dsw-alias-label-primary);font-size:14px}
@@ -1666,8 +1742,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                       h(
                         'div',
                         { className: 'dob-room-bubble' },
-                        replied ? h('p', { className: 'dob-room-reply' }, `↪ ${nameOf(replied.de)}: ${replied.texto.replace(/\s+/g, ' ').slice(0, 90)}`) : null,
-                        h('div', { className: 'dob-room-text' }, withMentions(message.texto, members)),
+                        replied ? h('p', { className: 'dob-room-reply' }, `↪ ${nameOf(replied.de)}: ${previewText(replied.texto, replied.de === 'usuario').slice(0, 90)}`) : null,
+                        bubbleText(message, members),
                       ),
                     ),
                   ),
@@ -5168,6 +5244,11 @@ button.dob-room-name{cursor:pointer}
 button.dob-room-name:hover{text-decoration:underline}
 button.dob-room-name:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:2px;border-radius:4px}
 .dob-room-text{font-size:14px;line-height:22px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dob-room-text.dob-room-md{white-space:normal}
+.dob-room-md>[data-markdown-variant]{color:var(--dsw-alias-label-primary);font-size:14px;line-height:22px}
+.dob-room-md>*>:first-child{margin-top:0}
+.dob-room-md>*>:last-child{margin-bottom:0}
+.dob-room-text.dob-room-md a{color:var(--dsw-alias-link);text-decoration:underline}
 .dob-room-reply{margin:0 0 4px;font-size:12px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dob-room-note{margin:10px 0 0 36px;font-size:12px;color:var(--dsw-alias-state-warn-primary)}
 .dob-room-hint{margin:auto;max-width:440px;text-align:center;font-size:14px;line-height:22px;color:var(--dsw-alias-label-tertiary)}
@@ -5261,6 +5342,16 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
       } catch {
         ReactDOM = undefined
       }
+      // The chat's own Markdown renderer, for the group bubbles (2026-12-02: the bots' bold, lists and
+      // tables showed as raw marks). Lent to plugins by the screen from 0.2.1 to 0.2.3, with the same
+      // props; when it is missing, the bubbles keep the plain text.
+      try {
+        MarkdownText = require('@deepseek-ai/dsh-client-ui-primitives')?.MarkdownText
+      } catch {
+        MarkdownText = undefined
+      }
+      MarkdownGuard = MarkdownText && React.Component ? makeGuard() : undefined
+      if (!MarkdownGuard) MarkdownText = undefined
       const store = createStore()
       const speaker = createSpeaker()
       store.speaker = speaker
@@ -5433,7 +5524,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, GroupChip, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, GroupChip, RoomText, boldMentions, previewText, bubbleText, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

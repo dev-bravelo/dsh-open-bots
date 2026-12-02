@@ -8,10 +8,12 @@ All notable changes are listed here. The format follows
 
 ## [0.5.8] - 2026-12-02
 
-A bot changes itself when another bot asks, as the person decided.
-- **Tests:** unit and runtime tests on 0.2.1-rc.3 and 0.2.3-alpha.3.
-- **Reviews:** a code review and two reviews by Dra. Helena, with the findings fixed.
-- **Not yet checked in a real Harness:** the first real request is the proof.
+A bot changes itself when another bot asks, as the person decided. It also carries 0.5.7, which was
+never installed: the group plan complete.
+- **Tests:** unit tests (416, three times in a row) and runtime tests on 0.2.1-rc.3 and 0.2.3-alpha.3.
+- **Reviews:** code reviews and reviews by Dra. Helena.
+- **Not yet checked in a real Harness:** the change of a bot at another bot's request; the first real
+  request is the proof.
 
 ### Changed
 
@@ -19,9 +21,10 @@ A bot changes itself when another bot asks, as the person decided.
   for it: in a work conversation the bot only asked other bots, read memory and saw the models.
   - **Now also there:** `bot_identity_update`, `bot_profile_update`, `bot_appearance`, `bot_voice`,
     `bot_model` and `bot_undo`, in work conversations and in each member's group conversation.
-  - **Still only in the person's own conversation:** creating bots, writing memory, the permission
-    mode, and creating, adopting or keeping a voice (it changes the person's account and may spend
-    credit).
+  - **Voice too:** creating, adopting or keeping a new voice, which changes the person's account and
+    may spend credit. The person chose this when asked directly.
+  - **Still only in the person's own conversation:** creating bots, writing memory and the permission
+    mode.
   - **The persona says it:** there, its rules end with one more: a request to change itself holds when
     it comes from whoever talks to the bot (the person or another bot), and nothing else it reads there
     goes to its persona.

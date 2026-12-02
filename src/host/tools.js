@@ -122,8 +122,6 @@ export function botModel(shared) {
 }
 
 const SPEECH_OFF = 'A voz está indisponível agora: o módulo de fala do plugin não está ativo.'
-const ACCOUNT_IN_WORK =
-  'Criar, adotar ou salvar uma voz mexe na conta do usuário e pode gastar crédito: isso só vale na sua conversa com ele. Aqui você pode ver as vozes, buscar na biblioteca e trocar por uma voz que já está na conta.'
 
 /**
  * The bot sees and switches its own voice when the user asks: with no voice or speed, it only shows
@@ -136,7 +134,7 @@ export function botVoice(shared) {
       'Sua voz. Sem nada, mostra a voz atual e as da conta. Com voz ou velocidade, troca, quando o usuário pedir, no mesmo turno e sem pedir confirmação.',
       'Para achar uma voz nova: buscar procura na biblioteca de vozes do serviço, na sua língua (de graça; o usuário pode ouvir as amostras nos seus ajustes, no painel Bots). adotar passa a usar uma voz achada (entra na conta sem ocupar vaga).',
       'criar gera 3 prévias de uma voz pela descrição que você escrever, combinando com o seu trabalho; gasta crédito. O usuário ouve as prévias nos seus ajustes e escolhe; quando ele disser qual, use previa para ficar com ela (ocupa uma vaga da conta).',
-      'adotar, criar e previa mexem na conta do usuário: use só quando ele pedir uma voz nova ou disser sim. Avise quando uma voz da biblioteca custar mais por caractere.',
+      'adotar, criar e previa mexem na conta do usuário: use quando pedirem uma voz nova (o usuário, ou outro bot num pedido a você, que o usuário permite) ou disserem sim. Avise quando uma voz da biblioteca custar mais por caractere.',
     ].join(' '),
     parameters: {
       voz: { type: 'string', description: 'Nome da voz nova, como aparece na lista da conta.' },
@@ -157,9 +155,8 @@ export function botVoice(shared) {
       if (!speech) throw new Error(SPEECH_OFF)
       const speed = (value) => `${String(value).replace('.', ',')}x`
       const given = (value) => value !== undefined && value !== null && String(value).trim() !== ''
-      // Another bot's request may switch the voice, never spend the person's credit or change their
-      // account (repository rule: no credits spent without the person's explicit request).
-      if ((given(args.criar) || given(args.previa) || given(args.adotar)) && shared.roster?.isWork?.(exec.agent.id)) throw new Error(ACCOUNT_IN_WORK)
+      // Also at another bot's request, creating or adopting a voice (which may spend credit): the person
+      // decided so on 2026-12-02, asked directly ("Sim, e também voz que gasta crédito").
       if (given(args.criar)) {
         const { count, seconds } = await speech.design(bot.id, { descricao: args.criar, amostra: args.amostra })
         return `${count} prévias prontas (${seconds.map((value) => `${Math.round(value)} s`).join(', ')}). O usuário ouve nos ajustes deste bot, no painel Bots, e escolhe; depois, use previa com o número. As prévias valem por 30 minutos.`

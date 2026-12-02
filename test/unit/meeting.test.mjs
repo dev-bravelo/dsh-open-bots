@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createFiles } from '../../src/host/files.js'
-import { PASS, createMeeting, isPass, mentionsIn, turnPrompt, withoutEcho } from '../../src/host/meeting.js'
+import { PASS, createMeeting, isPass, mentionsIn, passWithNote, turnPrompt, withoutEcho } from '../../src/host/meeting.js'
 import { USER, createRooms } from '../../src/host/rooms.js'
 
 /**
@@ -153,12 +153,111 @@ test('a pass: everyone works at once; the first message reaches the one still wo
   }
 })
 
+test('the turn rules: the bot\'s role and angle; on a single-answer question the opener answers and the others check', () => {
+  const room = { nome: 'Time', membros: ['ana', 'bia'] }
+  const names = { ana: 'Ana', bia: 'Bia' }
+  const items = [{ seq: 1, de: USER, texto: 'Oi' }]
+  const ana = { id: 'ana', name: 'Ana', title: 'designer', description: 'cuida da marca' }
+  const asOpener = turnPrompt(room, ana, items, (id) => names[id], { first: 'ana' })
+  assert.match(asOpener, /Você é Ana \(designer: cuida da marca\)/)
+  assert.match(asOpener, /pelo ângulo do seu papel/)
+  assert.match(asOpener, /nesta vez é você quem responde completo/)
+  const asChecker = turnPrompt(room, ana, items, (id) => names[id], { first: 'bia' })
+  assert.match(asChecker, /nesta vez quem responde completo é Bia\. Você só confere/)
+  assert.match(asChecker, /mantenha a sua resposta inteira/)
+  assert.doesNotMatch(turnPrompt(room, { id: 'ana', name: 'Ana' }, items, (id) => names[id]), /Você é Ana \(/, 'no role, no parentheses')
+  const long = turnPrompt(room, { ...ana, description: `linha um\nlinha dois ${'x'.repeat(400)}` }, items, (id) => names[id])
+
+  assert.match(long, /Você é Ana \(designer: linha um linha dois…\)\./, 'cut at a word, with "…"')
+  assert.match(turnPrompt(room, { id: 'ana', name: 'Ana', role: 'revisora de código' }, items, (id) => names[id]), /Você é Ana \(revisora de código\)/, 'the role field when there is no title')
+  assert.match(asChecker, /Se a pergunta foi feita a alguém pelo nome, com ou sem @, responde quem foi chamado/)
+})
+
+test('a pass with a note posts nothing and goes to the log; the opener is never the author; a silent opener leaves a notice', async () => {
+  const warnings = []
+  const noted = setup({ reply: (text) => (text.includes('Você é Ana') ? '[passo] nada novo a acrescentar.' : PASS) })
+  noted.shared.warn = (message) => warnings.push(message)
+  try {
+    const { id } = await noted.rooms.create({ membros: ['ana', 'bia'] })
+    await noted.rooms.post(id, { de: USER, texto: 'Oi' })
+    const result = await noted.meeting.turn(id, 'ana')
+    assert.equal(result.desfecho, 'passou')
+    assert.deepEqual(noted.rooms.get(id).fio.map((m) => m.de), [USER], 'nothing posted')
+    assert.match(warnings.join('\n'), /Ana passou com uma nota no grupo: \[passo\] nada novo/)
+  } finally {
+    noted.done()
+  }
+  // A bot posts from its chat: whatever the rotation, it never opens its own question.
+  for (const before of [0, 1, 2, 3]) {
+    const one = setup({ reply: () => PASS })
+    try {
+      const { id } = await one.rooms.create({ membros: ['ana', 'bia', 'cris'] })
+      for (let i = 0; i < before; i++) {
+        await one.meeting.say(id, `oi ${i}`)
+        for (let j = 0; j < 100 && one.meeting.busy(id); j++) await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      one.prompts.length = 0
+      await one.meeting.postAsBot('ana', '', 'Pessoal, qual é o prazo do fornecedor?')
+      for (let j = 0; j < 100 && one.meeting.busy(id); j++) await new Promise((resolve) => setTimeout(resolve, 10))
+      const told = one.prompts.map((p) => /quem responde completo é (\w+)|(é você quem responde completo)/.exec(p.text)).filter(Boolean)
+      assert.ok(told.length > 0)
+      assert.ok(told.every((m) => m[1] !== 'Ana'), `after ${before} messages, Ana does not open her own question`)
+    } finally {
+      one.done()
+    }
+  }
+  // A bot posts from its chat while the talk is going (the review's case): the next pass is not opened by it.
+  let release
+  const during = setup({ reply: (text) => (text.includes('Você é Cris') && !release ? new Promise((resolve) => (release = () => resolve('Cris fala'))) : PASS) })
+  try {
+    const { id } = await during.rooms.create({ membros: ['ana', 'bia', 'cris'] })
+    await during.meeting.say(id, 'oi')
+    for (let i = 0; i < 200 && !release; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    await during.meeting.postAsBot('bia', '', 'Pessoal, qual é o prazo do fornecedor?')
+    const from = during.prompts.length
+    release()
+    for (let i = 0; i < 200 && during.meeting.busy(id); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    const later = during.prompts.slice(from)
+    assert.ok(later.length > 0, 'a second pass ran')
+    assert.ok(later.every((p) => !/quem responde completo é Bia/.test(p.text)), 'nobody is told Bia opens')
+    assert.ok(later.filter((p) => p.text.includes('Você é Bia')).every((p) => !p.text.includes('é você quem responde completo')), 'Bia is not told to answer her own question')
+  } finally {
+    during.done()
+  }
+  // The opener answers nothing and nobody speaks: a notice says so.
+  const silent = setup({ reply: (text) => (text.includes('é você quem responde completo') ? '' : PASS) })
+  try {
+    const { id } = await silent.rooms.create({ membros: ['ana', 'bia'] })
+    await silent.rooms.post(id, { de: USER, texto: '@todos, qual a capital?' })
+    await silent.meeting.round(id)
+    assert.match(JSON.stringify(silent.meeting.live(id).avisos), /quem abria a resposta não respondeu/)
+  } finally {
+    silent.done()
+  }
+})
+
 test('a reply without the transcript prefix the bot may copy; the rest untouched', () => {
   assert.equal(withoutEcho('[#4] Bia1416: Valeu, Assistente!', 'Bia1416'), 'Valeu, Assistente!')
   assert.equal(withoutEcho('Bia: Concordo.', 'Bia'), 'Concordo.')
   assert.equal(withoutEcho('[#7] Você: Feito.', 'Bia'), 'Feito.')
   assert.equal(withoutEcho('Bia, a Cris disse: [#2] foi ontem.', 'Bia'), 'Bia, a Cris disse: [#2] foi ontem.', 'a name that starts a sentence is not a prefix')
   assert.equal(withoutEcho('Assistente: oi', 'Bia'), 'Assistente: oi', 'another bot name stays (the bot is quoting)')
+  assert.equal(withoutEcho('[passo] Não — tenho algo novo: Canberra é planejada.', 'Bia'), 'tenho algo novo: Canberra é planejada.', 'a pass mark followed by a message: the message')
+  assert.equal(withoutEcho('[passo]', 'Bia'), '[passo]', 'a pass alone stays a pass')
+  assert.equal(withoutEcho('[passo] — nada novo a acrescentar.', 'Bia'), '[passo] — nada novo a acrescentar.')
+  assert.equal(passWithNote('[passo] — nada novo a acrescentar.'), true, 'a pass with an explanation is a pass')
+  assert.equal(passWithNote('tenho algo novo: Canberra é planejada.'), false)
+  // The review's cases: a "não" that is still a pass keeps the pass mark.
+  for (const pass of ['[passo] Não tenho nada novo a acrescentar.', '[passo] não há nada a acrescentar.', '[passo] Não, nada a acrescentar.', '[passo] Não é comigo.', '[passo] Não. Nada a acrescentar.']) {
+    assert.equal(passWithNote(withoutEcho(pass, 'Bia')), true, pass)
+  }
+  assert.equal(passWithNote('**[passo]** nada a acrescentar.'), true)
+  assert.equal(passWithNote('"[passo]" — a resposta da Cris está certa.'), true)
+  assert.equal(withoutEcho('[passo] NÃO. Corrigindo: são 485 mil.', 'Bia'), 'Corrigindo: são 485 mil.')
+  for (const pass of ['[passo] Não. Nenhuma correção.', '[passo] Não: está tudo certo.', '[passo] Não — concordo com a Cris.']) assert.equal(passWithNote(withoutEcho(pass, 'Bia')), true, pass)
+  assert.equal(withoutEcho('[passo] Correção: são 485 mil.', 'Bia'), 'Correção: são 485 mil.', 'a correction after [passo] is a message')
+  assert.equal(withoutEcho('[Passo] Não! Corrigindo: são 485 mil.', 'Bia'), 'Corrigindo: são 485 mil.')
+  assert.equal(withoutEcho('[passo] Não - corrigindo: são 485 mil.', 'Bia'), 'corrigindo: são 485 mil.')
 })
 
 test('who a message calls: @todos and @Name, in order, without accents, a longer name winning', () => {
@@ -272,13 +371,17 @@ test('a message sent from the chat while the group is talking reaches the bot st
     // Cris's first turn waits; when it ends, she answers what reached her meanwhile.
     // Ana's message reaches Cris inside her turn, or in her prompt if Cris was still opening her
     // conversation when it was posted (timing): either way she answers knowing it.
+    // Cris by name: which of the two starts first depends on timing.
     reply: (text, _sessionId, agent) =>
-      prompts.length === 1 ? new Promise((resolve) => (release = () => resolve([text, ...agent.injected].some((t) => t.includes('@Cris, olha isso')) ? 'Cris viu' : PASS))) : PASS,
+      text.includes('Você é Cris') && !release
+        ? new Promise((resolve) => (release = () => resolve([text, ...agent.injected].some((t) => t.includes('@Cris, olha isso')) ? 'Cris viu' : PASS)))
+        : PASS,
   })
   try {
     const { id } = await rooms.create({ membros: ['ana', 'cris'] })
     await meeting.say(id, '@Cris, oi')
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    // Until Cris is in her turn (under load it may take a moment).
+    for (let i = 0; i < 200 && !release; i++) await new Promise((resolve) => setTimeout(resolve, 10))
     // Cris is in her turn; Ana sends a message from her chat meanwhile.
     await meeting.postAsBot('ana', '', '@Cris, olha isso')
     release()

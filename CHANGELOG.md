@@ -6,6 +6,27 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-01
+
+After the first real use of groups, the user asked for a real queue: who goes first, and the others
+read what was written before they send. Checked by unit tests (395), by the runtime tests on
+DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3, and on `dsh web` 0.2.2 with real models and three bots:
+- to "@todos, todos estão bem?", Bia answered, Cris answered "tudo bem aqui também" and the third
+  passed;
+- called by name, Cris spoke first and Bia, second, agreed with her;
+- the screen showed "Bia está digitando…" with the other two "lendo".
+
+### Changed
+
+- **Groups speak in a queue, one at a time.** The members the message called with `@Name` go first,
+  in that order. The others follow in an order that starts one further at each message, and a bot
+  called by another goes right after it. Each one reads what the earlier ones said before it speaks:
+  it complements, disagrees or passes, never repeats. Before, everyone answered at once, without
+  hearing each other, and the answers came out alike.
+- The whole conversation after a message has a 10-minute limit.
+- **On screen:** the photo of who has the turn with "fulano está digitando…", and the small photos of
+  the ones waiting with "lendo".
+
 ## [0.5.0] - 2026-12-01
 
 Checked by unit tests (392), by the runtime tests on DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3,

@@ -6,6 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.9] - 2026-12-02
+
+Fixes from Dra. Helena's reviews of what 0.5.8 added, installed at the person's request.
+- **Tests:** unit tests (416, three times in a row) and runtime tests on 0.2.1-rc.3 and 0.2.3-alpha.3.
+- **Not yet reviewed by her:** the last text-only round (`502f401`); the bot-to-bot chain limit stopped
+  the request.
+
 ### Fixed
 
 - **Voice at another bot's request:** in a work or group conversation `criar` now says nobody hears the

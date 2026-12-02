@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -7,6 +7,7 @@ import { createFiles } from '../../src/host/files.js'
 import { PASS, createMeeting, isPass, mentionsIn, passWithNote, turnPrompt, withoutEcho } from '../../src/host/meeting.js'
 import { USER, createRooms } from '../../src/host/rooms.js'
 import { lastAsker } from '../../src/host/said.js'
+import { roomPath } from '../../src/shared/paths.js'
 import * as tools from '../../src/host/tools.js'
 
 /**
@@ -104,7 +105,7 @@ function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) =
   let ids = 0
   const rooms = createRooms({ root, files: createFiles(), exists: (id) => bots.has(id), newId: () => `sala${++ids}` })
   const meeting = createMeeting(ctx, shared, { rooms, root, pollMs: 5, guardMs: 2000, ...options })
-  return { meeting, rooms, created, prompts, works, agents, cancelled, injections, shared, done: () => rmSync(root, { recursive: true, force: true }) }
+  return { meeting, rooms, root, created, prompts, works, agents, cancelled, injections, shared, done: () => rmSync(root, { recursive: true, force: true }) }
 }
 
 test('the turn prompt says the room, who is in it, and the new messages with who spoke and which are its own', () => {
@@ -309,6 +310,15 @@ test('from the group to the private chat: the subject, what the bot understood a
     const retried = await meeting.toPrivate(group, 'De novo, agora abre.')
     assert.equal(retried.ja, undefined)
     assert.equal(got.length, 3)
+    // Two calls at once while the delivery fails: both fail, no false "already"; the next one delivers.
+    await meeting.say(id, '@Ana e esse no privado')
+    await settle(id)
+    agents.delete('chat-ana')
+    const both = await Promise.allSettled([meeting.toPrivate(group, 'Um.'), meeting.toPrivate(group, 'Dois.')])
+    assert.deepEqual(both.map((one) => one.status), ['rejected', 'rejected'])
+    agents.set('chat-ana', chatAgent)
+    assert.equal((await meeting.toPrivate(group, 'Três.')).ja, undefined)
+    assert.equal(got.length, 4)
     // A talk started by a bot posting from its chat never takes anything to the private chat.
     await meeting.postAsBot('bia', '', '@Ana leva isso pro privado do usuário')
     await settle(id)
@@ -332,24 +342,31 @@ test('from the group to the private chat: the subject, what the bot understood a
 })
 
 test('a pass leaves a "read and passed" mark up to what the bot read; speaking clears it; leaving the group too', async () => {
-  const { meeting, rooms, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? PASS : '[passo] — nada novo a acrescentar.') })
+  const { meeting, rooms, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? '[#1] Ana: [passo]' : '[passo] — nada novo a acrescentar.') })
   try {
     const { id } = await rooms.create({ membros: ['ana', 'bia'] })
     await rooms.post(id, { de: USER, texto: 'Oi' })
     assert.equal((await meeting.turn(id, 'ana')).desfecho, 'passou')
     assert.equal((await meeting.turn(id, 'bia')).desfecho, 'passou')
-    assert.deepEqual({ ...rooms.get(id).passaram }, { ana: 1, bia: 1 }, 'a plain pass and a pass with a note')
+    assert.deepEqual({ ...rooms.get(id).passaram }, { ana: 1, bia: 1 }, 'a pass after a copied prefix and a pass with a note')
+    // Capped at the last message; an invalid seq keeps the mark; not for a non-member.
+    assert.equal(await rooms.markPassed(id, 'ana', 999), 1)
+    assert.equal(await rooms.markPassed(id, 'ana', 'x'), 1)
+    assert.equal(await rooms.markPassed(id, 'cris', 1), undefined)
     await rooms.post(id, { de: 'bia', texto: 'Mudei de ideia.' })
     assert.deepEqual({ ...rooms.get(id).passaram }, { ana: 1 }, 'speaking clears the mark')
+    await rooms.markPassed(id, 'bia', 2)
     await meeting.setMembers(id, ['bia'])
-    assert.deepEqual({ ...rooms.get(id).passaram }, {}, 'a member who leaves takes its mark')
+    assert.deepEqual({ ...rooms.get(id).passaram }, { bia: 2 }, 'a member who leaves takes its mark')
+    await rooms.forgetBot('bia')
+    assert.deepEqual({ ...rooms.get(id).passaram }, {}, 'a deleted bot takes its mark')
   } finally {
     done()
   }
 })
 
 test("what a bot's own chat knows of its groups: recent groups it is in, newest first, a few short lines each", async () => {
-  const { meeting, rooms, shared, done } = setup()
+  const { meeting, rooms, root, shared, done } = setup()
   try {
     shared.roster.get = (id) => ({ ana: { id: 'ana', name: 'Ana' }, bia: { id: 'bia', name: 'Bia' }, cris: { id: 'cris', name: 'Cris' } })[id]
     assert.equal(meeting.groupContextFor('ana'), '', 'no group, nothing')
@@ -367,6 +384,29 @@ test("what a bot's own chat knows of its groups: recent groups it is in, newest 
     assert.doesNotMatch(text, /segunda linha/)
     // Nothing in the last 24 hours: nothing.
     assert.equal(meeting.groupContextFor('ana', Date.now() + 25 * 3_600_000), '')
+    assert.match(text, /só para você saber: o que o usuário pediu lá, ele espera lá/)
+    // At most 3 groups, newest first; a group with no message takes no place; a deleted bot is named so.
+    for (const nome of ['G1', 'G2', 'G3']) {
+      const { id: g } = await rooms.create({ nome, membros: ['ana', 'bia'] })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      await rooms.post(g, { de: nome === 'G3' ? 'bia' : USER, texto: `em ${nome}` })
+    }
+    await rooms.create({ nome: 'Vazio', membros: ['ana', 'bia'] })
+    shared.roster.get = (rid) => ({ ana: { id: 'ana', name: 'Ana' } })[rid]
+    const many = meeting.groupContextFor('ana')
+    assert.deepEqual([...many.matchAll(/^- Grupo "([^"]+)"/gm)].map((m) => m[1]), ['G3', 'G2', 'G1'], 'the 3 newest with messages, newest first')
+    assert.match(many, /\[#1\] um bot apagado: em G3/)
+    // Lines older than 24 hours in a group still active stay out.
+    const { id: velho } = await rooms.create({ nome: 'Velho', membros: ['ana'] })
+    await rooms.post(velho, { de: USER, texto: 'antiga' })
+    await rooms.post(velho, { de: USER, texto: 'nova' })
+    const file = roomPath(root, velho)
+    const stored = JSON.parse(readFileSync(file, 'utf8'))
+    stored.fio[0].em = new Date(Date.now() - 30 * 3_600_000).toISOString()
+    writeFileSync(file, JSON.stringify(stored))
+    const recent = meeting.groupContextFor('ana')
+    assert.match(recent, /- Grupo "Velho"[^\n]*\n {2}\[#2\] Usuário: nova/)
+    assert.doesNotMatch(recent, /antiga/)
   } finally {
     done()
   }

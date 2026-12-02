@@ -5283,7 +5283,7 @@ button.dob-room-name:focus-visible{outline:2px solid var(--dsw-alias-link);outli
 .dob-room .dob-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .dob-room-typing,.dob-room-queue{display:inline-flex;align-items:center;gap:6px}
 .dob-room-queue{color:var(--dsw-alias-label-tertiary)}
-.dob-room-passed{display:flex;align-items:center;gap:6px;color:var(--dsw-alias-label-tertiary)}
+.dob-room-live.dob-room-passed{gap:6px;color:var(--dsw-alias-label-tertiary)}
 .dob-room-typing+.dob-room-queue{margin-left:10px;padding-left:10px;border-left:.5px solid var(--dsw-alias-border-l1)}
 .dob-room-live,.dob-room-error{display:flex;align-items:center;gap:8px;margin-top:0;margin-bottom:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dob-room-error{color:var(--dsw-alias-state-danger-primary,var(--dsw-alias-state-warn-primary))}

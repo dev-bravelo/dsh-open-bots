@@ -196,7 +196,9 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     async markPassed(roomId, botId, seq) {
       return change(roomId, (room) => {
         if (!room.membros.includes(botId)) return undefined
-        room.passaram[botId] = Math.min(Number(seq) || 0, lastSeq(room))
+        // An invalid seq never lowers a good mark.
+        if (!Number.isFinite(Number(seq))) return room.passaram[botId]
+        room.passaram[botId] = Math.min(Number(seq), lastSeq(room))
         return room.passaram[botId]
       })
     },

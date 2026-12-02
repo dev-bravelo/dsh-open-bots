@@ -67,6 +67,10 @@ test('the conversation between bots in the list: answering and waiting live, the
   assert.deepEqual(activityOf(bots[1], ended, now), { live: false, text: '↩ Respondeu a Ana: Pronto. Feito.' })
   assert.equal(activityOf({ ...bots[1], lastMessage: { text: 'depois', at: '2026-12-01T19:59:30Z' } }, ended, now), null, 'a newer message of its own wins')
   assert.equal(activityOf(bots[1], ended, now + 25 * 3600_000), null, 'only lately')
+  // Working in a group: its group conversation runs, its own chat does not.
+  const inGroup = { bots, requests: [], rooms: [{ id: 'g1', nome: 'Lançamento', membros: ['ana', 'bia'], pensando: ['bia'] }] }
+  assert.deepEqual(activityOf(bots[1], inGroup, now), { live: true, text: 'Trabalhando no grupo Lançamento…' })
+  assert.equal(activityOf(bots[0], inGroup, now), null, 'only the one in a turn')
   assert.equal(exchangeText({ estado: 'andamento' }, 'Bia'), 'Mandando mensagem a Bia…')
   assert.equal(exchangeText({ estado: 'respondida' }, 'Bia'), 'Bia respondeu')
   assert.equal(exchangeText({ estado: 'perdido' }, 'Bia'), 'O pedido a Bia se perdeu')
@@ -156,6 +160,7 @@ test('apply registers the icon, the panel, the bots column, the header badge and
       ['conversation.session.header.actions', 'dsh-open-bots-bot', 'HeaderBadge'],
       ['conversation.session.header.actions', 'dsh-open-bots-nova-conversa', 'HeaderNewChat'],
       ['conversation.session.header.actions', 'dsh-open-bots-pedido', 'ExchangeChip'],
+      ['conversation.session.header.actions', 'dsh-open-bots-grupo', 'GroupChip'],
       ['conversation.chat.turnTail', 'dsh-open-bots-conversa-entre-bots', 'ExchangeLine'],
       ['tool.call.toolview', 'bot_send', 'BotSendRow'],
       ['conversation.input.left', 'dsh-open-bots-pasta', 'FolderControl'],
@@ -717,6 +722,37 @@ test('voice section: rendering asks for the status only once, with no loop, usin
   exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
   await render(exports.internals.VoiceSection, {})
   assert.equal(gets, 1)
+})
+
+test('group chip: in the bot\'s own chat while it is in a turn in a group; a click opens the group; nothing elsewhere', async () => {
+  const { react, render } = hookedReact()
+  let tree = null
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  vm.runInNewContext(source, { window, document: { baseURI: 'dsh-app://app/' }, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise }, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const { GroupChip } = exports.internals
+  let state = { bots: [{ id: 'b1', name: 'Nina', sessionId: 's1', previousSessions: ['s0'] }], rooms: [{ id: 'g1', nome: 'Time', membros: ['b1'], pensando: ['b1'] }] }
+  const store = { subscribe: () => () => {}, getSnapshot: () => state }
+  const opened = []
+  const draw = async (sessionId) => {
+    tree = null
+    await render((props) => (tree = GroupChip(props)), { store, openRoom: (id) => opened.push(id), sessionId })
+    return tree
+  }
+  const chip = await draw('s1')
+  assert.equal(chip.type, 'button')
+  assert.equal(chip.children.at(-1).children[0], 'Trabalhando no grupo Time…')
+  chip.props.onClick()
+  assert.deepEqual(opened, ['g1'])
+  assert.equal((await draw('s0'))?.type, 'button', 'an older conversation of the bot too')
+  assert.equal(await draw('outra'), null, 'not in a conversation that is not the bot\'s')
+  state = { ...state, rooms: [{ ...state.rooms[0], pensando: [] }] }
+  assert.equal(await draw('s1'), null, 'gone when its turn ends')
 })
 
 test('new conversation: one click creates and opens the conversation of the bot; a failure stays on the button, with no confirmation or loss', async () => {

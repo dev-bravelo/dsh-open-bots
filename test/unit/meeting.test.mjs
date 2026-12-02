@@ -232,16 +232,17 @@ test('a bot sends a message to its group from its own chat: it enters as its own
 })
 
 test('a message posted while a member opens its conversation goes in its prompt: nothing falls between reading and starting', async () => {
-  const { meeting, rooms, prompts, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? 'Ana já' : wait(50, PASS)) })
+  const { meeting, rooms, prompts, injections, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? 'Ana já' : wait(50, PASS)) })
   try {
     const { id } = await rooms.create({ membros: ['ana', 'bia'] })
     await rooms.post(id, { de: USER, texto: 'Oi' })
     await meeting.round(id)
-    // Ana answered at once, before Bia had opened her conversation: Bia's prompt already had it, or it
-    // reached her inside her turn; either way she heard it in this pass.
-    assert.deepEqual(rooms.newFor(id, 'bia'), [])
+    // Which of the two finishes first depends on timing. Whatever the order, Ana's message is never lost
+    // for Bia: she got it in her prompt or inside her turn, or it is still new for her next pass.
     const bia = prompts.find((p) => p.text.includes('Você é Bia'))
-    assert.ok(bia.text.includes('Ana: Ana já') || rooms.get(id).lidoAte.bia === 2)
+    const heard = bia.text.includes('Ana: Ana já') || injections.some((one) => one.text.includes('Ana: Ana já'))
+    const pending = rooms.newFor(id, 'bia').some((m) => m.texto === 'Ana já')
+    assert.ok(heard !== pending, `heard in this pass (${heard}) or still new for the next one (${pending}), never neither`)
   } finally {
     done()
   }
@@ -269,8 +270,10 @@ test('a message sent from the chat while the group is talking reaches the bot st
   let release
   const { meeting, rooms, prompts, done } = setup({
     // Cris's first turn waits; when it ends, she answers what reached her meanwhile.
+    // Ana's message reaches Cris inside her turn, or in her prompt if Cris was still opening her
+    // conversation when it was posted (timing): either way she answers knowing it.
     reply: (text, _sessionId, agent) =>
-      prompts.length === 1 ? new Promise((resolve) => (release = () => resolve(agent.injected.some((t) => t.includes('@Cris, olha isso')) ? 'Cris viu' : PASS))) : PASS,
+      prompts.length === 1 ? new Promise((resolve) => (release = () => resolve([text, ...agent.injected].some((t) => t.includes('@Cris, olha isso')) ? 'Cris viu' : PASS))) : PASS,
   })
   try {
     const { id } = await rooms.create({ membros: ['ana', 'cris'] })

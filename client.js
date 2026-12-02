@@ -765,9 +765,14 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
     /** How long an answered request stays as a bot's second line, unless it says something newer. */
     const EXCHANGE_RECENT_MS = 24 * 60 * 60_000
 
+    /** The group where the bot is in a turn now (its group conversation running), if any. */
+    function groupWorkOf(bot, state) {
+      return (state.rooms ?? []).find((room) => (room.pensando ?? []).includes(bot.id))
+    }
+
     /**
-     * What a bot is doing with the other bots, from the requests board: answering one (live), waiting
-     * for one (live), or, lately, having answered one, so the person sees that bots talked.
+     * What a bot is doing with the other bots: answering one (live), waiting for one (live), working in a
+     * group (live), or, lately, having answered one, so the person sees that bots talked.
      */
     function activityOf(bot, state, now = Date.now()) {
       const requests = state.requests ?? []
@@ -777,6 +782,10 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       if (answering) return { live: true, text: `Respondendo a ${nameOf(answering.de)}…` }
       const waiting = running.find((request) => request.de === bot.id)
       if (waiting) return { live: true, text: `Esperando ${nameOf(waiting.para)}…` }
+      // Working in a group, in its group conversation (2026-12-01: in the Grok the bot shows as working
+      // wherever the work is; here the column looked at its own chat only).
+      const room = groupWorkOf(bot, state)
+      if (room) return { live: true, text: `Trabalhando no grupo ${room.nome}…` }
       const answered = requests.filter((request) => request.para === bot.id && request.fim).at(-1)
       if (!answered) return null
       const at = Date.parse(answered.fim)
@@ -1891,6 +1900,23 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
     }
     /** How long the header keeps showing a request a bot answered. */
     const EXCHANGE_CHIP_MS = 30 * 60_000
+
+    /**
+     * In the header of a bot's own conversation, while it works in a group (its group conversation is a
+     * separate one, so this chat itself is idle): "Trabalhando no grupo X…", and a click opens the group.
+     */
+    function GroupChip({ store, openRoom, sessionId }) {
+      const state = useStore(store)
+      const bot = (state.bots ?? []).find((candidate) => candidate.sessionId === sessionId || candidate.previousSessions?.includes(sessionId))
+      const room = bot ? groupWorkOf(bot, state) : undefined
+      if (!room) return null
+      return h(
+        'button',
+        { type: 'button', className: 'dob-xchg-chip', title: `${bot.name} está numa vez no grupo "${room.nome}" (abrir o grupo)`, onClick: openRoom ? () => openRoom(room.id) : undefined },
+        h('span', { className: 'dob-dot', 'aria-hidden': true }),
+        h('span', { className: 'dob-xchg-chip-text' }, `Trabalhando no grupo ${room.nome}…`),
+      )
+    }
 
     /** One argument of a tool call at any stage: from the Harness's argument view, else from the raw JSON. */
     function callArg(block, key) {
@@ -5315,6 +5341,10 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
           ExchangeChip,
         ),
       )
+      // Working in a group: a mark in the header of the bot's own conversation, opening the group.
+      ctx.slots.inject('conversation.session.header.actions', () =>
+        ctx.slots.register({ name: 'conversation.session.header.actions', id: 'dsh-open-bots-grupo', order: -27, inject: () => ({ store, openRoom }) }, GroupChip),
+      )
       ctx.slots.inject('conversation.chat.turnTail', () =>
         ctx.slots.register(
           { name: 'conversation.chat.turnTail', id: 'dsh-open-bots-conversa-entre-bots', order: 40, inject: (sessionId) => ({ store, sessionId, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
@@ -5403,7 +5433,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, GroupChip, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

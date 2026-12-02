@@ -6,6 +6,17 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-02
+
+The last three items of the group plan the person set after real use, which completes it: from the
+group to the private chat, the private chat knowing the groups, and "leu e passou".
+- **Tests:** checked by unit tests (414, three times in a row) and the runtime tests on 0.2.1-rc.3 and
+  0.2.3-alpha.3.
+- **Trial runs on `dsh web` 0.2.2:** the private chat answering the person's request, a code word said
+  in the group known in the private chat, and the pass mark with its color measured.
+- **Reviews:** a code review per item and reviews by Dra. Helena, with all findings fixed.
+- **Approval:** the person approved the screenshots.
+
 ### Added
 
 - **"Leu e passou" in groups.** A bot that passes no longer leaves the person guessing whether it read

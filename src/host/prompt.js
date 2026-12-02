@@ -16,6 +16,9 @@ export const MEMORY_CONTEXT_ORDER = 300
 /** The work a bot did for other bots, in its own conversations (messages.js workContextFor). */
 export const WORK_CONTEXT = 'open-bots:trabalho-com-bots'
 export const WORK_CONTEXT_ORDER = 310
+/** What went on in the bot's groups, in its own conversations (meeting.js groupContextFor). */
+export const GROUP_CONTEXT = 'open-bots:grupos'
+export const GROUP_CONTEXT_ORDER = 320
 
 export function apply(ctx, config, shared) {
   const root = dataRoot(config)
@@ -57,10 +60,27 @@ export function apply(ctx, config, shared) {
             return bot ? (shared.messages?.workContextFor?.(bot.id) ?? '') : ''
           },
         })
+        // In the bot's own conversations: what went on in its groups (its group conversations are separate).
+        const undoGroups = agent.ctx.systemPrompt.context({
+          name: GROUP_CONTEXT,
+          order: GROUP_CONTEXT_ORDER,
+          interpolate: false,
+          text: () => {
+            if (shared.roster?.isWork?.(agent.id)) return ''
+            const bot = shared.roster?.bySession(agent.id)
+            try {
+              return bot ? (shared.meeting?.groupContextFor?.(bot.id) ?? '') : ''
+            } catch {
+              // A group file that cannot be read now never blocks the bot's turn.
+              return ''
+            }
+          },
+        })
         return () => {
           undoSection()
           undoContext()
           undoWork()
+          undoGroups()
         }
       }),
     'dsh-open-bots: persona',

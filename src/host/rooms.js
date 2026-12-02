@@ -44,6 +44,8 @@ function parse(text) {
       typeof room.lidoAte === 'object'
     if (!ok) return undefined
     if (!room.conversas || typeof room.conversas !== 'object') room.conversas = {}
+    // Who read up to which message and passed (plan item 7): older files have none.
+    if (!room.passaram || typeof room.passaram !== 'object') room.passaram = {}
     return room
   } catch {
     return undefined
@@ -118,7 +120,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     async create({ nome, membros, nomes = [] }) {
       const members = checkedMembers(membros)
       const name = String(nome ?? '').trim().slice(0, NAME_LIMIT) || nomes.join(', ').slice(0, NAME_LIMIT) || 'Grupo'
-      const room = { id: newId(), nome: name, membros: members, criadaEm: new Date(now()).toISOString(), fio: [], lidoAte: Object.fromEntries(members.map((id) => [id, 0])), conversas: {} }
+      const room = { id: newId(), nome: name, membros: members, criadaEm: new Date(now()).toISOString(), fio: [], lidoAte: Object.fromEntries(members.map((id) => [id, 0])), conversas: {}, passaram: {} }
       await files.write(roomPath(root, room.id), serialize(room))
       return copy(room)
     },
@@ -139,6 +141,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
         const start = Math.max(0, lastSeq(room) - joinBacklog)
         room.lidoAte = Object.fromEntries(members.map((id) => [id, room.lidoAte[id] ?? start]))
         room.conversas = Object.fromEntries(Object.entries(room.conversas ?? {}).filter(([id]) => members.includes(id)))
+        room.passaram = Object.fromEntries(Object.entries(room.passaram).filter(([id]) => members.includes(id)))
         room.membros = members
         return copy(room)
       })
@@ -159,6 +162,8 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
         const message = { seq: lastSeq(room) + 1, de, texto: text, em: new Date(now()).toISOString(), ...(replyTo !== undefined ? { respondeA: replyTo } : {}) }
         room.fio.push(message)
         if (room.fio.length > threadLimit) room.fio.splice(0, room.fio.length - threadLimit)
+        // A member who speaks no longer "read and passed".
+        if (de !== USER) delete room.passaram[de]
         // Saying something does not move the member's reading point: while it worked, others may have
         // spoken, and those messages are still new for it. Its own come back marked as its own (newFor);
         // whoever runs the turn marks as read what it delivered (markRead).
@@ -181,6 +186,18 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
         const target = Math.min(Number(seq) || 0, lastSeq(room))
         room.lidoAte[botId] = Math.max(room.lidoAte[botId] ?? 0, target)
         return room.lidoAte[botId]
+      })
+    },
+
+    /**
+     * The member read up to `seq` and passed (plan item 7): the screen shows it under the person's last
+     * message. Cleared when the member speaks.
+     */
+    async markPassed(roomId, botId, seq) {
+      return change(roomId, (room) => {
+        if (!room.membros.includes(botId)) return undefined
+        room.passaram[botId] = Math.min(Number(seq) || 0, lastSeq(room))
+        return room.passaram[botId]
       })
     },
 
@@ -210,6 +227,7 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
         await change(id, (room) => {
           room.membros = room.membros.filter((member) => member !== botId)
           delete room.lidoAte[botId]
+          delete room.passaram[botId]
           if (room.conversas) delete room.conversas[botId]
         }).catch(() => {})
       }

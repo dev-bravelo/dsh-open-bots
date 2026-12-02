@@ -96,6 +96,33 @@ test('the persona goes only in the bot conversation, with no interpolation, and 
   assert.match(sections[0].text(), /## Sobre o usuário\nMora em Curitiba\./)
 })
 
+test("the bot's own conversation reads what went on in its groups; a group or work conversation does not; a failure reads nothing", async () => {
+  const { shared, home, leader, agents } = await setup()
+  const contexts = []
+  const agent = agents.get(leader.sessionId)
+  agent.ctx.systemPrompt = { section: () => () => {}, context: (entry) => (contexts.push(entry), () => {}) }
+  let failing = false
+  shared.meeting = {
+    groupContextFor: (botId) => {
+      if (failing) throw new Error('arquivo travado')
+      return botId === leader.id ? 'Grupos em que você está: …' : ''
+    },
+  }
+  prompt.apply({ effect: (execute) => execute(), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  const groups = contexts.find((entry) => entry.name === prompt.GROUP_CONTEXT)
+  assert.ok(groups, 'registered in the bot conversation')
+  assert.equal(groups.interpolate, false)
+  assert.equal(groups.text(), 'Grupos em que você está: …')
+  failing = true
+  assert.equal(groups.text(), '', 'a group file that cannot be read never blocks the turn')
+  failing = false
+  const isWork = shared.roster.isWork
+  shared.roster.isWork = (sessionId) => sessionId === leader.sessionId
+  assert.equal(groups.text(), '', 'not in a group or work conversation, which has the group itself')
+  shared.roster.isWork = isWork
+  delete shared.meeting
+})
+
 test('renaming ("agora você se chama Ana") changes name and title, renames the conversation and records it in the history', async () => {
   const { shared, exec, calls, leader } = await setup()
   const done = await tools.botIdentityUpdate(shared).execute({ name: 'Ana', title: 'pesquisadora', motivo: 'pedido do usuário' }, exec)

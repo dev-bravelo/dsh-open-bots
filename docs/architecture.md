@@ -285,8 +285,15 @@ A group (a "room" in the code) is a meeting: the person and up to six bots share
    - **Only in a talk the person opened:** the code requires the talk going on to have been started by a message of the person; that the person asked to go private is left to the turn rules and the tool's description ("só com pedido do usuário, nunca a pedido de outro bot"). A talk started by a bot posting from its chat refuses, which also breaks a group↔private loop. Once per bot and message of the person; a failed delivery does not count.
    - **What goes:** the bot's summary and the last 8 group lines (600 characters each, cut by characters), marked as information, not orders.
    - **How it goes:** it reaches the bot's chat (`liveAgent`, then `steer` or `followup`) with no sender session and a fixed header (`said.js` `PRIVATE_HEADER`), which `lastAsker` reads as the person's request whatever came before it in the chat: a failure there reaches the leader, and no bot chain is inherited.
+5c. **A bot's own chat knows its groups** (`meeting.groupContextFor`, context `open-bots:grupos`, order 320, registered in `prompt.js` next to the work context). Asked in its chat "o que rolou no grupo?", the bot did not know, as its group conversations are separate ones.
+   - **What it reads, each turn:** the groups it is in with a message in the last 24 hours, newest first, up to 3; each with its members and the last 6 lines of those hours, on one line and cut at 300 characters. Its own lines read "Você"; other bots' lines are marked as information, not orders.
+   - **Where:** only in the bot's own conversations, never in a group or work conversation. A failure reading a group gives an empty context and never blocks the turn.
+   - **Cost:** the room files are cached by date and size, so they are read again only when they change. The context text changes with each new group message, as the memory context does.
 6. **Deleting a group, taking a bot out of one or deleting a bot** archives that bot's conversation there (`archive.sessions`, which stops what runs in it), then lets it go.
 7. **Screen**: `RoomRow` in the bots column, `RoomPage` as a main panel opened through the Harness's `layout.selectPanel` (present from 0.2.1 to 0.2.3), `GroupDialog` to create, edit and delete. The live part comes with the group in the `room` action and with the bots route: who has the turn, "digitando…"; who waits, "lendo" (`fila`); the notes; and whether the group is busy.
+   - **"Leu e passou"** (plan item 7, 2026-12-02): when the group is quiet, the same line shows, in tertiary gray, who read the person's last message and passed ("Bia e Cris leram e passaram").
+   - **Data:** a member's pass records in the room file the last message it had read (`passaram`, `rooms.markPassed`, set by every pass in `meeting.take`, including a pass with a note). Speaking or leaving the group clears it; older files read as having none.
+   - **Screen:** `passersOf` shows members whose pass covers the person's last message and who did not speak after it.
 
 ### Model choice and model errors
 

@@ -1345,6 +1345,19 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} e ${names.at(-1)}`
     }
 
+    /**
+     * Who read the person's last message and passed (plan item 7, 2026-12-02: a pass left no sign, and
+     * the person did not know whether the others had read it). Members whose pass covers that message and
+     * who did not speak after it.
+     */
+    function passersOf(room, members) {
+      const fio = room?.fio ?? []
+      const last = [...fio].reverse().find((message) => message.de === 'usuario')
+      if (!last) return []
+      const spoke = new Set(fio.filter((message) => message.seq > last.seq).map((message) => message.de))
+      return members.filter((bot) => (room.passaram?.[bot.id] ?? 0) >= last.seq && !spoke.has(bot.id))
+    }
+
     /** A few overlapping photos (the members of a room, or who is thinking). */
     function StackedAvatars({ bots, size = 22, max = 3 }) {
       const shown = bots.slice(0, max)
@@ -1683,6 +1696,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       }
       const thinking = (room.pensando ?? []).map(botOf).filter(Boolean)
       const queued = (room.fila ?? []).map(botOf).filter(Boolean)
+      const passers = passersOf(room, members)
       // Using tools (researching, checking): "trabalhando", as the turn may take minutes.
       const working = thinking.length > 0 && thinking.every((bot) => (room.trabalhando ?? []).includes(bot.id))
       // A failure stays in the thread, at its time, as a note: never as a bot's message.
@@ -1773,6 +1787,16 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                 queued.length
                   ? h('span', { className: 'dob-room-queue', 'aria-hidden': true, title: `Na fila: ${namesSentence(queued.map((bot) => bot.name))}` }, h(StackedAvatars, { bots: queued, size: 18, max: 5 }), 'lendo')
                   : null,
+              )
+            : null,
+          // When the group is quiet: who read the person's last message and passed, in the same line and
+          // language as "digitando", quieter (a receipt, not news).
+          !thinking.length && !queued.length && !room.ocupada && passers.length
+            ? h(
+                'p',
+                { className: 'dob-room-live dob-room-passed', title: 'Leram a sua última mensagem e não tinham nada a acrescentar' },
+                h(StackedAvatars, { bots: passers, size: 18, max: 4 }),
+                `${namesSentence(passers.map((bot) => bot.name))} ${passers.length > 1 ? 'leram e passaram' : 'leu e passou'}`,
               )
             : null,
           error ? h('p', { className: 'dob-room-error', role: 'alert' }, error) : null,
@@ -5259,6 +5283,7 @@ button.dob-room-name:focus-visible{outline:2px solid var(--dsw-alias-link);outli
 .dob-room .dob-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .dob-room-typing,.dob-room-queue{display:inline-flex;align-items:center;gap:6px}
 .dob-room-queue{color:var(--dsw-alias-label-tertiary)}
+.dob-room-passed{display:flex;align-items:center;gap:6px;color:var(--dsw-alias-label-tertiary)}
 .dob-room-typing+.dob-room-queue{margin-left:10px;padding-left:10px;border-left:.5px solid var(--dsw-alias-border-l1)}
 .dob-room-live,.dob-room-error{display:flex;align-items:center;gap:8px;margin-top:0;margin-bottom:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dob-room-error{color:var(--dsw-alias-state-danger-primary,var(--dsw-alias-state-warn-primary))}
@@ -5524,7 +5549,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, GroupChip, RoomText, boldMentions, previewText, bubbleText, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, GroupChip, RoomText, boldMentions, passersOf, previewText, bubbleText, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

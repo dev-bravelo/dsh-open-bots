@@ -724,6 +724,24 @@ test('voice section: rendering asks for the status only once, with no loop, usin
   assert.equal(gets, 1)
 })
 
+test('who read the person\'s last message and passed: covered by the pass, and silent after it', () => {
+  const { passersOf } = moduleOf().internals
+  const ana = { id: 'ana', name: 'Ana' }
+  const bia = { id: 'bia', name: 'Bia' }
+  const cris = { id: 'cris', name: 'Cris' }
+  const fio = [
+    { seq: 1, de: 'usuario', texto: 'oi' },
+    { seq: 2, de: 'ana', texto: 'olá' },
+    { seq: 3, de: 'usuario', texto: 'e agora?' },
+    { seq: 4, de: 'cris', texto: 'respondo' },
+  ]
+  // Bia passed on #3; Ana's pass is older (#1); Cris passed on #3 but spoke after it.
+  assert.deepEqual(passersOf({ fio, passaram: { bia: 3, ana: 1, cris: 3 } }, [ana, bia, cris]).map((bot) => bot.id), ['bia'])
+  assert.deepEqual(passersOf({ fio, passaram: { bia: 4 } }, [ana, bia, cris]).map((bot) => bot.id), ['bia'], 'a pass past the message also covers it')
+  assert.deepEqual(passersOf({ fio }, [ana, bia]), [], 'an older group file has no passes')
+  assert.deepEqual([...passersOf({ fio: [{ seq: 1, de: 'ana', texto: 'x' }], passaram: { bia: 1 } }, [ana, bia])], [], 'no message of the person, no mark')
+})
+
 test('group bubbles: the chat\'s Markdown renderer when the screen lends it, with mentions in bold; plain text otherwise', () => {
   const load = (primitives, { component = true } = {}) => {
     const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }

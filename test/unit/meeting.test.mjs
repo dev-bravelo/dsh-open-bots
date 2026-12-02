@@ -331,6 +331,47 @@ test('from the group to the private chat: the subject, what the bot understood a
   }
 })
 
+test('a pass leaves a "read and passed" mark up to what the bot read; speaking clears it; leaving the group too', async () => {
+  const { meeting, rooms, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? PASS : '[passo] — nada novo a acrescentar.') })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: 'Oi' })
+    assert.equal((await meeting.turn(id, 'ana')).desfecho, 'passou')
+    assert.equal((await meeting.turn(id, 'bia')).desfecho, 'passou')
+    assert.deepEqual({ ...rooms.get(id).passaram }, { ana: 1, bia: 1 }, 'a plain pass and a pass with a note')
+    await rooms.post(id, { de: 'bia', texto: 'Mudei de ideia.' })
+    assert.deepEqual({ ...rooms.get(id).passaram }, { ana: 1 }, 'speaking clears the mark')
+    await meeting.setMembers(id, ['bia'])
+    assert.deepEqual({ ...rooms.get(id).passaram }, {}, 'a member who leaves takes its mark')
+  } finally {
+    done()
+  }
+})
+
+test("what a bot's own chat knows of its groups: recent groups it is in, newest first, a few short lines each", async () => {
+  const { meeting, rooms, shared, done } = setup()
+  try {
+    shared.roster.get = (id) => ({ ana: { id: 'ana', name: 'Ana' }, bia: { id: 'bia', name: 'Bia' }, cris: { id: 'cris', name: 'Cris' } })[id]
+    assert.equal(meeting.groupContextFor('ana'), '', 'no group, nothing')
+    const { id: time } = await rooms.create({ nome: 'Time', membros: ['ana', 'bia'] })
+    const { id: outro } = await rooms.create({ nome: 'Outro', membros: ['bia', 'cris'] })
+    for (let i = 1; i <= 8; i++) await rooms.post(time, { de: i % 2 ? USER : i === 4 ? 'ana' : 'bia', texto: i === 8 ? `longa ${'x'.repeat(500)}\nsegunda linha` : `fala ${i}` })
+    await rooms.post(outro, { de: USER, texto: 'só da Bia e da Cris' })
+    const text = meeting.groupContextFor('ana')
+    assert.match(text, /^Grupos em que você está:/)
+    assert.match(text, /- Grupo "Time" \(com o usuário e Bia\), última fala /)
+    assert.doesNotMatch(text, /Outro/, 'only groups the bot is in')
+    assert.equal((text.match(/^ {2}\[#\d+\]/gm) ?? []).length, 6, 'the last 6 lines')
+    assert.match(text, /\[#4\] Você: fala 4/, 'its own lines as "Você"')
+    assert.match(text, /\[#8\] Bia: longa x+…$/m, 'long lines on one line and cut')
+    assert.doesNotMatch(text, /segunda linha/)
+    // Nothing in the last 24 hours: nothing.
+    assert.equal(meeting.groupContextFor('ana', Date.now() + 25 * 3_600_000), '')
+  } finally {
+    done()
+  }
+})
+
 test('a reply without the transcript prefix the bot may copy; the rest untouched', () => {
   assert.equal(withoutEcho('[#4] Bia1416: Valeu, Assistente!', 'Bia1416'), 'Valeu, Assistente!')
   assert.equal(withoutEcho('Bia: Concordo.', 'Bia'), 'Concordo.')

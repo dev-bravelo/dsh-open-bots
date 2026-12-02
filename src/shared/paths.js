@@ -44,8 +44,10 @@ export function isInside(child, parent) {
 export const userProfilePath = (root) => path.join(root, 'usuario', 'perfil.md')
 export const userPersonaPath = (root) => path.join(root, 'usuario', 'persona.md')
 export const userRegistryPath = (root) => path.join(root, 'usuario', 'registro')
-/** Requests from one bot to another still running (messages.js). */
+/** Requests from one bot to another, format 1 (up to 0.5.9): read on the first run of format 2, then only its last number follows. */
 export const requestsPath = (root) => path.join(root, 'pedidos.json')
+/** The requests ledger (ledger.js): running and ended requests between bots, changed under the file's lock. */
+export const requestsV2Path = (root) => path.join(root, 'pedidos.v2.json')
 /** Rooms of bots (rooms.js): one file per room, with its members, its thread and each member's reading point. */
 export const roomsDir = (root) => path.join(root, 'salas')
 export const roomPath = (root, roomId) => path.join(root, 'salas', `${roomId}.json`)

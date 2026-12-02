@@ -6,6 +6,46 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`bot_send`: a request always gets its answer; a notice is only information.** Before, not waiting
+  (`esperar: false`) meant a one-way notice that entered the other bot's conversation with the person
+  and opened a turn there. Requests sent that way were worked on in that conversation and their answers
+  never went back to whoever asked.
+  - **Request (the default):** always a work conversation, a number and one outcome back.
+    `esperar: false` now only means "do not wait in my turn": a receipt at once, the answer later.
+  - **Notice (`tipo: "aviso"`):** recorded with a number and read by the other bot in its context the
+    next time it takes a step. It opens no work and no turn, so a notice never makes a bot act. Its
+    receipt tells the sender that nothing will be answered or done.
+  - **The request carries its number** in what the asked bot reads, the same number the asking bot got.
+- **The limit of talk between bots is counted, not guessed.** Before, a late answer counted as a hop and
+  a quick one did not, within a 10-minute window, so an ordinary review cycle could reach the limit.
+  - **Depth:** six, for a request made from inside a work conversation, as before.
+  - **With nobody watching:** six requests in turns the person did not ask for; then the bot is told to
+    stop and tell the person. The person speaking starts the count over.
+  - **The app's own limit of work conversations** ends the request as failed with a clear message.
+- **A bot sees what is running between bots.** Its own conversations now list, one line each, what it is
+  doing for other bots and what it asked and still waits for; before, asked about a request in progress,
+  it could not see it. In the bots list, a running request shows since when it runs.
+- **A late answer goes where the bot is.** When the conversation that asked is an earlier one of the bot
+  and is stopped, the answer enters the bot's current conversation; before, it woke the earlier one and
+  opened a turn there, where the person might not be looking.
+- **Requests between bots live in a ledger** (`pedidos.v2.json`), one record per request, changed under
+  the file's lock. Before, one process rewrote the whole file from its memory, so two processes on the
+  same data folder could overwrite each other and announce as lost a request that was running.
+  - **Recorded before it starts:** the number comes from the ledger, and "started" is written before the
+    work conversation is asked for. A request that cannot be recorded is not made.
+  - **After a restart, never run again by itself.** A request that had started and whose work
+    conversation is gone tells the asking bot that part of the work may be done, and to check before
+    asking again; one that never started says so. A work conversation still there answers with how its
+    last turn ended: a failed turn is a failure and a turn cut by the restart is an interruption, not
+    an answer.
+  - **One outcome, never two:** only the instance that ended a request tells whoever asked, also when
+    the plugin reloads in the middle of opening one.
+  - **Going back to 0.5.9 is safe for the numbering:** `pedidos.json` keeps following the last number,
+    and a copy of it is kept on the first run (`pedidos.json.antes-da-v2`). A request running at the
+    moment of going back gets its outcome only on the way forward.
+
 ### Fixed
 
 - **Only one bot takes a request to the private chat.** In real use, a request named one bot and two

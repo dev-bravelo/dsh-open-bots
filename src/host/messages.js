@@ -1,6 +1,6 @@
 // Bot talks to bot. All bots live in the same Harness process, so delivery is a direct call, with
 // no network.
-// - Asking (bot_send that waits) is a request with a number. It opens a work conversation of the
+// - Asking (bot_send, waiting or not) is a request with a number. It opens a work conversation of the
 //   asked bot for that one request: a child of the asking conversation, opened through the Harness's
 //   subagent path, that runs as the asked bot (roster.addWork) with its persona, memory, tools and
 //   model. The asked bot's own conversation with the person receives nothing, and the end is the
@@ -10,15 +10,22 @@
 //   wait, once, later, in the asking conversation. The wait applies only where the asking bot talks
 //   to the person; inside a work conversation the request is waited on to the end, because that
 //   conversation's final text is what goes back (otherwise a nested request would return a promise).
+//   Not waiting (`wait: false`) is still a request: a receipt at once, the outcome later. Before
+//   2026-12-02 it meant "a notice, no answer", and requests sent that way were answered nowhere.
 // - A work conversation has no deadline, but one with no activity for a long time is stopped.
-// - A one-way notice (no waiting, the introduction of a new bot) enters the target's own
-//   conversation as an agent message, through the official path (followup with createUserMessage
-//   and agent-message source, as the Harness teams package does).
-// - A chain has a hop limit, so two bots do not talk forever.
+// - A notice (`kind: 'aviso'`) is information: recorded in the ledger, it opens no work and no turn,
+//   and its target reads it in its context (failures.js) the next time it takes a step. It never
+//   makes the target act in its conversation with the person.
+// - The plugin's own messages to a bot (the introduction of a new bot, a failure told to the leader)
+//   enter the bot's conversation as an agent message and open a turn, through the official path
+//   (followup with createUserMessage and agent-message source, as the Harness teams package does).
+// - Two limits, both counted, never guessed from the clock: how deep a request made from inside a
+//   work conversation may go, and how many requests a bot makes in turns the person did not ask for.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { dataRoot, requestsPath } from '../shared/paths.js'
+import { dataRoot, requestsPath, requestsV2Path } from '../shared/paths.js'
 import { createFiles } from './files.js'
+import { createLedger, memoryFiles } from './ledger.js'
 import { liveAgent as wake } from './live.js'
 import { lastAsker } from './said.js'
 import { botSelection } from './selection.js'
@@ -31,14 +38,24 @@ export const WAIT_MS = 45_000
 /** A work conversation with no new record for this long is stopped. */
 export const IDLE_LIMIT_MS = 30 * 60_000
 const IDLE_CHECK_MS = 60_000
+/** How deep a chain of requests may go: a request made from inside a work conversation, and so on. */
 export const MAX_HOPS = 6
-/** After this long with no new message, the chain of one-way notices starts over from zero. */
-export const CHAIN_WINDOW_MS = 10 * 60_000
+/**
+ * How many requests a bot may make, in its conversation with the person, in turns the person did not
+ * ask for (opened by another bot's answer or by a plugin message). The person speaking starts over.
+ * Before, each late answer counted as a hop and a quick one did not, so the limit depended on how
+ * fast the other bot answered (2026-12-02: an ordinary review cycle reached 5 of 6).
+ */
+export const MAX_UNATTENDED = 6
 export const MESSAGE_LIMIT = 8000
+/** A notice is short: a longer text is a request, and is refused as a notice rather than cut. */
+export const NOTICE_LIMIT = 1500
 const SUMMARY_LIMIT = 120
-/** Ended requests kept for the screen, and for how long. */
-export const DONE_LIMIT = 150
-const DONE_DAYS = 14
+/** While requests run here, this instance says so in the ledger this often (ledger.js OWNER_STALE_MS). */
+const BEAT_MS = 30_000
+/** The ledger write that ends a request is tried this many times, this far apart. */
+const END_TRIES = 3
+const END_RETRY_MS = 400
 /** How much of a request and of its answer is kept, for the screen and for the bot's own conversation. */
 export const ANSWER_PREVIEW = 1500
 /** What a bot's own conversation remembers of the work it did for other bots: how many, how far back. */
@@ -75,13 +92,14 @@ const summaryOf = (body) => {
  * What the asked bot reads first in its work conversation. When it is already working on other
  * requests (busy: their number, who asked and the summary), it is told, so it can say a request
  * overlaps instead of doing the same work twice: requests run in parallel, never wait for each other.
+ * The number is the one the asking bot got, so both name the same request.
  */
-export function workPrompt(from, target, body, busy = []) {
+export function workPrompt(from, target, body, busy = [], number) {
   const already = busy.length
     ? `Você já está trabalhando, em outras conversas de trabalho, em: ${busy.map((item) => `#${item.number} para ${item.from} ("${item.summary}")`).join('; ')}. Se este pedido se sobrepõe a um desses, diga isso na resposta em vez de repetir o trabalho.`
     : ''
   return [
-    `Pedido de ${from.name} (bot) para você, ${target.name}:`,
+    `Pedido${number ? ` #${number}` : ''} de ${from.name} (bot) para você, ${target.name}:`,
     body,
     `Esta é uma conversa de trabalho só para este pedido; o usuário não a vê nem responde aqui, então não pergunte nada a ele: se faltar algo, diga na resposta. Use as suas ferramentas e o tempo que precisar. A sua resposta final aqui volta inteira para ${from.name}, uma vez só: responda nela, e não com bot_send. Não existe depois: não prometa avisar mais tarde.`,
     already,
@@ -105,45 +123,80 @@ export function outcomeOf(result, stopped) {
   return { outcome: 'falhou', answer: '', reason: [result?.stopReason ?? 'error', result?.diagnostic].filter(Boolean).join(': ') }
 }
 
-export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = IDLE_LIMIT_MS, idleCheckMs = IDLE_CHECK_MS, now = () => Date.now(), root, files = createFiles() } = {}) {
-  /** Hops of the chain of one-way notices that reached each conversation. */
-  const chains = new Map()
-  /** Requests still running, by number. */
+/**
+ * The outcome of a work conversation found still in the Harness after a restart, read from its log:
+ * how its last turn ended (dsh-agent-loop turn/end reason, the same in 0.2.1 to 0.2.3, as meeting.js
+ * reads it) and its last text. A partial text before an error is not an answer (review, 2026-12-02).
+ * A turn cut by a crash is closed by the Harness as "interrupted" when the conversation reopens, or
+ * is left open in the log: what was said before the cut is not the answer, and part of the work may
+ * be done. With no turn in the log at all, the last text stands.
+ */
+export function settledOutcome(work) {
+  const events = work?.session?.snapshotEvents?.() ?? []
+  const lastEnd = events.findLastIndex((event) => event?.type === 'turn/end')
+  const reason = events[lastEnd]?.data?.reason
+  const kind = reason?.kind
+  if (kind === 'interrupted' || events.findLastIndex((event) => event?.type === 'turn/start') > lastEnd) {
+    return { outcome: 'interrompida', answer: '', reason: 'a vez foi cortada por um reinício; parte do trabalho pode ter sido feita: confira o que ficou pronto antes de pedir de novo' }
+  }
+  if (kind === 'error') return { outcome: 'falhou', answer: '', reason: String(reason.error?.message ?? 'erro do modelo').slice(0, 300) }
+  if (kind === 'aborted') return { outcome: 'interrompida', answer: '', reason: 'a conversa de trabalho foi parada antes de terminar' }
+  if (kind && kind !== 'completed' && kind !== 'max-tokens') return { outcome: 'falhou', answer: '', reason: `a vez terminou como ${kind}` }
+  const last = events.findLast((event) => event?.type === 'assistant/message' && textOf(event.data?.message?.content))
+  return { outcome: 'respondida', answer: textOf(last?.data?.message?.content) }
+}
+
+export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = IDLE_LIMIT_MS, idleCheckMs = IDLE_CHECK_MS, beatMs = BEAT_MS, retryMs = END_RETRY_MS, now = () => Date.now(), root, files = createFiles() } = {}) {
+  /**
+   * For each conversation of a bot with the person: the requests made there in turns the person did
+   * not ask for (`count`), since the person last spoke (`spoken`, how many lines of the person the log
+   * had). Kept while the plugin runs: a restart starts the count over.
+   */
+  const unattended = new Map()
+  /** Requests this instance is running, by work conversation. One has its number once the ledger recorded it. */
   const requests = new Map()
   /** For each work conversation opened: the hops that opened it and who asked (small, kept while the plugin runs). */
   const openers = new Map()
-  let saving = Promise.resolve()
   const warn = shared.warn ?? (() => {})
-  const file = root ? requestsPath(root) : undefined
-  let lastNumber = 0
   /**
-   * Requests a previous run left running, read before anything is written over them, and kept in
-   * the file until they get their outcome (recover). A previous instance of this module, replaced
-   * while the plugin kept running, hands its running requests over through shared.
+   * Every request, running or ended, lives in the ledger (ledger.js): who asked whom, in which
+   * conversation and turn, its state, the outcome and the start of the answer. With no data folder
+   * (the tests) it is kept in memory.
    */
-  let previous = []
-  /**
-   * Requests that already ended, newest last, for the screen: who asked whom, in which conversation
-   * and turn, the outcome and the start of the answer (a few hundred, a few days).
-   */
-  let done = []
+  const ledger = createLedger({
+    file: root ? requestsV2Path(root) : 'pedidos.v2.json',
+    legacyFile: root ? requestsPath(root) : undefined,
+    files: root ? files : memoryFiles(),
+    now,
+    warn,
+  })
   let disposed = false
-  if (file) {
+  /** A ledger write that fails is warned and never takes a request down with it. */
+  const noted = (promise, what) =>
+    promise.catch((error) => {
+      warn(`o registro de pedidos entre bots não foi gravado (${what}): ${error?.message ?? error}`)
+      return undefined
+    })
+  /**
+   * The ledger, for what is read at every model step and by the screen (a bot's contexts, the board):
+   * a file that cannot be read now gives an empty one and a warning, never an error that would take
+   * the step down (the Harness does not catch an error of a context's text).
+   */
+  function readLedger() {
     try {
-      const data = JSON.parse(files.read(file) || '{}')
-      lastNumber = Number(data.ultimo) || 0
-      previous = Array.isArray(data.pendentes) ? data.pendentes : []
-      done = Array.isArray(data.feitos) ? data.feitos.filter((item) => item && typeof item === 'object') : []
-    } catch {
-      warn('o registro de pedidos entre bots estava ilegível e recomeçou')
+      return ledger.read()
+    } catch (error) {
+      warn(`o registro de pedidos entre bots não pôde ser lido agora: ${error?.message ?? error}`)
+      return { ultimo: 0, pendentes: [], feitos: [], avisos: [] }
     }
   }
-  const handedOver = Array.isArray(shared.messagesHandover) ? shared.messagesHandover : []
-  shared.messagesHandover = undefined
-  for (const item of handedOver) {
-    lastNumber = Math.max(lastNumber, Number(item.numero) || 0)
-    if (!previous.some((known) => known.numero === item.numero)) previous.push(item)
-  }
+  /** Requests taken over after a restart whose work conversation still runs, by number. */
+  const resumed = new Set()
+  // While requests run here, the ledger hears from this instance, so another one leaves them alone.
+  const beat = setInterval(() => {
+    if (requests.size || resumed.size) noted(ledger.beat(), 'presença')
+  }, beatMs)
+  beat.unref?.()
 
   const recordOf = (request) => ({
     numero: request.number,
@@ -157,41 +210,79 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     inicio: new Date(request.startedAt).toISOString(),
   })
 
-  /** An ended request joins the list the screen shows; the oldest leave past the limits. */
-  function remember(record) {
-    const horizon = now() - DONE_DAYS * 86_400_000
-    done = [...done.filter((item) => item.numero !== record.numero), record].filter((item) => Date.parse(item.fim) >= horizon).slice(-DONE_LIMIT)
+  /**
+   * A request ends in the ledger, once. Returns the record, or undefined when it had already ended
+   * (here or in another instance: whoever ended it tells whoever asked). A write that fails is tried
+   * again; if it keeps failing, the request stays as running in the ledger and `{ unsaved: true }`
+   * comes back, so whoever asked is told all the same: after a restart it may be told again, which
+   * is better than an answer lost in silence (review, 2026-12-02). The screen follows.
+   */
+  async function end(numero, estado, resposta) {
+    const fields = { estado, resposta: String(resposta ?? '').slice(0, ANSWER_PREVIEW), fim: new Date(now()).toISOString() }
+    let record
+    let failure
+    for (let attempt = 0; attempt < END_TRIES; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, retryMs))
+      try {
+        record = await ledger.finish(numero, fields)
+        failure = undefined
+        break
+      } catch (error) {
+        failure = error
+      }
+    }
+    if (failure) warn(`o fim do pedido #${numero} (${estado}) não foi gravado no registro: ${failure?.message ?? failure}. Depois de um reinício, ele pode ser avisado de novo.`)
     shared.pulse?.bump()
+    return failure ? { numero, unsaved: true } : record
   }
 
-  /** The requests still running go to disk, so a restart can tell whoever asked (messages after a restart: later). */
-  function persist() {
-    if (!file || disposed) return
-    const pending = [...previous, ...[...requests.values()].map(recordOf)]
-    const text = `${JSON.stringify({ ultimo: lastNumber, pendentes: pending, feitos: done }, null, 1)}\n`
-    // One write after the other: the last state is the one that stays.
-    saving = saving.then(() => files.write(file, text)).catch((error) => warn(`o registro de pedidos entre bots não foi gravado: ${error?.message ?? error}`))
-  }
+  /** What whoever asked reads when the outcome arrives after the asking turn. */
+  const outcomeBlocks = (outcome, targetName, numero, summary) =>
+    outcome.outcome === 'respondida'
+      ? [`Resposta de ${targetName} ao pedido #${numero} (bot):`, `Pedido: ${summary}`, outcome.answer || '(terminou sem responder em texto)']
+      : outcome.outcome === 'interrompida'
+        ? [`[Aviso do plugin] O pedido #${numero} a ${targetName} ("${summary}") foi interrompido: ${outcome.reason}.`]
+        : [`[Aviso do plugin] ${targetName} não conseguiu responder ao pedido #${numero} ("${summary}"). Motivo técnico: ${outcome.reason}`]
 
   /**
-   * Hops of the chain that led the conversation to this turn. In a work conversation, the hops that
-   * opened it. Elsewhere: if whoever asked for the turn was the person, and not another bot, the
-   * chain starts over from zero.
+   * The requests made in this conversation in turns the person did not ask for, this one included: 0
+   * when the person asked for the turn. Who asked is read from the log (said.js lastAsker: the last
+   * line that is the person's or a roster bot's, skipping the Harness's own blocks).
    */
-  function hopsFor(sessionId) {
-    const opener = openers.get(sessionId)
-    if (opener) return opener.hops
+  function unattendedFor(sessionId) {
     const events = ctx.agents.get(sessionId)?.session?.snapshotEvents?.() ?? []
-    if (lastAsker(events, shared.roster)?.by !== 'bot') return 0
-    const chain = chains.get(sessionId)
-    return chain && now() - chain.at < CHAIN_WINDOW_MS ? chain.hops : 0
+    // A work conversation of the ledger is a bot's too, also after a restart, when the roster no
+    // longer knows it: its answer never counts as the person speaking.
+    const { pendentes, feitos } = readLedger()
+    const roster = {
+      list: () => shared.roster.list?.() ?? [],
+      bySession: (id) => shared.roster.bySession?.(id) ?? ([...pendentes, ...feitos].some((item) => item.trabalho === id) ? {} : undefined),
+    }
+    // Who asked is who opened the turn, not the last line of the log: another bot's late answer enters
+    // a turn already running (steer), and must not turn the rest of the person's turn into "nobody
+    // watching" (review, 2026-12-02). The message that opens a turn is read in its first step and a
+    // steer in a later one (dsh-agent-loop, 0.2.1 to 0.2.3: turn/start, then step/start per step), so
+    // the log is read up to the second step of the last turn. With no turn in the log, all of it.
+    const turn = events.findLastIndex((event) => event?.type === 'turn/start')
+    let opening = events
+    if (turn >= 0) {
+      let steps = 0
+      const second = events.findIndex((event, index) => index > turn && event?.type === 'step/start' && ++steps === 2)
+      if (second >= 0) opening = events.slice(0, second)
+    }
+    if (lastAsker(opening, roster)?.by !== 'bot') return { alone: 0 }
+    // How many lines of the person the log has: one more means the person spoke, and the count starts
+    // over, whether or not the bot asked anything in that turn.
+    const spoken = events.reduce((lines, event) => lines + (lastAsker([event], roster)?.by === 'person' ? 1 : 0), 0)
+    const known = unattended.get(sessionId)
+    return { alone: (known?.spoken === spoken ? known.count : 0) + 1, spoken }
   }
 
   /**
    * Delivers text to a conversation as an agent message: in the turn running there, if the
    * conversation is busy (steer), else on its next turn; a stopped one is reopened.
    */
-  async function deliver(bot, blocks, { fromSessionId, hops, sessionId = bot.sessionId }) {
+  async function deliver(bot, blocks, { fromSessionId, sessionId = bot.sessionId }) {
     const agent = await wake(ctx, { ...bot, sessionId })
     // One text with line breaks: the Harness card shows separate text parts glued together (seen on 2026-12-01).
     const message = createUserMessage({
@@ -200,7 +291,6 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     })
     if (agent.status === 'running') agent.steer(message)
     else agent.followup(message)
-    chains.set(sessionId, { hops, at: now() })
   }
 
   /** Stops a work conversation from outside (the guard); its result then says why. */
@@ -242,16 +332,56 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     if (!parent) throw new Error('Esta conversa não está ativa agora.')
     const childId = randomUUID()
     // What the target is already doing for others: told in the prompt, so an overlap is said, not repeated.
-    const busy = [...requests.values()].filter((other) => other.target.id === target.id).map((other) => ({ number: other.number, from: other.from.name, summary: other.summary }))
+    const busy = [...requests.values()].filter((other) => other.target.id === target.id && other.number).map((other) => ({ number: other.number, from: other.from.name, summary: other.summary }))
     // The turn it was asked in: the screen shows the request at the end of that turn.
-    const request = { number: ++lastNumber, childId, from, target, sessionId, turn: currentTurn(parent), body, summary: summaryOf(body), hops, startedAt: now() }
+    const request = { number: undefined, childId, from, target, sessionId, turn: currentTurn(parent), body, summary: summaryOf(body), hops, startedAt: now() }
     shared.roster.addWork(childId, target.id)
     openers.set(childId, { hops, from: from.id })
     // Counted as running from now: the same request made again while this one opens is not opened twice.
-    requests.set(request.number, request)
+    requests.set(childId, request)
+    const undo = () => {
+      shared.roster.dropWork(childId)
+      openers.delete(childId)
+      requests.delete(childId)
+    }
+    // Recorded before the work conversation is born: the ledger gives the number, the same for every
+    // process on this data folder. A request that cannot be recorded is not made: nothing could
+    // promise its outcome after a restart.
+    let numbered
+    request.numbered = new Promise((resolve) => (numbered = resolve))
+    try {
+      const { numero: _none, ...fields } = recordOf(request)
+      request.number = (await ledger.create({ ...fields, mensagem: body.slice(0, ANSWER_PREVIEW) })).numero
+      numbered()
+    } catch (error) {
+      undo()
+      numbered()
+      throw new Error(`Não consegui registrar o pedido, então ele não foi feito: ${error?.message ?? error}. Tente de novo.`)
+    }
+    shared.pulse?.bump()
+    /** Given up before its work conversation is asked for: ended in the ledger, and the asking bot is told why. */
+    const giveUp = async (why, message) => {
+      undo()
+      await end(request.number, 'falhou', why)
+      throw new Error(message)
+    }
+    // This instance was replaced while the request was being opened: the next one may already have
+    // taken it from the ledger and given it as never started, or as lost. It is not started here, so
+    // it never gets two outcomes. Checked after every wait, up to the work conversation being asked for.
+    const replaced = async () => {
+      if (disposed) await giveUp('o plugin recarregou enquanto o pedido era aberto', `O plugin recarregou agora, e o pedido #${request.number} a ${target.name} não foi feito. Tente de novo.`)
+    }
+    await replaced()
     // The work conversation thinks as the asked bot does with the person: the model and reasoning level
     // its own chat uses now (selection.js), not only the model of its record.
     const model = (await botSelection(ctx, shared, target).catch(() => target.model)) ?? shared.model?.defaultSelection?.()
+    await replaced()
+    // "Started" is written before the work conversation is asked for: after a restart, a request
+    // still "criado" certainly did nothing, and one "iniciado" may have done part of the work. If it
+    // cannot be written, the work does not start: it would be taken, later, as never started.
+    const started = await noted(ledger.patch(request.number, { estado: 'iniciado' }), `início do pedido #${request.number}`)
+    await replaced()
+    if (!started) await giveUp('o início do pedido não pôde ser registrado', 'Não consegui registrar o início do pedido, então ele não foi feito. Tente de novo.')
     try {
       request.activation = await ctx.subagents.startActivation({
         provider: 'spawn',
@@ -259,7 +389,7 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         label: `#${request.number} · ${target.name}: ${request.summary.slice(0, 60)}`,
         childId,
         request: {
-          prompt: [{ type: 'text', text: workPrompt(from, target, body, busy) }],
+          prompt: [{ type: 'text', text: workPrompt(from, target, body, busy, request.number) }],
           parent,
           ...(model ? { agentOptions: toOptions(model) } : {}),
         },
@@ -267,15 +397,28 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         delivery: 'caller',
       })
     } catch (error) {
-      shared.roster.dropWork(childId)
-      openers.delete(childId)
-      requests.delete(request.number)
+      undo()
+      await end(request.number, 'falhou', `a conversa de trabalho não abriu: ${error?.message ?? error}`)
+      // The Harness's cap of live child conversations per tree (dsh-subagent, 8 by default, the same
+      // code in 0.2.1 to 0.2.3): it refuses, it does not queue. Whoever asked is told what to do.
+      if (error?.code === 'ACTIVATION_LIMIT_REACHED') {
+        throw new Error(`O pedido #${request.number} a ${target.name} não foi feito: o app chegou ao limite de conversas de trabalho abertas ao mesmo tempo. Espere uma resposta chegar e peça de novo.`)
+      }
       throw error
+    }
+    // Replaced while the work conversation was being born: the next instance may already have given
+    // the request as lost, so the work is stopped now. Left running, it would go on after whoever
+    // asked was told it was interrupted, and its answer would arrive on top of that (review, 2026-12-02).
+    if (disposed) {
+      undo()
+      await request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} não parou: ${error?.message ?? error}`))
+      await end(request.number, 'interrompida', 'o plugin recarregou enquanto a conversa de trabalho abria')
+      // The same words as the notice the next instance gives for a started request (recover), with the
+      // number: the asking bot may get both, and must read them as one outcome.
+      throw new Error(`O pedido #${request.number} a ${target.name} foi interrompido: o plugin recarregou enquanto a conversa de trabalho abria. Parte do trabalho pode ter sido feita: confira o que ficou pronto antes de pedir de novo.`)
     }
     // Stopped while it was being born (its bot deleted): it stops now, and its result says why.
     if (request.stopped) request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} não parou: ${error?.message ?? error}`))
-    persist()
-    shared.pulse?.bump()
     watch(request)
     // Settles once, whatever happens: the result, an error, or the guard.
     request.outcome = request.activation.result
@@ -283,32 +426,48 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         (result) => result,
         (error) => ({ stopReason: 'error', diagnostic: String(error?.message ?? error) }),
       )
-      .then((result) => {
+      .then(async (result) => {
         clearInterval(request.watch)
-        requests.delete(request.number)
+        requests.delete(childId)
         const outcome = outcomeOf(result, request.stopped)
-        remember({ ...recordOf(request), mensagem: request.body.slice(0, ANSWER_PREVIEW), estado: outcome.outcome, resposta: (outcome.answer || outcome.reason || '').slice(0, ANSWER_PREVIEW), fim: new Date(now()).toISOString() })
-        persist()
+        // Handed over to the instance that replaced this one: that one ends it in the ledger.
+        const record = request.handedOver ? undefined : await end(request.number, outcome.outcome, outcome.answer || outcome.reason)
         request.activation.dispose().catch((error) => warn(`a conversa de trabalho de ${target.name} terminou, mas não foi liberada: ${error?.message ?? error}`))
+        // Already ended by another instance, which took this one for gone (silent for too long) and told
+        // whoever asked: this one does not tell again, and inside the asking turn the tool says the
+        // same as that notice, never the answer on top of it (review, 2026-12-02).
+        if (!request.handedOver && !record) {
+          return { outcome: 'interrompida', answer: '', reason: 'o pedido já tinha sido encerrado por outra instância do app, que avisou esta conversa', elsewhere: true }
+        }
         return outcome
       })
     return request
   }
 
-  /** The late outcome, once, in the asking conversation; not if the asking bot was deleted meanwhile. */
+  /**
+   * Where a late outcome goes: the conversation that asked. Except when that one is an earlier
+   * conversation of the bot and is stopped: then the bot's current conversation, since waking the
+   * earlier one would open a whole turn where the person may not be looking (review, 2026-12-02; the
+   * same rule as the notices in failures.js). While the earlier one runs, the outcome enters it:
+   * moving it would break the work going on there. The outcome's text names the request, so it reads
+   * by itself. A conversation that is not the bot's with the person (a group one, after a restart)
+   * also gives way to the current one: a turn opened there would be outside the group's rounds.
+   */
+  function homeOf(bot, sessionId) {
+    const now = shared.roster?.get?.(bot.id) ?? bot
+    if (!now.sessionId || now.sessionId === sessionId) return sessionId
+    const earlier = Boolean(now.previousSessions?.includes(sessionId))
+    return earlier && ctx.agents.get(sessionId)?.status === 'running' ? sessionId : now.sessionId
+  }
+
+  /** The late outcome, once, in the asking conversation (homeOf); not if the asking bot was deleted meanwhile. */
   function deliverLater(request) {
     const { from, target, number, summary } = request
     request.outcome
       .then(async (outcome) => {
         // Handed over to the instance that replaced this one, which delivers it; or nobody to tell.
-        if (request.handedOver || !shared.roster?.get(from.id)) return
-        const blocks =
-          outcome.outcome === 'respondida'
-            ? [`Resposta de ${target.name} ao pedido #${number} (bot):`, `Pedido: ${summary}`, outcome.answer || '(terminou sem responder em texto)']
-            : outcome.outcome === 'interrompida'
-              ? [`[Aviso do plugin] O pedido #${number} a ${target.name} ("${summary}") foi interrompido: ${outcome.reason}.`]
-              : [`[Aviso do plugin] ${target.name} não conseguiu responder ao pedido #${number} ("${summary}"). Motivo técnico: ${outcome.reason}`]
-        await deliver(from, blocks, { fromSessionId: request.childId, hops: request.hops + 1, sessionId: request.sessionId })
+        if (request.handedOver || outcome.elsewhere || !shared.roster?.get(from.id)) return
+        await deliver(from, outcomeBlocks(outcome, target.name, number, summary), { fromSessionId: request.childId, sessionId: homeOf(from, request.sessionId) })
       })
       .catch((error) => warn(`a resposta de ${target.name} ao pedido #${number} não chegou: ${error?.message ?? error}`))
   }
@@ -317,12 +476,13 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     /**
      * One bot sends text to another. With wait, a request through a work conversation of the target:
      * the outcome comes back in the same turn, or, past the wait, a receipt now and the outcome later
-     * in the asking conversation (sessionId). Without wait, a one-way notice in the target's own
-     * conversation.
+     * in the asking conversation (sessionId). Without wait, the receipt at once. With kind "aviso", no
+     * request at all: a notice recorded for the target to read, which starts nothing there.
      */
-    async send(from, toName, text, { wait = true, sessionId = from.sessionId, signal } = {}) {
+    async send(from, toName, text, { wait = true, kind = 'pedido', sessionId = from.sessionId, signal } = {}) {
       const roster = shared.roster
       if (!roster) throw new Error('O cadastro de bots está indisponível agora.')
+      if (kind !== 'pedido' && kind !== 'aviso') throw new Error('Diga o tipo "pedido" ou "aviso".')
       const body = String(text ?? '').trim()
       if (!body) throw new Error('Diga o que mandar.')
       if (body.length > MESSAGE_LIMIT) throw new Error(`A mensagem passa de ${MESSAGE_LIMIT} caracteres. Resuma.`)
@@ -335,30 +495,65 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
       if (opener && opener.from === target.id) {
         throw new Error(`A sua resposta final nesta conversa já volta para ${target.name}. Responda aqui, sem bot_send.`)
       }
-      const hops = hopsFor(sessionId) + 1
-      if (hops > MAX_HOPS) {
-        throw new Error(`A corrente de mensagens entre bots passou de ${MAX_HOPS}. Pare aqui e responda ao usuário com o que já tem.`)
-      }
-      for (const [key, chain] of chains) if (now() - chain.at >= CHAIN_WINDOW_MS) chains.delete(key)
 
-      // A one-way notice brings no answer back: that would be a wasted turn.
-      if (!wait) {
-        if (!target.sessionId) throw new Error(`${target.name} ainda não tem conversa.`)
-        await deliver(target, [`Mensagem de ${from.name} (bot):`, body], { fromSessionId: sessionId, hops })
+      // A notice: recorded, with a number, for the target to read in its context. No work conversation
+      // and no turn there, so it starts nothing and counts for no limit.
+      if (kind === 'aviso') {
+        if (body.length > NOTICE_LIMIT) throw new Error(`Um aviso tem até ${NOTICE_LIMIT} caracteres. Resuma, ou mande como pedido se precisa que ${target.name} faça ou responda algo.`)
+        let record
+        try {
+          record = await ledger.notice({ de: from.id, para: target.id, texto: body, em: new Date(now()).toISOString() })
+        } catch (error) {
+          throw new Error(`Não consegui registrar o aviso, então ele não foi dado: ${error?.message ?? error}. Tente de novo.`)
+        }
+        shared.pulse?.bump()
         await shared.identity?.record?.(from.id, { kind: 'message', to: target.name, text: body.slice(0, 500) })?.catch(() => {})
-        return { outcome: 'entregue', target: target.name, answer: '' }
+        return { outcome: 'aviso', target: target.name, answer: '', number: record.numero }
       }
 
+      // How deep: a request made from inside a work conversation continues the chain that opened it.
+      const hops = (opener?.hops ?? 0) + 1
+      if (hops > MAX_HOPS) {
+        throw new Error(`A corrente de pedidos entre bots passou de ${MAX_HOPS}. Pare aqui e responda com o que já tem: a sua resposta final volta para quem pediu.`)
+      }
       // Inside a work conversation there is no receipt and no later delivery: its final text is what goes back.
       const inWork = Boolean(roster.isWork?.(sessionId))
       // The same request, still running, is not opened again: its outcome is already on the way (inside
       // a work conversation, the same outcome is waited on).
       const same = [...requests.values()].find((request) => request.sessionId === sessionId && request.target.id === target.id && request.body === body)
+      // Its number comes once the ledger recorded it.
+      if (same) await same.numbered
+      if (same && !same.number) throw new Error('Este mesmo pedido não pôde ser registrado agora há pouco. Tente de novo.')
       if (same && inWork && same.outcome) return { ...(await same.outcome), target: target.name, number: same.number }
       if (same) return { outcome: 'andamento', target: target.name, answer: '', number: same.number }
 
-      const request = await open(from, target, sessionId, body, hops)
+      // With nobody watching: in the bot's conversation with the person, requests made in turns the
+      // person did not ask for are counted, and past the cap the bot is told to stop and tell the person.
+      const { alone, spoken } = inWork ? { alone: 0 } : unattendedFor(sessionId)
+      if (alone > MAX_UNATTENDED) {
+        throw new Error(`Você já fez ${MAX_UNATTENDED} pedidos a outros bots sem o usuário falar nesta conversa. Pare aqui e conte a ele o que já tem e o que falta; quando ele responder, você pode pedir de novo. Não mande como aviso: aviso não é atendido.`)
+      }
+      // Its place is taken now, before any wait, so requests asked at the same moment are each counted;
+      // a request that is refused gives its place back.
+      if (!inWork) alone ? unattended.set(sessionId, { spoken, count: alone }) : unattended.delete(sessionId)
+      const giveBack = () => {
+        const counted = unattended.get(sessionId)
+        if (alone && counted?.spoken === spoken && counted.count > 0) counted.count -= 1
+      }
+      let request
+      try {
+        request = await open(from, target, sessionId, body, hops)
+      } catch (error) {
+        giveBack()
+        throw error
+      }
+
       await shared.identity?.record?.(from.id, { kind: 'message', to: target.name, text: body.slice(0, 500) })?.catch(() => {})
+      // Not waiting (only where the asking bot talks to the person): a receipt now, the outcome later.
+      if (!wait && !inWork) {
+        deliverLater(request)
+        return { outcome: 'recibo', target: target.name, answer: '', number: request.number }
+      }
       // Where the asking bot talks to the person, the wait is cut by its end, by the asking turn being
       // stopped, or by this module being replaced: then the outcome goes later, once, and is never lost.
       let cut
@@ -369,6 +564,9 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         signal?.addEventListener?.('abort', cut, { once: true })
         if (signal?.aborted) cut()
         request.cut = cut
+        // Replaced before this wait existed (dispose had nothing to cut): the next instance has the
+        // request and gives its outcome, so this turn gets the receipt, not the answer too.
+        if (request.handedOver) cut()
       }
       const finished = await Promise.race([request.outcome.then((outcome) => ({ outcome })), cutoff.then(() => undefined)])
       clearTimeout(timer)
@@ -378,53 +576,92 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
       return { outcome: 'recibo', target: target.name, answer: '', number: request.number }
     },
 
-    /** An agent message with no answer awaited, such as the introduction of a new bot. */
+    /**
+     * A message of the plugin itself to a bot, which opens a turn there: the introduction of a new
+     * bot, a failure told to the leader. Not for what one bot tells another: that is a notice.
+     */
     async notify(target, text, fromSessionId = target.sessionId) {
-      await deliver(target, [text], { fromSessionId, hops: hopsFor(target.sessionId) })
+      await deliver(target, [text], { fromSessionId })
+    },
+
+    /** The notices other bots left for this bot and it has not read yet, oldest first, with who sent each. */
+    noticesFor: (botId) =>
+      readLedger()
+        .avisos.filter((item) => item.para === botId)
+        .map(({ numero, de, texto, em }) => ({ numero, de: shared.roster?.get?.(de)?.name ?? 'um bot apagado', texto, em })),
+
+    /** The bot read these notices (failures.js, once it spoke after having them in its context). */
+    async noticesSeen(numeros) {
+      if (numeros?.length) await noted(ledger.clearNotices({ numeros }), 'avisos lidos')
     },
 
     /** Requests still running (for the tests). */
-    pending: () => [...requests.values()].map(({ number, from, target, summary, startedAt }) => ({ number, from: from.name, to: target.name, summary, startedAt })),
+    pending: () =>
+      [...requests.values()].filter((request) => request.number).map(({ number, from, target, summary, startedAt }) => ({ number, from: from.name, to: target.name, summary, startedAt })),
 
     /**
      * What the screen shows (docs/architecture.md, "Bot talks to bot"): the requests running and the
      * ones that ended lately, newest last. Who asked (de), from which conversation and turn, to whom
      * (para), the work conversation, the state and the start of the answer.
      */
-    board: () => [
-      // The screen gets the start of each text: the whole list goes again at every change of any bot.
-      ...done.map(({ numero, trabalho, de, conversa, turno, para, pedido, mensagem, estado, resposta, inicio, fim }) => ({
-        numero,
-        trabalho,
-        de,
-        conversa,
-        turno,
-        para,
-        pedido,
-        mensagem: preview(mensagem),
-        estado,
-        resposta: preview(resposta),
-        inicio,
-        fim,
-      })),
-      ...[...requests.values()].map((request) => {
-        const { numero, trabalho, de, conversa, turno, para, pedido, inicio } = recordOf(request)
-        return { numero, trabalho, de, conversa, turno, para, pedido, estado: 'andamento', inicio }
-      }),
-    ],
+    board() {
+      // From the ledger: also what another process on this data folder is running.
+      const { feitos, pendentes } = readLedger()
+      return [
+        // The screen gets the start of each text: the whole list goes again at every change of any bot.
+        ...feitos.map(({ numero, trabalho, de, conversa, turno, para, pedido, mensagem, estado, resposta, inicio, fim }) => ({
+          numero,
+          trabalho,
+          de,
+          conversa,
+          turno,
+          para,
+          pedido,
+          mensagem: preview(mensagem),
+          estado,
+          resposta: preview(resposta),
+          inicio,
+          fim,
+        })),
+        // Running, whatever its step in the ledger ("criado" or "iniciado"): one state for the screen.
+        ...pendentes.map(({ numero, trabalho, de, conversa, turno, para, pedido, inicio }) => ({ numero, trabalho, de, conversa, turno, para, pedido, estado: 'andamento', inicio })),
+      ]
+    },
 
     /**
      * What a bot's own conversation knows of the work it did for other bots in work conversations
      * (2026-12-01: without it, asked by the person, the bot did not know it had talked to another bot).
-     * Read each turn as a context, never as a message in the chat; it changes only when a request ends.
+     * Read each turn as a context, never as a message in the chat; it changes only when a request
+     * starts or ends. Two parts, each left out when empty (2026-12-02):
+     * - what is running now, one line each: what the bot is doing for others, and what it asked and
+     *   still waits for (before, asked by the person, the bot could not see a request in progress).
+     *   A request made from inside a work or group conversation is waited on there, so its line
+     *   promises no answer in a conversation with the person;
+     * - the work it did for other bots lately, with the request and its answer.
      */
     workContextFor(botId) {
       const horizon = now() - RECENT_WORK_HOURS * 3_600_000
-      const items = done.filter((item) => item.para === botId && Date.parse(item.fim) >= horizon).slice(-RECENT_WORK_LIMIT)
-      if (!items.length) return ''
+      const { pendentes, feitos } = readLedger()
       const nameOf = (id) => shared.roster?.get?.(id)?.name ?? 'um bot apagado'
       const clock = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
       const cut = (text) => (text.length > CONTEXT_ANSWER ? `${text.slice(0, CONTEXT_ANSWER - 1).trimEnd()}…` : text)
+      const parts = []
+
+      // Asked from inside a work conversation (one of the ledger) or a group one (the roster's).
+      const works = new Set([...pendentes, ...feitos].map((item) => item.trabalho))
+      const inside = (item) => works.has(item.conversa) || Boolean(shared.roster?.isWork?.(item.conversa))
+      const running = pendentes
+        .filter((item) => item.para === botId || item.de === botId)
+        .map((item) =>
+          item.para === botId
+            ? `- Você está respondendo ao pedido #${item.numero} de ${nameOf(item.de)}, numa conversa de trabalho separada desta, desde ${clock(item.inicio)}: ${item.pedido}`
+            : inside(item)
+              ? `- Você pediu a ${nameOf(item.para)} (pedido #${item.numero}), desde ${clock(item.inicio)}, de dentro de uma conversa de trabalho ou de grupo, que espera a resposta lá: ${item.pedido}`
+              : `- Você pediu a ${nameOf(item.para)} (pedido #${item.numero}), desde ${clock(item.inicio)}, e a resposta ainda não chegou; ela entra sozinha numa conversa sua com o usuário: ${item.pedido}`,
+        )
+      if (running.length) parts.push(['Pedidos entre bots em andamento agora (o usuário os vê na tela):', ...running].join('\n'))
+
+      const items = feitos.filter((item) => item.para === botId && Date.parse(item.fim) >= horizon).slice(-RECENT_WORK_LIMIT)
       const lines = items.map((item) => {
         const asked = String(item.mensagem || item.pedido || '').trim()
         const answer = String(item.resposta || '').trim()
@@ -432,14 +669,15 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
           item.estado === 'respondida' ? `Sua resposta: ${cut(answer) || '(sem texto)'}` : `Não terminou (${item.estado}${answer ? `: ${cut(answer)}` : ''}).`
         return `- Pedido #${item.numero} de ${nameOf(item.de)}, ${clock(item.fim)}:\n  ${cut(asked).replace(/\n/g, '\n  ')}\n  ${result.replace(/\n/g, '\n  ')}`
       })
-      return [
-        'Trabalho que você fez para outros bots, em conversas de trabalho separadas desta (o usuário vê esses pedidos na tela e pode perguntar; foi você quem fez):',
-        ...lines,
-      ].join('\n')
+      if (lines.length) {
+        parts.push(['Trabalho que você fez para outros bots, em conversas de trabalho separadas desta (o usuário vê esses pedidos na tela e pode perguntar; foi você quem fez):', ...lines].join('\n'))
+      }
+      return parts.join('\n\n')
     },
 
-    /** A deleted bot: the requests it made or was asked are interrupted. */
+    /** A deleted bot: the requests it made or was asked are interrupted, and the notices to it or from it leave. */
     forgetBot(botId) {
+      if (readLedger().avisos.some((item) => item.para === botId || item.de === botId)) noted(ledger.clearNotices({ bot: botId }), 'avisos de um bot apagado')
       for (const request of requests.values()) {
         if (request.target.id === botId) stop(request, `${request.target.name} foi apagado`)
         else if (request.from.id === botId) stop(request, `${request.from.name} foi apagado`)
@@ -447,47 +685,60 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
     },
 
     /**
-     * After a restart (of the app or of the plugin): each request a previous run left running gets
-     * its one outcome. A work conversation still in the Harness runs as its bot again, and its last
-     * text goes back once it stops; one that is gone becomes a "lost" notice. Only to a conversation
-     * that is still one of a bot's: a work conversation that asked is gone with the previous run.
+     * After a restart (of the app or of the plugin): each request left running, by a previous run or
+     * by the instance this one replaced, ends once in the ledger. Never run again by itself: a request
+     * that had started may have done part of its work.
+     * - Its work conversation is still in the Harness: it runs as its bot again, and its outcome is
+     *   how its last turn ended, with its last text.
+     * - It is gone: the request is lost. Whoever asked is told whether it had started.
+     * Whoever asked (the bot the ledger names) is told while it exists, in the conversation homeOf
+     * gives. A request asked from inside a work conversation of the ledger ends with no notice: while
+     * that conversation lives, its own turn is waiting for the answer; after a restart it is gone,
+     * and its own request tells whoever asked for it. A group conversation has no request behind it,
+     * so a request made there is told, in the bot's own conversation (review, 2026-12-02: it ended
+     * with no outcome at all).
      */
     async recover() {
-      const left = previous
-      previous = []
-      if (!left.length) return
-      persist()
+      const left = (await noted(ledger.adopt(), 'retomada')) ?? []
+      const known = readLedger()
+      const works = new Set([...known.pendentes, ...known.feitos, ...left].map((item) => item.trabalho))
       for (const item of left) {
         try {
-          const asker = shared.roster.bySession(item.conversa)
           const target = shared.roster.get(item.para)
-          // A request asked from inside a work conversation answers in that conversation's turn, not later.
-          if (!asker || asker.id !== item.de || shared.roster.isWork?.(item.conversa)) continue
-          const label = `#${item.numero} a ${target?.name ?? 'um bot apagado'} ("${item.pedido}")`
-          const work = target ? ctx.agents.get(item.trabalho) : undefined
-          const ended = (estado, resposta) => {
-            remember({ ...item, estado, resposta: String(resposta ?? '').slice(0, ANSWER_PREVIEW), fim: new Date(now()).toISOString() })
-            persist()
+          const quiet = works.has(item.conversa)
+          /** Only the instance that ended it in the ledger tells: one outcome, never two. Not a bot deleted meanwhile. */
+          const tell = async (record, blocks) => {
+            const asker = shared.roster.get(item.de)
+            if (record && !quiet && asker) await deliver(asker, blocks, { fromSessionId: item.trabalho, sessionId: homeOf(asker, item.conversa) })
           }
+          const work = target ? ctx.agents.get(item.trabalho) : undefined
           if (!work) {
-            ended('perdido', 'o app ou o plugin reiniciou antes da resposta')
-            await deliver(asker, [`[Aviso do plugin] O pedido ${label} se perdeu: o app ou o plugin reiniciou antes da resposta. Se ainda precisar, peça de novo.`], { fromSessionId: item.trabalho, hops: 1, sessionId: item.conversa })
+            const label = `#${item.numero} a ${target?.name ?? 'um bot apagado'} ("${item.pedido}")`
+            const started = item.estado !== 'criado'
+            const record = await end(item.numero, 'perdido', started ? 'o app ou o plugin reiniciou antes da resposta; parte do trabalho pode ter sido feita' : 'o app ou o plugin reiniciou antes de o trabalho começar')
+            await tell(record, [
+              started
+                ? `[Aviso do plugin] O pedido ${label} foi interrompido: o app ou o plugin reiniciou antes da resposta. Parte do trabalho pode ter sido feita: confira o que ficou pronto antes de pedir de novo.`
+                : `[Aviso do plugin] O pedido ${label} não chegou a começar: o app ou o plugin reiniciou antes. Se ainda precisar, peça de novo.`,
+            ])
             continue
           }
           shared.roster.addWork(item.trabalho, target.id)
           // Its chain and who asked count again: a request from it continues the hops, and asking back is refused.
           openers.set(item.trabalho, { hops: Number(item.saltos) || 1, from: item.de })
           shared.scopes?.attach?.(work)
+          resumed.add(item.numero)
           work
             .whenIdle()
-            .then(() => {
-              const events = work.session?.snapshotEvents?.() ?? []
-              const last = [...events].reverse().find((event) => event?.type === 'assistant/message' && textOf(event.data?.message?.content))
-              const answer = textOf(last?.data?.message?.content)
-              ended('respondida', answer)
-              return deliver(asker, [`Resposta de ${target.name} ao pedido #${item.numero} (bot):`, `Pedido: ${item.pedido}`, answer || '(terminou sem responder em texto)'], { fromSessionId: item.trabalho, hops: 1, sessionId: item.conversa })
+            .then(async () => {
+              // Replaced meanwhile: the next instance took the request from the ledger and ends it.
+              if (disposed) return
+              const outcome = settledOutcome(work)
+              const record = await end(item.numero, outcome.outcome, outcome.answer || outcome.reason)
+              await tell(record, outcomeBlocks(outcome, target.name, item.numero, item.pedido))
             })
             .catch((error) => warn(`a resposta ao pedido #${item.numero} não chegou depois do reinício: ${error?.message ?? error}`))
+            .finally(() => resumed.delete(item.numero))
         } catch (error) {
           warn(`o pedido #${item.numero} ficou sem aviso depois do reinício: ${error?.message ?? error}`)
         }
@@ -496,20 +747,22 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
 
     /**
      * This instance is being replaced while the plugin keeps running (a service it uses reloaded):
-     * it stops writing and guarding, and hands its running requests over to the next instance, which
-     * gives each one its single outcome. A wait where the asking bot talks to the person is cut
-     * (receipt); inside a work conversation the wait goes on, since that turn returns the answer.
+     * it stops guarding and leaves its running requests to the next instance, which takes them from
+     * the ledger (recover), ends each one there and gives it its single outcome. Nothing is handed
+     * over in memory: a reload of the whole plugin would lose it. A wait where the asking bot talks
+     * to the person is cut (receipt); inside a work conversation the wait goes on, since that turn
+     * returns the answer.
      */
     dispose() {
       if (disposed) return
-      const handover = []
+      clearInterval(beat)
       for (const request of requests.values()) {
+        // Not recorded yet: open() gives it up as soon as the ledger answers.
+        if (!request.number) continue
         clearInterval(request.watch)
         request.handedOver = true
         request.cut?.()
-        handover.push(recordOf(request))
       }
-      shared.messagesHandover = [...previous, ...handover]
       disposed = true
     },
   }

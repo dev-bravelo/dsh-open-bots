@@ -854,10 +854,20 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       const requests = state.requests ?? []
       const nameOf = (id) => (state.bots ?? []).find((other) => other.id === id)?.name ?? 'outro bot'
       const running = requests.filter((request) => request.estado === 'andamento')
+      // Since when it runs, so a request that is stuck shows (2026-12-02). A fixed time, with the day
+      // when it is not today's: this list draws again only when something changes, and "12 minutes
+      // ago" would freeze exactly on a stuck request (review, 2026-12-02).
+      const since = (request) => {
+        const at = new Date(request.inicio)
+        if (Number.isNaN(at.getTime())) return ''
+        const clock = at.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+        const sameDay = at.toDateString() === new Date(now).toDateString()
+        return ` · desde ${sameDay ? clock : `${at.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${clock}`}`
+      }
       const answering = running.find((request) => request.para === bot.id)
-      if (answering) return { live: true, text: `Respondendo a ${nameOf(answering.de)}…` }
+      if (answering) return { live: true, text: `Respondendo a ${nameOf(answering.de)}…${since(answering)}` }
       const waiting = running.find((request) => request.de === bot.id)
-      if (waiting) return { live: true, text: `Esperando ${nameOf(waiting.para)}…` }
+      if (waiting) return { live: true, text: `Esperando ${nameOf(waiting.para)}…${since(waiting)}` }
       // Working in a group, in its group conversation (2026-12-01: in the Grok the bot shows as working
       // wherever the work is; here the column looked at its own chat only).
       const room = groupWorkOf(bot, state)
@@ -1912,7 +1922,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       if (request.estado === 'andamento') return `Mandando mensagem a ${name}…`
       if (request.estado === 'respondida') return `${name} respondeu`
       if (request.estado === 'falhou') return `${name} não conseguiu responder`
-      if (request.estado === 'perdido') return `O pedido a ${name} se perdeu`
+      if (request.estado === 'perdido') return `O pedido a ${name} foi interrompido por um reinício`
       return `O pedido a ${name} foi interrompido`
     }
 
@@ -2042,6 +2052,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       if (block?.isError) return `A mensagem a ${name} não foi`
       if (/^Resposta de |terminou o pedido #\d+ sem responder/.test(text)) return `${name} respondeu`
       if (/^Pedido #\d+ entregue|ainda está em andamento/.test(text)) return `Mensagem a ${name} · resposta a caminho`
+      if (/^Aviso #\d+ registrado/.test(text)) return `Aviso deixado para ${name}`
+      // The result of before notices were recorded (up to 0.5.9), still in older conversations.
       if (/^Entregue a /.test(text)) return `Aviso entregue a ${name}`
       if (/não conseguiu|interrompido/.test(text)) return `${name} não conseguiu responder`
       return `Mensagem a ${name}`

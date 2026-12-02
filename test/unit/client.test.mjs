@@ -73,7 +73,16 @@ test('the conversation between bots in the list: answering and waiting live, the
   assert.equal(activityOf(bots[0], inGroup, now), null, 'only the one in a turn')
   assert.equal(exchangeText({ estado: 'andamento' }, 'Bia'), 'Mandando mensagem a Bia…')
   assert.equal(exchangeText({ estado: 'respondida' }, 'Bia'), 'Bia respondeu')
-  assert.equal(exchangeText({ estado: 'perdido' }, 'Bia'), 'O pedido a Bia se perdeu')
+  assert.equal(exchangeText({ estado: 'perdido' }, 'Bia'), 'O pedido a Bia foi interrompido por um reinício')
+  assert.equal(exchangeText({ estado: 'interrompida' }, 'Bia'), 'O pedido a Bia foi interrompido')
+  // Since when a request runs, as a fixed time: a stuck one shows, and the words do not go stale on a
+  // screen that only draws again when something changes (a "12 minutes ago" would freeze).
+  const since = (inicio) => ({ bots, requests: [{ numero: 1, de: 'ana', para: 'bia', estado: 'andamento', inicio }] })
+  const clock = (iso) => new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+  assert.equal(activityOf(bots[1], since('2026-12-01T19:48:00Z'), now).text, `Respondendo a Ana… · desde ${clock('2026-12-01T19:48:00Z')}`)
+  assert.equal(activityOf(bots[1], since('2026-12-01T19:48:00Z'), now + 3600_000).text, activityOf(bots[1], since('2026-12-01T19:48:00Z'), now).text, 'the same words an hour later')
+  assert.equal(activityOf(bots[0], since('2026-11-29T12:00:00Z'), now).text, `Esperando Bia… · desde 29/11 ${clock('2026-11-29T12:00:00Z')}`)
+  assert.equal(activityOf(bots[0], { bots, requests: [{ numero: 1, de: 'ana', para: 'bia', estado: 'andamento' }] }, now).text, 'Esperando Bia…', 'a record with no start')
 })
 
 test('the bot_send call in the steps, in words: by stage and by what came back; arguments from the view or the raw JSON', () => {
@@ -82,7 +91,8 @@ test('the bot_send call in the steps, in words: by stage and by what came back; 
   assert.equal(sendRowText('preparing', {}, 'Bia'), 'Mandando mensagem a Bia…')
   assert.equal(sendRowText('result', result('Resposta de Bia (pedido #2):\nAzul.'), 'Bia'), 'Bia respondeu')
   assert.equal(sendRowText('result', result('Pedido #3 entregue a Bia, que ainda está trabalhando.'), 'Bia'), 'Mensagem a Bia · resposta a caminho')
-  assert.equal(sendRowText('result', result('Entregue a Bia. A resposta, se houver, chega nesta conversa.'), 'Bia'), 'Aviso entregue a Bia')
+  assert.equal(sendRowText('result', result('Entregue a Bia. A resposta, se houver, chega nesta conversa.'), 'Bia'), 'Aviso entregue a Bia', 'a result of before the notices were recorded, still in old conversations')
+  assert.equal(sendRowText('result', result('Aviso #5 registrado para Bia. Ele lê na próxima vez que for responder ao usuário; não haverá resposta nem ação por causa do aviso.'), 'Bia'), 'Aviso deixado para Bia')
   assert.equal(sendRowText('result', result('Bia não conseguiu responder (motivo técnico: x).'), 'Bia'), 'Bia não conseguiu responder')
   assert.equal(sendRowText('result', result('O pedido #4 a Bia ainda está em andamento; a resposta entra sozinha nesta conversa.'), 'Bia'), 'Mensagem a Bia · resposta a caminho')
   assert.equal(sendRowText('result', result('Bia terminou o pedido #2 sem responder em texto.'), 'Bia'), 'Bia respondeu')

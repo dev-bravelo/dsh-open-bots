@@ -290,12 +290,18 @@ export function botUndo(shared) {
   })
 }
 
-/** Sends a message to another bot and, by default, waits for the reply. */
+/**
+ * Talks to another bot: a request, which always gets its answer back (waiting for it in the turn or
+ * not), or a notice, which is information and starts nothing. The two were one option before
+ * ("esperar: false" meant a notice), and requests sent without waiting were answered nowhere (2026-12-02).
+ */
 export function botSend(shared) {
   return defineTool({
     name: 'bot_send',
     description: [
-      'Manda uma mensagem a outro bot, pelo nome, e espera a resposta dele, que volta aqui. Use quando o usuário pedir para falar com outro bot ou quando outro bot souber responder melhor. Não mande para si mesmo.',
+      'Fala com outro bot, pelo nome. Use quando o usuário pedir para falar com outro bot ou quando outro bot souber responder melhor. Não mande para si mesmo. Há dois tipos:',
+      '- pedido (padrão): o outro bot trabalha nisso e a resposta dele volta aqui, sempre, uma vez só. Use sempre que precisar que ele responda ou faça algo. Por padrão você espera a resposta na sua vez; com esperar: false, no seu chat com o usuário, você recebe um recibo com o número e a resposta entra depois nesta conversa.',
+      '- aviso (tipo: "aviso"): só informação. Ele lê na próxima vez que for responder ao usuário, e não responde nem age por causa do aviso. Nunca use aviso para pedir algo.',
       'O outro bot não vê esta conversa: num pedido de trabalho, escreva a mensagem nestes blocos, nesta ordem, omitindo o que não houver:',
       'OBJETIVO: o que você precisa, em uma ou duas linhas.',
       'CONTEXTO: o que já foi feito, decidido ou descartado.',
@@ -306,14 +312,19 @@ export function botSend(shared) {
     parameters: {
       para: { type: 'string', required: true, description: 'Nome do bot que vai receber.' },
       mensagem: { type: 'string', required: true, description: 'O que dizer ou perguntar, completo, porque o outro bot não vê esta conversa (num pedido de trabalho, nos blocos da descrição).' },
-      esperar: { type: 'boolean', description: 'Esperar a resposta (padrão). Falso só para avisos que não pedem resposta.' },
+      tipo: { type: 'string', description: '"pedido" (padrão: ele responde ou faz, e a resposta volta) ou "aviso" (só informação, sem resposta nem ação).' },
+      esperar: { type: 'boolean', description: 'Só para pedido. Falso: não espere a resposta na sua vez; você recebe um recibo e ela entra depois nesta conversa. Só no seu chat com o usuário: em conversa de trabalho ou de grupo o pedido é sempre esperado. Padrão: esperar.' },
     },
     output: text,
     async execute(args, exec) {
       const bot = callerOf(shared, exec)
       if (!shared.messages) throw new Error('As mensagens entre bots estão indisponíveis agora. Tente de novo em instantes.')
+      const kind = String(args.tipo ?? '').trim().toLowerCase() || 'pedido'
       // The asking conversation, not the bot's record: it may be an earlier conversation or a work conversation.
-      const result = await shared.messages.send(bot, args.para, args.mensagem, { wait: args.esperar !== false, sessionId: exec.agent.id, signal: exec.signal })
+      const result = await shared.messages.send(bot, args.para, args.mensagem, { wait: args.esperar !== false, kind, sessionId: exec.agent.id, signal: exec.signal })
+      if (result.outcome === 'aviso') {
+        return `Aviso #${result.number} registrado para ${result.target}. Ele lê na próxima vez que for responder ao usuário; não haverá resposta nem ação por causa do aviso. Se você precisava que ${result.target} fizesse ou respondesse algo, mande como pedido (sem tipo "aviso").`
+      }
       if (result.outcome === 'respondida') return result.answer ? `Resposta de ${result.target} (pedido #${result.number}):
 ${result.answer}` : `${result.target} terminou o pedido #${result.number} sem responder em texto.`
       if (result.outcome === 'recibo') {
@@ -328,7 +339,7 @@ ${result.answer}` : `${result.target} terminou o pedido #${result.number} sem re
       if (result.outcome === 'interrompida') {
         return `O pedido a ${result.target} foi interrompido (${result.reason}). Se o usuário estiver esperando, explique em palavras simples e siga sem essa resposta.`
       }
-      return `Entregue a ${result.target}. A resposta, se houver, chega nesta conversa.`
+      throw new Error(`O pedido a ${result.target} terminou de um jeito que eu não reconheço (${result.outcome}).`)
     },
   })
 }

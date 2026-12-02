@@ -6,6 +6,25 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-01
+
+The person: while bots work in a group, their own windows show nothing; in the Grok they show as
+working. Approved by the person on screenshots. Checked by unit tests (406, three times in a row), by
+the runtime tests on DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3, and on `dsh web` 0.2.2: with a
+bot in a turn in a group, the column read "Trabalhando no grupo Pesquisa…", the bot's chat header
+showed the mark, and a click opened that group.
+
+### Added
+
+- **A bot working in a group shows as working.** In the bots column its line reads "Trabalhando no
+  grupo X…". In the header of its own chat, a mark with the same words opens the group with a click.
+  Its group conversation is a separate one, so its own chat stays idle in the Harness.
+
+### Fixed
+
+- Two group tests assumed which bot finishes first; under load the order changed. They now check what
+  matters: a message reaches the bot in this pass or stays new for the next one, never neither.
+
 ## [0.5.4] - 2026-12-01
 
 The person, after a research request on the Desktop: one bot worked for 85 seconds while the other

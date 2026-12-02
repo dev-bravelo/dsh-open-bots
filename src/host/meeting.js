@@ -370,7 +370,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     const heard = fresh.length ? fresh : items
     const state = { agent, delivered: heard.at(-1).seq, name: bot.name, baseline }
     activeOf(roomId).set(botId, state)
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: turnPrompt(rooms.get(roomId) ?? room, bot, heard, nameOf, { closing, first }) }], source: { kind: 'agent-message', form: 'relay' } }))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: turnPrompt(rooms.get(roomId) ?? room, bot, heard, nameOf, { closing, first: typeof first === 'function' ? first() : first }) }], source: { kind: 'agent-message', form: 'relay' } }))
     await rooms.markRead(roomId, botId, state.delivered)
     let answer
     try {
@@ -500,13 +500,17 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     // to read, and nobody would own the answer.
     const order = queueFor(room)
     const author = room.fio.find((message) => message.seq === triggers.get(roomId))?.de
-    // Nor a bot that posted from its chat while this talk was going: the question is its own.
-    const asked = askedDuring.get(roomId) ?? new Set()
-    const first = order.find((id) => id !== author && !asked.has(id)) ?? order.find((id) => id !== author)
+    // Nor a bot that posted from its chat while this talk was going: the question is its own. Chosen when
+    // each turn is asked for, since a turn may start after such a post.
+    const opener = () => {
+      const asked = askedDuring.get(roomId) ?? new Set()
+      return order.find((id) => id !== author && !asked.has(id)) ?? order.find((id) => id !== author)
+    }
+    const first = opener()
     const outcomes = new Map()
     await Promise.all(
       order.map((botId) =>
-        turn(roomId, botId, { closing, first })
+        turn(roomId, botId, { closing, first: opener })
           .catch((error) => ({ desfecho: 'falhou', bot: shared.roster.get(botId)?.name ?? botId, motivo: error?.message ?? String(error) }))
           .then((result) => {
             outcomes.set(botId, result)

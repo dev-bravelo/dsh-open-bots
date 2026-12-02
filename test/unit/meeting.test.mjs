@@ -217,7 +217,8 @@ test('a pass with a note posts nothing and goes to the log; the opener is never 
     const from = during.prompts.length
     release()
     for (let i = 0; i < 200 && during.meeting.busy(id); i++) await new Promise((resolve) => setTimeout(resolve, 10))
-    const later = during.prompts.slice(from)
+    // Every turn that already carries Bia's question (a late first-pass turn included) names another opener.
+    const later = during.prompts.slice(from).filter((p) => p.text.includes('prazo do fornecedor'))
     assert.ok(later.length > 0, 'a second pass ran')
     assert.ok(later.every((p) => !/quem responde completo é Bia/.test(p.text)), 'nobody is told Bia opens')
     assert.ok(later.filter((p) => p.text.includes('Você é Bia')).every((p) => !p.text.includes('é você quem responde completo')), 'Bia is not told to answer her own question')

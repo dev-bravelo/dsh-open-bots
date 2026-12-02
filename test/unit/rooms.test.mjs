@@ -133,6 +133,9 @@ test('list by latest activity, rename, a deleted bot leaves its rooms, remove', 
     assert.equal(await rooms.remove(b.id), true)
     assert.equal(rooms.get(b.id), undefined)
     assert.equal(await rooms.remove(b.id), false)
+    // A message for a deleted group finds no group and never brings it back.
+    await assert.rejects(rooms.post(b.id, { de: USER, texto: 'ainda aí?' }), /Não há esse grupo/)
+    assert.equal(rooms.get(b.id), undefined)
   } finally {
     done()
   }
@@ -146,7 +149,10 @@ test('an id that is not a plain name reaches no file, and an unreadable room fil
     assert.equal(await rooms.remove('../x'), false)
     mkdirSync(path.join(root, 'salas'), { recursive: true })
     writeFileSync(path.join(root, 'salas', 'quebrada.json'), '{ isto não é json')
+    // Valid JSON with the wrong shape is no group either, and does not take the list down.
+    writeFileSync(path.join(root, 'salas', 'torta.json'), JSON.stringify({ id: 'torta', fio: [] }))
     assert.equal(rooms.get('quebrada'), undefined)
+    assert.equal(rooms.get('torta'), undefined)
     assert.deepEqual(rooms.list(), [])
     await assert.rejects(rooms.post('quebrada', { de: USER, texto: 'x' }), /Não há esse grupo/)
   } finally {

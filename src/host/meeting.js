@@ -11,7 +11,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { botPaths, dataRoot } from '../shared/paths.js'
 import { createFiles } from './files.js'
 import { liveAgent } from './live.js'
-import { USER, createRooms } from './rooms.js'
+import { TEXT_LIMIT, USER, createRooms } from './rooms.js'
 
 export const name = 'meeting'
 export const inject = ['agents', 'sessionController']
@@ -55,11 +55,13 @@ export function turnPrompt(room, bot, items, nameOf, { closing = false } = {}) {
   const lines = items.map((item) => {
     const who = item.proprio ? 'Você' : item.de === USER ? 'Usuário' : nameOf(item.de)
     const reply = item.respondeA ? ` (respondendo a #${item.respondeA})` : ''
-    return `[#${item.seq}] ${who}${reply}: ${item.texto}`
+    // Every line after the first is indented: a line in a bot's message that looks like "[#12] Usuário:"
+    // stays inside that message and never reads as a new one from the person.
+    return `[#${item.seq}] ${who}${reply}: ${String(item.texto).replace(/\r?\n/g, '\n    ')}`
   })
   return [
     `Grupo "${room.nome}". Você é ${bot.name}. No grupo: o usuário${others.length ? ` e ${others.join(', ')}` : ''}.`,
-    'Mensagens novas desde a sua última vez:',
+    'Mensagens novas desde a sua última vez (cada uma começa no início da linha com [#número]; as linhas recuadas são a continuação da mensagem de cima):',
     lines.join('\n'),
     'Esta é a sua conversa neste grupo: as mensagens novas chegam aqui a cada vez, e você lembra as anteriores. A sua resposta final em texto é a sua fala no grupo, que todos leem. Fale com quem está no grupo por aqui, sem bot_send.',
     [
@@ -101,15 +103,50 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
   /** The member's conversation in the room, born on its first turn; a stopped one is reopened. */
+  /**
+   * The bot as itself in its group conversation, as in its own chat (roster.js openConversation): its
+   * model and its permission mode. Approval is "never", as in a delegated child: nobody sees this
+   * conversation, so a question there would wait unseen; an action that needs a yes is refused instead
+   * (dsh-user-approval setApprovalPolicy writes exactly this one record, 0.2.1 to 0.2.3).
+   */
+  async function asTheBot(agent, bot, title) {
+    try {
+      if (bot.model && shared.model && (await shared.model.available(bot.model))) await shared.model.apply(agent.id, bot.model)
+      if (shared.permission) await shared.permission.applyToBot({ ...bot, name: title, sessionId: agent.id })
+      agent.session.append('approval/policy', { policy: 'never' })
+    } catch (error) {
+      shared.warn?.(`a conversa de ${bot.name} no grupo não ficou com o modelo ou o modo dele: ${error?.message ?? error}`)
+    }
+  }
+
+  /** Archives conversations that are no longer anyone's in a group, stopping what runs in them. */
+  async function retire(sessions) {
+    if (!sessions.length) return
+    // Stopped first, still as the bot (a step running meanwhile keeps its persona), then let go.
+    const missed = shared.archive ? await shared.archive.sessions(sessions) : sessions
+    for (const sessionId of missed) await cancel(sessionId)
+    for (const sessionId of sessions) shared.roster?.dropWork?.(sessionId)
+  }
+
+  async function cancel(sessionId) {
+    try {
+      await ctx.sessionController.cancel?.({ sessionId })
+    } catch {
+      // Already stopped, or gone.
+    }
+  }
+
   async function conversationOf(room, bot) {
     const title = `${room.nome} · ${bot.name}`
     const known = room.conversas?.[bot.id]
     if (known) {
       shared.roster.addWork(known, bot.id)
-      // Reopening renames to the same title (live.js): the room's, not the bot's.
+      const wasLive = Boolean(ctx.agents.get(known))
+      // Reopening renames to the same title (live.js): the group's, not the bot's.
       const agent = await liveAgent(ctx, { name: title, sessionId: known }).catch(() => undefined)
       if (agent) {
         shared.scopes?.attach?.(agent)
+        if (!wasLive) await asTheBot(agent, bot, title)
         return agent
       }
       // Gone (archived or deleted): a new one is born, and the old one is no longer the bot's.
@@ -125,9 +162,16 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       shared.roster.dropWork(sessionId)
       throw error
     }
-    await rooms.setConversation(room.id, bot.id, sessionId)
+    try {
+      await rooms.setConversation(room.id, bot.id, sessionId)
+    } catch (error) {
+      // The group was deleted, or the bot left it, while the conversation was being born.
+      await retire([sessionId])
+      throw error
+    }
     const agent = await liveAgent(ctx, { name: title, sessionId })
     shared.scopes?.attach?.(agent)
+    await asTheBot(agent, bot, title)
     return agent
   }
 
@@ -162,7 +206,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       }
       await sleep(pollMs)
     }
-    await Promise.resolve(ctx.sessionController.cancel?.({ sessionId: agent.id })).catch(() => {})
+    await cancel(agent.id)
     return { ok: false, desfecho: 'falhou', motivo: `passou de ${Math.max(1, Math.round(guardMs / 60_000))} minutos e foi parada` }
   }
 
@@ -177,6 +221,13 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     try {
       const result = await take(roomId, botId, options, started)
       if (result.desfecho === 'falhou') notice(roomId, result)
+      return result
+    } catch (error) {
+      // A wrong group or bot is the caller's error; once the bot was reading, a failure is its outcome,
+      // shown in the group, never lost.
+      if (!shown) throw error
+      const result = { desfecho: 'falhou', bot: shared.roster.get(botId)?.name ?? 'um bot', motivo: String(error?.message ?? error).slice(0, 300) }
+      notice(roomId, result)
       return result
     } finally {
       if (shown) setThinking(roomId, botId, false)
@@ -203,7 +254,9 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     if (!answer.ok) return { desfecho: answer.desfecho, bot: bot.name, motivo: answer.motivo }
     if (!answer.texto) return { desfecho: 'vazio', bot: bot.name }
     if (isPass(answer.texto)) return { desfecho: 'passou', bot: bot.name }
-    const posted = await rooms.post(roomId, { de: botId, texto: answer.texto })
+    // A message longer than the group keeps is cut, not lost.
+    const texto = answer.texto.length > TEXT_LIMIT ? `${answer.texto.slice(0, TEXT_LIMIT - 1)}…` : answer.texto
+    const posted = await rooms.post(roomId, { de: botId, texto })
     // Nobody spoke while it worked: its own message is already in its conversation, not new for it.
     if (posted.seq === delivered + 1) await rooms.markRead(roomId, botId, posted.seq)
     return { desfecho: 'falou', bot: bot.name, mensagem: posted }
@@ -267,7 +320,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
   async function interrupt(roomId) {
     const room = rooms.get(roomId)
     for (const sessionId of Object.values(room?.conversas ?? {})) {
-      if (ctx.agents.get(sessionId)?.status === 'running') await Promise.resolve(ctx.sessionController.cancel?.({ sessionId })).catch(() => {})
+      if (ctx.agents.get(sessionId)?.status === 'running') await cancel(sessionId)
     }
   }
 
@@ -277,6 +330,39 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     turn,
     round,
     converse,
+    /**
+     * Deletes a group: the bots' talk there stops, each member's conversation in it is archived (which
+     * stops whatever still runs in it, archive.js) and stops being the bot's, then the group's file goes.
+     */
+    async remove(roomId) {
+      const room = rooms.get(roomId)
+      if (!room) return false
+      generations.set(roomId, (generations.get(roomId) ?? 0) + 1)
+      await retire(Object.values(room.conversas ?? {}))
+      const removed = await rooms.remove(roomId)
+      thinking.delete(roomId)
+      notices.delete(roomId)
+      bump()
+      return removed
+    },
+    /** New bots for a group: a bot that leaves has its conversation there archived (it stops running as the bot). */
+    async setMembers(roomId, membros) {
+      const before = rooms.get(roomId)
+      const room = await rooms.setMembers(roomId, membros)
+      await retire(Object.entries(before?.conversas ?? {}).filter(([botId]) => !room.membros.includes(botId)).map(([, sessionId]) => sessionId))
+      bump()
+      return room
+    },
+    /** A deleted bot leaves every group, and its conversations there are archived. */
+    async forgetBot(botId) {
+      const sessions = rooms
+        .list()
+        .map((room) => rooms.get(room.id)?.conversas?.[botId])
+        .filter(Boolean)
+      await retire(sessions)
+      await rooms.forgetBot(botId)
+      bump()
+    },
     /** Whether the bots are talking in the room now. */
     busy: (roomId) => running.has(roomId),
     /** What the screen shows live: busy, who is taking a turn, and the latest failures. */

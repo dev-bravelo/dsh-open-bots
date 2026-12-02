@@ -990,6 +990,17 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
 @media (prefers-reduced-motion:reduce){.dob-col .dob-dot{animation:none}}
 `
     const SearchIcon = () => Icon({ size: 15, path: [h('circle', { key: 'c', cx: 7, cy: 7, r: 4.5 }), h('path', { key: 'p', d: 'M10.5 10.5 14 14' })] })
+    /** Two people: a group of bots. */
+    const GroupIcon = () =>
+      Icon({
+        size: 15,
+        path: [
+          h('circle', { key: 'a', cx: 6, cy: 5.5, r: 2.3 }),
+          h('path', { key: 'b', d: 'M1.8 13.2c.5-2.4 2.2-3.7 4.2-3.7s3.7 1.3 4.2 3.7' }),
+          h('circle', { key: 'c', cx: 11.4, cy: 6.2, r: 1.8 }),
+          h('path', { key: 'd', d: 'M11.6 9.6c1.5.2 2.5 1.3 2.8 3' }),
+        ],
+      })
 
     /** Does the bot match what the person typed: name or title, ignoring case and accents. */
     function botMatches(bot, query) {
@@ -1022,6 +1033,8 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       const openId = byId ? Object.values(byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id : undefined
       const currentBot = openId ? store.botForSession(openId) : undefined
       const [starting, setStarting] = React.useState('')
+      // The "new group" form (plan MT-85).
+      const [grouping, setGrouping] = React.useState(false)
       // One click opens the bot's conversation; a bot with none gets one, so no row is a dead end.
       const open = async (bot) => {
         writeLast(bot.id)
@@ -1093,6 +1106,9 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           },
           h(SearchIcon),
         ),
+        openRoom && (bots ?? []).length
+          ? h('button', { type: 'button', className: 'dob-col-icon', 'aria-label': 'Novo grupo', title: 'Novo grupo', 'aria-haspopup': 'dialog', onClick: () => setGrouping(true) }, h(GroupIcon))
+          : null,
         plusBot
           ? h(NewChatButton, {
               bot: plusBot,
@@ -1193,7 +1209,15 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         ]
       }
 
-      return h('nav', { className: 'dob-col', 'aria-label': 'Bots' }, style, top, search, h('div', { className: 'dob-col-body' }, body))
+      return h(
+        'nav',
+        { className: 'dob-col', 'aria-label': 'Bots' },
+        style,
+        top,
+        search,
+        h('div', { className: 'dob-col-body' }, body),
+        grouping ? h(GroupDialog, { store, state, onClose: () => setGrouping(false), onDone: (room) => room && openRoom?.(room.id) }) : null,
+      )
     }
 
     /** Below the Harness's own list (priority 0): the lowest priority renders in a single slot. */
@@ -1321,6 +1345,139 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       return parts
     }
 
+    /**
+     * Creating or editing a group (plan MT-85): a name (optional; the bots' names when empty) and up to
+     * six bots. Editing also deletes the group, after a second click. Over the screen, Esc closes it.
+     */
+    function GroupDialog({ store, state, room, onClose, onDone }) {
+      // The group's bots first (fixed when the form opens, so a click does not move the rows), then the others.
+      const [order] = React.useState(() => {
+        const inGroup = new Set(room?.membros ?? [])
+        return [...(state.bots ?? [])]
+          .sort((a, b) => Number(inGroup.has(b.id)) - Number(inGroup.has(a.id)) || Number(!!b.leader) - Number(!!a.leader))
+          .map((bot) => bot.id)
+      })
+      const bots = order.map((id) => (state.bots ?? []).find((bot) => bot.id === id)).filter(Boolean)
+      const [name, setName] = React.useState(room?.nome ?? '')
+      const [chosen, setChosen] = React.useState(() => new Set(room?.membros ?? []))
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const [confirming, setConfirming] = React.useState(false)
+      const nameRef = React.useRef(null)
+      React.useEffect(() => {
+        nameRef.current?.focus()
+      }, [])
+      const full = chosen.size >= MAX_GROUP_BOTS
+      const toggle = (id) =>
+        setChosen((current) => {
+          const next = new Set(current)
+          if (next.has(id)) next.delete(id)
+          else if (next.size < MAX_GROUP_BOTS) next.add(id)
+          return next
+        })
+      const run = async (work) => {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        try {
+          const value = await work()
+          onClose()
+          onDone?.(value)
+        } catch (failure) {
+          setError(failure?.message ?? String(failure))
+          setBusy(false)
+        }
+      }
+      // Kept in the order of the column, whatever the order of the clicks.
+      const members = bots.filter((bot) => chosen.has(bot.id)).map((bot) => bot.id)
+      const save = () =>
+        run(() =>
+          room
+            ? store.act('roomEdit', { id: room.id, nome: name.trim() || room.nome, membros: members })
+            : store.act('roomCreate', { nome: name.trim(), membros: members }),
+        )
+      const remove = () => (confirming ? run(async () => (await store.act('roomRemove', { id: room.id }), null)) : setConfirming(true))
+      const view = h(
+        'div',
+        {
+          className: 'dob-group-backdrop',
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget && !busy) onClose()
+          },
+        },
+        h(
+          'form',
+          {
+            className: 'dob-group-dialog',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': 'dob-group-title',
+            onKeyDown: (event) => {
+              if (event.key === 'Escape' && !busy) {
+                event.stopPropagation()
+                onClose()
+              }
+            },
+            onSubmit: (event) => {
+              event.preventDefault()
+              if (members.length) save()
+            },
+          },
+          h('h2', { id: 'dob-group-title' }, room ? 'Editar grupo' : 'Novo grupo'),
+          h(
+            'label',
+            { className: 'dob-group-field' },
+            h('span', null, 'Nome'),
+            h('input', {
+              ref: nameRef,
+              value: name,
+              maxLength: 80,
+              placeholder: namesSentence(bots.filter((bot) => chosen.has(bot.id)).map((bot) => bot.name)) || 'Os nomes dos bots, se ficar vazio',
+              onChange: (event) => setName(event.target.value),
+            }),
+          ),
+          h(
+            'fieldset',
+            { className: 'dob-group-bots' },
+            h('legend', null, `Bots (${chosen.size} de ${MAX_GROUP_BOTS})`),
+            h(
+              'ul',
+              null,
+              bots.map((bot) => {
+                const on = chosen.has(bot.id)
+                return h(
+                  'li',
+                  { key: bot.id },
+                  h(
+                    'label',
+                    { className: `dob-group-bot${!on && full ? ' dob-off' : ''}` },
+                    h('input', { type: 'checkbox', checked: on, disabled: !on && full, onChange: () => toggle(bot.id) }),
+                    h(Avatar, { bot, size: 28 }),
+                    h('span', { className: 'dob-group-bot-text' }, h('span', { className: 'dob-group-bot-name' }, bot.name), bot.title ? h('span', { className: 'dob-group-bot-title' }, bot.title) : null),
+                  ),
+                )
+              }),
+            ),
+            full ? h('p', { className: 'dob-group-note' }, `Um grupo tem no máximo ${MAX_GROUP_BOTS} bots.`) : null,
+          ),
+          error ? h('p', { className: 'dob-group-error', role: 'alert' }, error) : null,
+          h(
+            'div',
+            { className: 'dob-group-actions' },
+            room ? h('button', { type: 'button', className: 'dob-group-remove', disabled: busy, onClick: remove }, confirming ? 'Confirmar: apagar o grupo' : 'Apagar grupo') : null,
+            h('span', { className: 'dob-group-spacer' }),
+            h('button', { type: 'button', className: 'dob-group-cancel', disabled: busy, onClick: onClose }, 'Cancelar'),
+            h('button', { type: 'submit', className: 'dob-group-save', disabled: busy || !members.length }, busy ? 'Salvando…' : room ? 'Salvar' : 'Criar grupo'),
+          ),
+          room && confirming ? h('p', { className: 'dob-group-note', role: 'status' }, 'O grupo e a conversa dele somem da tela. Os bots continuam.') : null,
+        ),
+      )
+      return ReactDOM?.createPortal && typeof document !== 'undefined' ? ReactDOM.createPortal(view, document.body) : view
+    }
+
+    /** Bots in one group, as the Host allows (rooms.js MAX_MEMBERS). */
+    const MAX_GROUP_BOTS = 6
+
     /** The time between two room messages that earns a time line, and how it reads (today, yesterday, a date). */
     const ROOM_TIME_GAP_MS = 15 * 60_000
     function roomTimeLabel(iso, now = new Date()) {
@@ -1339,7 +1496,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
      * (the name is always there: the color is never the only sign); who is thinking now above the box.
      * A new message stops what is running and starts a new conversation (meeting.js say).
      */
-    function RoomPage({ store, selection, openSession }) {
+    function RoomPage({ store, selection, openSession, closeRoom }) {
       const state = useStore(store)
       const roomId = React.useSyncExternalStore(selection.subscribe, selection.get)
       const [room, setRoom] = React.useState(null)
@@ -1350,6 +1507,17 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       // Typing "@" opens the list of who can be called: everyone first, then the members (2026-12-01).
       const inputRef = React.useRef(null)
       const [mention, setMention] = React.useState(null)
+      // The group's name at the top opens the edit form (plan MT-85).
+      const [editing, setEditing] = React.useState(false)
+      // Another group opened: nothing of the previous one stays (its messages, the draft, the @ list),
+      // so a message never goes to the group that was on screen before.
+      React.useEffect(() => {
+        setRoom(null)
+        setText('')
+        setMention(null)
+        setError('')
+        setEditing(false)
+      }, [roomId])
       React.useEffect(() => {
         if (!roomId) return undefined
         let alive = true
@@ -1431,8 +1599,14 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         h(
           'header',
           { className: 'dob-room-head', title: members.length ? `No grupo: você, ${namesSentence(members.map((bot) => bot.name))}` : 'Nenhum bot neste grupo' },
-          h('div', { className: 'dob-room-pill' }, h(RoomAvatar, { bots: members, size: 24 }), h('h1', null, room.nome)),
+          h(
+            'button',
+            { type: 'button', className: 'dob-room-pill', 'aria-haspopup': 'dialog', title: 'Editar o grupo: nome e bots', onClick: () => setEditing(true) },
+            h(RoomAvatar, { bots: members, size: 24 }),
+            h('h1', null, room.nome),
+          ),
         ),
+        editing ? h(GroupDialog, { store, state, room, onClose: () => setEditing(false), onDone: (value) => (value ? null : closeRoom?.()) }) : null,
         h(
           'div',
           { className: 'dob-room-thread', ref: listRef, onScroll, role: 'log', 'aria-live': 'polite', 'aria-label': `Conversa do grupo ${room.nome}` },
@@ -4896,6 +5070,35 @@ button.dob-xchg-chip:hover{background:var(--dsw-alias-interactive-bg-hover);colo
 .dob-room-empty{align-items:center;justify-content:center;color:var(--dsw-alias-label-tertiary);font-size:14px}
 .dob-room-head{position:absolute;top:10px;left:0;right:0;z-index:2;display:flex;justify-content:center;pointer-events:none}
 .dob-room-pill{display:inline-flex;align-items:center;gap:8px;max-width:min(560px,calc(100% - 32px));padding:6px 14px 6px 8px;border-radius:999px;background:var(--dsw-alias-bg-primary);box-shadow:0 1px 8px rgba(0,0,0,.08),0 0 0 .5px var(--dsw-alias-border-l1);pointer-events:auto}
+button.dob-room-pill{border:0;font:inherit;color:inherit;cursor:pointer}
+button.dob-room-pill:hover{box-shadow:0 1px 10px rgba(0,0,0,.12),0 0 0 .5px var(--dsw-alias-border-l2,var(--dsw-alias-border-l1))}
+button.dob-room-pill:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:2px}
+.dob-group-backdrop{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(0,0,0,.28)}
+.dob-group-dialog{width:min(440px,100%);max-height:calc(100vh - 48px);display:flex;flex-direction:column;gap:14px;padding:20px;border-radius:16px;background:var(--dsw-alias-bg-primary,#fff);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px rgba(0,0,0,.2)}
+.dob-group-dialog h2{margin:0;font-size:16px;font-weight:600}
+.dob-group-field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--dsw-alias-label-secondary)}
+.dob-group-field input{height:36px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:10px;background:transparent;font:inherit;font-size:14px;color:var(--dsw-alias-label-primary);outline:none}
+.dob-group-field input:focus{border-color:var(--dsw-alias-link)}
+.dob-group-bots{min-height:0;display:flex;flex-direction:column;margin:0;padding:0;border:0}
+.dob-group-bots legend{padding:0;margin-bottom:6px;font-size:13px;color:var(--dsw-alias-label-secondary)}
+.dob-group-bots ul{list-style:none;margin:0;padding:0;overflow:auto;max-height:min(320px,45vh);display:flex;flex-direction:column;gap:2px}
+.dob-group-bot{display:flex;align-items:center;gap:10px;min-height:40px;padding:4px 8px;border-radius:10px;cursor:pointer}
+.dob-group-bot:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dob-group-bot input{width:16px;height:16px;margin:0;accent-color:var(--dsw-alias-link)}
+.dob-group-bot.dob-off{opacity:.45;cursor:default}
+.dob-group-bot-text{display:flex;flex-direction:column;min-width:0}
+.dob-group-bot-name{font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-group-bot-title{font-size:12px;line-height:16px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dob-group-note{margin:6px 0 0;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.dob-group-error{margin:0;font-size:13px;color:var(--dsw-alias-state-danger-primary,var(--dsw-alias-state-warn-primary))}
+.dob-group-actions{display:flex;align-items:center;gap:8px}
+.dob-group-spacer{flex:1}
+.dob-group-actions button{height:34px;padding:0 14px;border-radius:10px;font:inherit;font-size:13px;cursor:pointer}
+.dob-group-cancel{border:.5px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-primary)}
+.dob-group-save{border:0;background:var(--dsw-alias-link);color:#fff}
+.dob-group-remove{border:0;background:transparent;color:var(--dsw-alias-state-danger-primary,var(--dsw-alias-state-warn-primary))}
+.dob-group-actions button:disabled{opacity:.45;cursor:default}
+.dob-group-actions button:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:2px}
 .dob-room-pill h1{margin:0;font-size:14px;font-weight:500;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dob-room-thread{flex:1;min-height:0;overflow:auto;padding:64px 24px 16px;display:flex;flex-direction:column;gap:4px}
 .dob-room-thread>*{width:100%;max-width:760px;margin-left:auto;margin-right:auto}
@@ -5052,7 +5255,14 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
         roomSelection.set(id)
         layout.current?.selectPanel(ROOM_PANEL)
       }
-      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: ROOM_PANEL, inject: () => ({ store, selection: roomSelection, openSession: (id) => ctx.uiWorkspace.openSession(id) }) }, RoomPage))
+      // A deleted group leaves its page: back to the conversation.
+      const closeRoom = () => {
+        roomSelection.set('')
+        layout.current?.selectPanel(null)
+      }
+      ctx.slots.inject('main', () =>
+        ctx.slots.register({ name: 'main', key: ROOM_PANEL, inject: () => ({ store, selection: roomSelection, openSession: (id) => ctx.uiWorkspace.openSession(id), closeRoom }) }, RoomPage),
+      )
       ctx.slots.inject('sidebar.workspaces', () =>
         ctx.slots.register(
           { name: 'sidebar.workspaces', priority: COLUMN_PRIORITY, inject: () => ({ store, openSession: (id) => ctx.uiWorkspace.openSession(id), openRoom }) },

@@ -31,7 +31,20 @@ const copy = (room) => JSON.parse(JSON.stringify(room))
 function parse(text) {
   try {
     const room = JSON.parse(text || 'null')
-    return room && typeof room === 'object' && Array.isArray(room.fio) ? room : undefined
+    // A file with the wrong shape is no group: it never takes the bots list down with it.
+    const ok =
+      room &&
+      typeof room === 'object' &&
+      isId(room.id) &&
+      typeof room.nome === 'string' &&
+      Array.isArray(room.membros) &&
+      Array.isArray(room.fio) &&
+      room.fio.every((message) => message && Number.isInteger(message.seq) && typeof message.texto === 'string') &&
+      room.lidoAte &&
+      typeof room.lidoAte === 'object'
+    if (!ok) return undefined
+    if (!room.conversas || typeof room.conversas !== 'object') room.conversas = {}
+    return room
   } catch {
     return undefined
   }
@@ -182,7 +195,11 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
 
     async remove(roomId) {
       if (!isId(roomId) || !read(roomId)) return false
-      return files.remove(roomPath(root, roomId))
+      // Emptied under the file's lock first: a message written at the same moment either came before
+      // (and goes with the group) or finds no group, never bringing it back.
+      const file = roomPath(root, roomId)
+      await files.update(file, () => ({ text: '' }))
+      return files.removeIfEmpty(file)
     },
 
     /** A deleted bot leaves every room it was in; a room left with no bot is kept, for its thread. */

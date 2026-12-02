@@ -595,8 +595,13 @@ export function apply(ctx, config, shared) {
         } catch (error) {
           warn(`os pedidos de ${bot.name} não foram interrompidos: ${error?.message ?? error}`)
         }
-        // It leaves every room it was in (the rooms keep their thread).
-        shared.meeting?.rooms?.forgetBot?.(bot.id)?.catch?.((error) => warn(`${bot.name} não saiu dos grupos: ${error?.message ?? error}`))
+        // It leaves every group it was in (the groups keep their thread), and its conversations there are
+        // archived before its folder goes.
+        try {
+          await shared.meeting?.forgetBot?.(bot.id)
+        } catch (error) {
+          warn(`${bot.name} não saiu dos grupos: ${error?.message ?? error}`)
+        }
         for (const [sessionId, botId] of works) {
           if (botId !== bot.id) continue
           works.delete(sessionId)

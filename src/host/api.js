@@ -90,6 +90,15 @@ const ACTIONS = {
     return room ? { ...room, ...meetingOf(shared).live(p.id) } : null
   },
   roomSay: (_roster, p, shared) => meetingOf(shared).say(p.id, p.texto, { respondeA: p.respondeA }),
+  // Editing a group from the screen (plan MT-85): its name, its bots, or the group itself.
+  roomEdit: async (_roster, p, shared) => {
+    const meeting = meetingOf(shared)
+    if (p.nome !== undefined) await meeting.rooms.rename(p.id, p.nome)
+    const room = p.membros !== undefined ? await meeting.setMembers(p.id, p.membros) : meeting.rooms.get(p.id)
+    shared.pulse?.bump()
+    return room ?? null
+  },
+  roomRemove: (_roster, p, shared) => meetingOf(shared).remove(p.id),
   roomCreate: async (roster, p, shared) => {
     const room = await meetingOf(shared).rooms.create({ nome: p.nome, membros: p.membros, nomes: (p.membros ?? []).map((id) => roster.get(id)?.name).filter(Boolean) })
     // The column shows the new room at once.

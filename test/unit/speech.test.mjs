@@ -420,7 +420,11 @@ test("bot_voice in a work conversation: at another bot's request it also adopts,
   const exec = { agent: { id: 's1' } }
   assert.match(await tool.execute({ buscar: 'narradora' }, exec), /^Vozes da biblioteca/)
   assert.match(await tool.execute({ adotar: 'lib2' }, exec), /Voz trocada pela da biblioteca: Premium\./)
-  assert.match(await tool.execute({ criar: 'Native Brazilian Portuguese. Female, 30. Calm narrator.' }, exec), /^3 prévias prontas/)
-  assert.match(await tool.execute({ previa: 1, nome: 'Narradora calma' }, exec), /Voz criada e salva na conta: Narradora calma\./)
+  // Nobody hears the previews there: keep one only when the request names it, never blind.
+  const created = await tool.execute({ criar: 'Native Brazilian Portuguese. Female, 30. Calm narrator.' }, exec)
+  assert.match(created, /^3 prévias prontas/)
+  assert.match(created, /Ninguém ouve as prévias nesta conversa: diga a quem pediu .* Use previa só se o pedido já trouxer o número escolhido\./)
+  assert.doesNotMatch(created, /depois, use previa com o número/)
+  assert.match(await tool.execute({ previa: 1, nome: 'Narradora calma' }, exec), /Voz criada e salva na conta: Narradora calma\./, 'with a number the request names')
   assert.match(await tool.execute({ velocidade: 1.2 }, exec), /^Voz trocada: .*velocidade 1,2x/)
 })

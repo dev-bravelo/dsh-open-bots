@@ -695,8 +695,8 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     /** A group conversation known after a restart (the rooms' files list them). */
     remember: (sessionId, roomId, botId) => groupIndex.set(sessionId, { roomId, botId }),
     /**
-     * From the group to the private chat (2026-12-02, the person: "@Silvano pode mandar um alô no meu
-     * privado?", and there was no way; the reverse of postAsBot). The bot, in its group conversation,
+     * From the group to the private chat (2026-12-02: the person asked a bot in a group to greet them in
+     * private, and there was no way; the reverse of postAsBot). The bot, in its group conversation,
      * takes the subject to its own chat with the person, with what it understood there and the last
      * group lines (as the Grok's "continue with a bot", which carries the last 8). The chat gets it as a
      * message and answers the person there, in its running turn or the next one.

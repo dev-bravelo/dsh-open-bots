@@ -6,6 +6,18 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Voice at another bot's request:** in a work or group conversation `criar` now says nobody hears the
+  previews there, and to keep one only when the request names it, so a voice is not kept blind. The tool
+  description says "only on request, never on the bot's own initiative" in every conversation; who may ask
+  is the persona's. The docs no longer say voice creation is refused there.
+- **Personal data:** quotes of what the person said were taken out of a code comment, the docs and this
+  changelog, as the repository rules ask.
+- **Record of 0.5.8:** the package installed on 2026-12-02 at 13:51 was built from commit `2170e3d`, two
+  commits after "release: 0.5.8" (`fff4dcc`); Dra. Helena's review of `2170e3d` came after the install
+  and its findings are these fixes.
+
 ## [0.5.8] - 2026-12-02
 
 A bot changes itself when another bot asks, as the person decided. It also carries 0.5.7, which was
@@ -55,8 +67,8 @@ group to the private chat, the private chat knowing the groups, and "leu e passo
     with the last 6 lines of each.
   - **How:** as a context, never as a chat message.
 
-- **`bot_private_send`: from the group to the bot's private chat.** The person asked in the group
-  "@Silvano pode mandar um alô no meu privado?" and there was no way; the reverse of `bot_group_send`.
+- **`bot_private_send`: from the group to the bot's private chat.** The person asked a bot in a group
+  to greet them in private, and there was no way; the reverse of `bot_group_send`.
   - **What goes:** the bot, in its group conversation, takes the subject to its own chat with the
     person, with its summary and the last 8 group lines, as the Grok does when continuing with a bot.
   - **The chat answers the person there.**

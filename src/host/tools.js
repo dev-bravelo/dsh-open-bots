@@ -124,17 +124,18 @@ export function botModel(shared) {
 const SPEECH_OFF = 'A voz está indisponível agora: o módulo de fala do plugin não está ativo.'
 
 /**
- * The bot sees and switches its own voice when the user asks: with no voice or speed, it only shows
+ * The bot sees and switches its own voice when asked (who may ask is the persona's, per conversation; in
+ * a work or group conversation another bot may too, as the person chose): with no voice or speed, it only shows
  * the current one and the options. It applies to the next "Ouvir" and to voice conversation.
  */
 export function botVoice(shared) {
   return defineTool({
     name: 'bot_voice',
     description: [
-      'Sua voz. Sem nada, mostra a voz atual e as da conta. Com voz ou velocidade, troca, quando o usuário pedir, no mesmo turno e sem pedir confirmação.',
+      'Sua voz. Sem nada, mostra a voz atual e as da conta. Com voz ou velocidade, troca, quando pedirem, no mesmo turno e sem pedir confirmação.',
       'Para achar uma voz nova: buscar procura na biblioteca de vozes do serviço, na sua língua (de graça; o usuário pode ouvir as amostras nos seus ajustes, no painel Bots). adotar passa a usar uma voz achada (entra na conta sem ocupar vaga).',
       'criar gera 3 prévias de uma voz pela descrição que você escrever, combinando com o seu trabalho; gasta crédito. O usuário ouve as prévias nos seus ajustes e escolhe; quando ele disser qual, use previa para ficar com ela (ocupa uma vaga da conta).',
-      'adotar, criar e previa mexem na conta do usuário: use quando pedirem uma voz nova (o usuário, ou outro bot num pedido a você, que o usuário permite) ou disserem sim. Avise quando uma voz da biblioteca custar mais por caractere.',
+      'adotar, criar e previa mexem na conta do usuário: use só quando pedirem uma voz nova ou disserem sim, nunca por iniciativa sua. Avise quando uma voz da biblioteca custar mais por caractere.',
     ].join(' '),
     parameters: {
       voz: { type: 'string', description: 'Nome da voz nova, como aparece na lista da conta.' },
@@ -156,10 +157,16 @@ export function botVoice(shared) {
       const speed = (value) => `${String(value).replace('.', ',')}x`
       const given = (value) => value !== undefined && value !== null && String(value).trim() !== ''
       // Also at another bot's request, creating or adopting a voice (which may spend credit): the person
-      // decided so on 2026-12-02, asked directly ("Sim, e também voz que gasta crédito").
+      // chose this when asked directly (2026-12-02). Who may ask is the persona's, per conversation.
       if (given(args.criar)) {
         const { count, seconds } = await speech.design(bot.id, { descricao: args.criar, amostra: args.amostra })
-        return `${count} prévias prontas (${seconds.map((value) => `${Math.round(value)} s`).join(', ')}). O usuário ouve nos ajustes deste bot, no painel Bots, e escolhe; depois, use previa com o número. As prévias valem por 30 minutos.`
+        const ready = `${count} prévias prontas (${seconds.map((value) => `${Math.round(value)} s`).join(', ')}).`
+        // In a work or group conversation nobody hears the previews now: keeping one blind would spend a
+        // slot of the account on a voice nobody chose (review, 2026-12-02).
+        if (shared.roster?.isWork?.(exec.agent.id)) {
+          return `${ready} As prévias valem por 30 minutos. Ninguém ouve as prévias nesta conversa: diga a quem pediu que elas estão nos ajustes deste bot, no painel Bots. Use previa só se o pedido já trouxer o número escolhido.`
+        }
+        return `${ready} O usuário ouve nos ajustes deste bot, no painel Bots, e escolhe; depois, use previa com o número. As prévias valem por 30 minutos.`
       }
       if (given(args.previa)) {
         const { voice } = await speech.keep(bot.id, { previa: args.previa, nome: args.nome, motivo: args.motivo ?? '' })

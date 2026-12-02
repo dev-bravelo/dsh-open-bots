@@ -27,6 +27,9 @@ const isId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.tes
 /** The room record as a plain copy, so a caller never changes the stored one. */
 const copy = (room) => JSON.parse(JSON.stringify(room))
 
+/** A group name on one line: line breaks and runs of spaces become one space. */
+const oneLine = (value) => String(value ?? '').replace(/\s+/g, ' ').trim()
+
 /** A room file's text, or an empty room shape when it is unreadable (the caller decides what that means). */
 function parse(text) {
   try {
@@ -44,6 +47,8 @@ function parse(text) {
       typeof room.lidoAte === 'object'
     if (!ok) return undefined
     if (!room.conversas || typeof room.conversas !== 'object') room.conversas = {}
+    // A name saved before names were kept on one line reads as one line.
+    room.nome = oneLine(room.nome)
     // Who read up to which message and passed (plan item 7): older files have none.
     if (!room.passaram || typeof room.passaram !== 'object') room.passaram = {}
     return room
@@ -119,14 +124,15 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     /** A new room. Its name, when not given, is the members' names the caller passes (`nomes`). */
     async create({ nome, membros, nomes = [] }) {
       const members = checkedMembers(membros)
-      const name = String(nome ?? '').trim().slice(0, NAME_LIMIT) || nomes.join(', ').slice(0, NAME_LIMIT) || 'Grupo'
+      // One line: the name goes into the bots' prompts, where a line break could pass for a message.
+      const name = oneLine(nome).slice(0, NAME_LIMIT) || nomes.join(', ').slice(0, NAME_LIMIT) || 'Grupo'
       const room = { id: newId(), nome: name, membros: members, criadaEm: new Date(now()).toISOString(), fio: [], lidoAte: Object.fromEntries(members.map((id) => [id, 0])), conversas: {}, passaram: {} }
       await files.write(roomPath(root, room.id), serialize(room))
       return copy(room)
     },
 
     async rename(roomId, nome) {
-      const name = String(nome ?? '').trim().slice(0, NAME_LIMIT)
+      const name = oneLine(nome).slice(0, NAME_LIMIT)
       if (!name) throw new Error('Diga o nome do grupo.')
       return change(roomId, (room) => {
         room.nome = name
@@ -196,9 +202,10 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     async markPassed(roomId, botId, seq) {
       return change(roomId, (room) => {
         if (!room.membros.includes(botId)) return undefined
-        // An invalid seq never lowers a good mark.
-        if (!Number.isFinite(Number(seq))) return room.passaram[botId]
-        room.passaram[botId] = Math.min(Number(seq), lastSeq(room))
+        // Only a real message number: anything else (null, '', false, negative, fractional) never lowers a good mark.
+        const n = Number(seq)
+        if (!Number.isInteger(n) || n < 1) return room.passaram[botId]
+        room.passaram[botId] = Math.min(n, lastSeq(room))
         return room.passaram[botId]
       })
     },

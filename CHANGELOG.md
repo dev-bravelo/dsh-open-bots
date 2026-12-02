@@ -65,6 +65,13 @@ group to the private chat, the private chat knowing the groups, and "leu e passo
   - Checked by unit tests (410, three times in a row), the runtime tests on 0.2.1-rc.3 and
     0.2.3-alpha.3, a code review and two reviews by Dra. Helena.
 
+### Fixed
+
+- A group name is kept on one line, also in older files: a line break in it could pass, in a bot's
+  prompt, for a line of the group.
+- A pass mark moves only with a real message number.
+- A test that waited a fixed 40 ms for a tool to show now waits until it shows (it failed under load).
+
 ## [0.5.6] - 2026-12-02
 
 From the person's real use of groups: the answers were confusing and unformatted. The bots

@@ -54,6 +54,7 @@ Module states are `esperando` ("waiting": a service is missing), `ativo` ("activ
 | `memory` | Two-layer memory (persona and record), the per-turn memory context, saving with secret filtering, search, migration of the pre-0.0.20 profile, hand-edit rereads, and registering the bot's skill files in its scope | none |
 | `tools` | The `bot_*` tools, in the scope of the bot's conversation | `agents`, `tools` |
 | `messages` | Bot-to-bot: asking through a work conversation of the asked bot, one-way notices, hop limit, introductions | `agents`, `sessionController`, `subagents` |
+| `meeting` | Groups of bots ("rooms" in the code): each member's own conversation per group, turns (speak or pass), brakes, interruption, and deleting a group or a member ([Groups](#groups)). The data lives in `rooms.js` | `agents`, `sessionController` |
 | `failures` | Model errors reported to the bots; plugin notices for the leader | `agents`, `systemPrompt` |
 | `streamErrors` | A provider that cuts a reply with its own error (after output, before token usage, no HTTP status) gets a retryable code, so the Harness retries instead of ending the turn; every conversation | `llm` |
 | `permission` | Permission mode per bot and the "yes" on the official approval screen | `agents`, `sessionController`, `permissionPresets`, `approval` |
@@ -69,7 +70,7 @@ Supporting files (not mounted as modules): `storage.js` (storage adapter), `scop
 
 The Client part (`client.js`, `inject`: `slots`, `sessions`, `uiWorkspace`) draws the "Bots" panel, the bot's photo in the conversation list and header, the "New conversation" button, the "Listen" button, the "Voz" ("Voice") tab and the voice section of the plugin settings. See [Interface and live updates](#5-interface-and-live-updates).
 
-Not built (**Planned**): routines, recipes, groups, a "Bot" tab, an appearance selector in the conversation, the usage skill, per-bot filtering of MCP tools. See [Planned work and open points](#11-planned-work-and-open-points).
+Not built (**Planned**): routines, recipes, a "Bot" tab, an appearance selector in the conversation, the usage skill, per-bot filtering of MCP tools. See [Planned work and open points](#11-planned-work-and-open-points).
 
 ## 3. Data and folders
 
@@ -111,6 +112,7 @@ The Harness has no official data folder for plugins. The root is `DSH_HOME`, or 
     historico.jsonl
     fotos/foto-<version>.<ext>
     trabalho/
+  salas/<id>.json                   a group: name, members, thread, reading points, each member's conversation
 ```
 
 ### Writing, photos and hand edits
@@ -264,6 +266,17 @@ Only the shared memory stays.
 7. **No deadlock.** Each request has its own work conversation, so two bots asking each other never wait on the same conversation.
 8. **Why a direct call.** All bots live in the same Harness process, so delivery needs no network or conversion. What costs time and money is the model turn, so the design saves turns and tokens.
 
+### Groups
+
+A group (a "room" in the code) is a meeting: the person and up to six bots share one thread, and each bot thinks with its own memory. On screen it is always "grupo".
+
+1. **Data** (`rooms.js`): one file per group, `salas/<id>.json`, written under the file's lock. It holds the name, the members, the thread (messages numbered `seq`, never reused, the last 500 kept), each member's reading point (`lidoAte`) and each member's conversation (`conversas`). A file with the wrong shape is no group.
+2. **Each member's own conversation** (`meeting.js`). It is one top-level conversation per bot and group, created by the plugin (`sessionController.create`) in the bot's work folder. It is registered as the bot's work conversation before it is born (`roster.addWork`), so it is never adopted, never listed, and has the bot's persona and memory to read. It gets the bot's model and permission mode, and approval at `never`: nobody sees it, so an action that needs a yes is refused instead of waiting unseen. Why not a child of another conversation: a continued child wakes the conversation that owns it at each answer (`dsh-subagent` `notifySettlement`), so the group would think on its own.
+3. **A turn** sends the member only what is new since its reading point, one message per line, starting with `[#seq]` and the speaker ("Você" for its own). The lines of a message after the first are indented, so a bot's text cannot pose as the person. The member's final text is its message; `[passo]` alone is a pass and leaves nothing. A turn ends as the Harness ends it (`turn/end` reason `completed`, `max-tokens`, `aborted`, `error`, `blocked`). A failure becomes a note in the group. One turn at a time per member and group.
+4. **A round**: all members at once. **The conversation** after a message of the person: the reaction plus at most two rounds between bots, the last one told it is closing; it stops early when everyone passes. Three minutes per turn, then it is stopped (`sessionController.cancel`). A new message from the person stops what runs and starts again.
+5. **Deleting a group, taking a bot out of one or deleting a bot** archives that bot's conversation there (`archive.sessions`, which stops what runs in it), then lets it go.
+6. **Screen**: `RoomRow` in the bots column, `RoomPage` as a main panel opened through the Harness's `layout.selectPanel` (present from 0.2.1 to 0.2.3), `GroupDialog` to create, edit and delete. The live part (who is thinking, notes, busy) comes with the group in the `room` action and with the bots route.
+
 ### Model choice and model errors
 
 Rules: the plugin is agnostic to the model and to the user's machine, and the one that understands and explains an error is the bot.
@@ -328,7 +341,6 @@ The bot hands long or multi-step work to a Harness subagent (`subagent`), which 
 ### Planned flows
 
 - **A routine fires.** On creation, the plugin calls `ctx.schedule.create(<bot conversation>, { prompt, title, <when> })`. At the time, the `schedule` service delivers the message to the bot's conversation and wakes it if stopped. **Pausing** deletes the task and keeps the routine in the roster; **resuming** creates the task again.
-- **Groups.** A group has its own conversation and a list of members. On each user message the plugin gives the turn: *directed* (whoever was mentioned speaks first, the others get the turn only when the subject asks), *only with what is new* (each bot receives the messages since its last turn; the rest is already in its conversation, so the provider cache keeps working), and *speak or pass* (a very short reply to pass, a deadline per turn, a round ending, and limits on rounds and cost). Each bot's speech appears in the group as an agent message with the bot as sender. The exact turn order and the number of rounds are to be tuned by testing.
 - **Recipes.** Export and import a bot as a recipe, and a first message with self-configuration rules (`ctx.sessionController.prompt`).
 
 ## 5. Interface and live updates
@@ -589,7 +601,6 @@ dsh-open-bots/
 |---|---|
 | Routines (`host/routines`) | Create, pause, resume and delete; scheduled check-ins on the bot's own initiative; memory tidying. Service `schedule`. Tool `bot_routine` |
 | Recipes (`host/recipes`) | Export and import a bot as a recipe; first self-configuration message. `ctx.sessionController.prompt`. Related security rules: 1, 3 and 5 in [Security rules](#8-security-rules) |
-| Groups (`host/messages` extension) | A shared conversation where each bot gets a directed turn ([Planned flows](#planned-flows)). Tools `bot_group_*` |
 | "Bot" tab | Profile, memory, routines and skills of a bot (`ctx.sidebarRightTabs`) |
 | Appearance selector in the conversation | `ctx.uiConversation.events.register` and slot `conversation.chat.node` |
 | Memory tools | `bot_memory_sort`; `bot_skill` |
@@ -607,7 +618,7 @@ dsh-open-bots/
 |---|---|
 | The held response is proven on `dsh web` (2026-10-31); the README reports the plugin running on the Desktop, where the `/api` bridge must hold the response too | Keep checking on each Desktop version |
 | Persona swap on a route with `in-history` | The per-model battery, when such a route is configured |
-| The directed turn in a group: when a bot that was not mentioned gets the turn, and how many rounds | A test with real models, when groups are built |
+| Groups: whether two rounds between bots is the right brake, and how often a bot that was not called speaks | Use in real groups; the two-round cap was only reached in unit tests (on the trial run the bots stopped earlier) |
 | Two processes on the same data folder (the Desktop and `dsh web` on the same `DSH_HOME`) can create two leaders on the first open: the Harness storage does not tell one process what the other wrote | Accepted for now; the trial runs use a folder of their own |
 | A trigger by webhook or external event on the Desktop | Later, with no date |
 | Voice requests not verified with real keys (OpenAI `languages[]`, Mistral, Deepgram) | A call with a real key, when someone uses that provider |

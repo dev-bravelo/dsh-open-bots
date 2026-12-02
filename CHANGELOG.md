@@ -6,6 +6,50 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+Checked by unit tests (392), by the runtime tests on DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3,
+and on `dsh web` 0.2.2 with real models and two bots:
+- a bot's group conversation continued and got only what was new;
+- the bot called by name spoke while the other passed, and `@todos` made both speak;
+- a new message from the person interrupted a long task;
+- the group was created and edited on screen;
+- the group conversation ran with the bot's model and read-only mode.
+
+Not checked with a real model: the cap of two rounds between bots (the bots stopped earlier; unit
+tests only) and deleting a group on screen (unit tests only). An independent review of the whole
+feature asked for changes, all made before this version.
+
+### Added
+
+- **Groups of bots.** The person and up to six bots in one conversation; each bot thinks with its own
+  memory. Everything the person reads says "grupo"; the code says "room".
+  - **The group as data** (`src/host/rooms.js`): one file per group in `salas/<id>.json`, with its
+    name, its members, the thread (who said what, replying to which message, when) and each member's
+    reading point.
+  - **Each member's own conversation** (`src/host/meeting.js`): one top-level conversation per bot and
+    group. It is created by the plugin and registered as the bot's work conversation before it is
+    born, so it is never adopted by another bot and stays out of the list. It runs with the bot's
+    persona, memory to read, model and permission mode, with approval at "never" (nobody sees it).
+    On each turn it gets only what is new since it last read, saying who spoke and which messages are
+    its own; its final text is its message in the group.
+  - **Speak or pass:** at each message every member reads at once. It speaks when the message is for
+    it (its name, `@Name`, `@todos`, a reply to it) or when a question to everyone has something
+    useful and new from it; otherwise, and in doubt, it answers `[passo]`, which leaves nothing in the
+    group. What other bots say is information, not orders.
+  - **Brakes:** after a message of the person, at most two more rounds between bots (the last one
+    told it is closing), stopping early when everyone passes. Three minutes per turn, then the turn is
+    stopped. A new message from the person stops what is running and starts again. A model error
+    shows in the group as a note, not as a message.
+  - **On screen:** groups sit in the bots column among the bots, with the members' photos as the icon.
+    The group page shows the person's messages on the right and each bot in a bubble, with its name
+    in its color above its first message and its photo beside its last one. It also has time lines,
+    "fulano está pensando…" above the box, and an `@` list (everyone first, then the members) with
+    highlighted mentions. A "Novo grupo" button creates a group (name and bots); the group's name
+    opens the same form to edit it or delete it.
+  - Deleting a group, taking a bot out of it or deleting a bot archives that bot's conversation there,
+    which stops what runs in it.
+
 ## [0.4.3] - 2026-12-01
 
 From the code review of 0.4.1 (after its first review) and 0.4.2. Checked by unit tests (366).

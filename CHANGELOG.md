@@ -12,8 +12,12 @@ All notable changes are listed here. The format follows
   previews there, and to keep one only when the request names it, so a voice is not kept blind. The tool
   description says "only on request, never on the bot's own initiative" in every conversation; who may ask
   is the persona's. The docs no longer say voice creation is refused there.
-- **Personal data:** quotes of what the person said were taken out of a code comment, the docs and this
-  changelog, as the repository rules ask.
+- **Persona rules (every bot's prompt):** in the bot's own conversation, creating or adopting a new voice
+  (it changes the person's account; creating spends credit) is only at the person's request, next to
+  switching the model. The work rule names it too, so in a work or group conversation another bot may
+  still ask, as the person chose.
+- **Personal data:** quotes of what the person said were taken out of code comments, the docs, a test
+  and this changelog, as the repository rules ask.
 - **Record of 0.5.8:** the package installed on 2026-12-02 at 13:51 was built from commit `2170e3d`, two
   commits after "release: 0.5.8" (`fff4dcc`); Dra. Helena's review of `2170e3d` came after the install
   and its findings are these fixes.

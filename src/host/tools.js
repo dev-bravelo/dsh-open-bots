@@ -124,10 +124,10 @@ export function botModel(shared) {
 const SPEECH_OFF = 'A voz está indisponível agora: o módulo de fala do plugin não está ativo.'
 
 /**
- * The bot sees and switches its own voice when asked. Creating or adopting a new voice: in the bot's own
- * conversation only at the user's request (persona.js RULES), in a work or group conversation also
- * another bot's (persona.js WORK_RULE, the person's choice): with no voice or speed, it only shows
- * the current one and the options. It applies to the next "Ouvir" and to voice conversation.
+ * The bot sees and switches its own voice when asked: with no voice or speed, it only shows the current
+ * one and the options. It applies to the next "Ouvir" and to voice conversation. Creating or adopting a
+ * new voice: in the bot's own conversation only at the user's request (persona.js RULES), in a work or
+ * group conversation also another bot's (persona.js WORK_RULE, the person's choice).
  */
 export function botVoice(shared) {
   return defineTool({

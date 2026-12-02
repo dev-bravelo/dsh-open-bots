@@ -6,6 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-02
+
+A bot changes itself when another bot asks, as the person decided.
+- **Tests:** unit and runtime tests on 0.2.1-rc.3 and 0.2.3-alpha.3.
+- **Reviews:** a code review and two reviews by Dra. Helena, with the findings fixed.
+- **Not yet checked in a real Harness:** the first real request is the proof.
+
 ### Changed
 
 - **A bot changes itself when another bot asks.** A bot asked to apply a photo to itself had no tool

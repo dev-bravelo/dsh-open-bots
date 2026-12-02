@@ -1285,11 +1285,19 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       )
     }
 
+    /** The queue in words, for screen readers: "Bia está digitando; Cris e Davi esperam a vez." */
+    function liveSentence(typing, queued) {
+      const parts = []
+      if (typing.length) parts.push(`${namesSentence(typing.map((bot) => bot.name))} ${typing.length > 1 ? 'estão' : 'está'} digitando`)
+      if (queued.length) parts.push(`${namesSentence(queued.map((bot) => bot.name))} ${queued.length > 1 ? 'esperam' : 'espera'} a vez`)
+      return parts.length ? `${parts.join('; ')}.` : ''
+    }
+
     /** The second line of a room in the column: who is thinking now, else the last message (its text, as for a bot). */
     function roomMeta(room, nameOf) {
       if (room.pensando?.length) {
         const names = room.pensando.map(nameOf)
-        return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), `${namesSentence(names)} ${names.length > 1 ? 'estão' : 'está'} pensando…`)
+        return h('span', { className: 'dob-live' }, h('span', { className: 'dob-dot', 'aria-hidden': true }), `${namesSentence(names)} ${names.length > 1 ? 'estão' : 'está'} digitando…`)
       }
       if (!room.previa) return 'Sem mensagens ainda'
       return `${room.previa.de === 'usuario' ? 'Você: ' : ''}${room.previa.texto.replace(/\s+/g, ' ')}`
@@ -1588,6 +1596,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         }
       }
       const thinking = (room.pensando ?? []).map(botOf).filter(Boolean)
+      const queued = (room.fila ?? []).map(botOf).filter(Boolean)
       // A failure stays in the thread, at its time, as a note: never as a bot's message.
       const entries = [...room.fio.map((message) => ({ kind: 'msg', em: message.em, message })), ...(room.avisos ?? []).map((notice, index) => ({ kind: 'note', em: notice.em, notice, index }))].sort((a, b) =>
         a.em < b.em ? -1 : a.em > b.em ? 1 : 0,
@@ -1662,8 +1671,21 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         h(
           'div',
           { className: 'dob-room-foot' },
-          thinking.length
-            ? h('p', { className: 'dob-room-live', role: 'status' }, h(StackedAvatars, { bots: thinking, size: 18 }), `${namesSentence(thinking.map((bot) => bot.name))} ${thinking.length > 1 ? 'estão' : 'está'} pensando…`)
+          // The queue live (2026-12-01): who has the turn, "digitando…", with the photo; who waits, small
+          // photos and "lendo". Read aloud as one sentence.
+          thinking.length || queued.length
+            ? h(
+                'p',
+                { className: 'dob-room-live', role: 'status' },
+                // A live region reads its text, not a label: the sentence goes in as hidden text.
+                h('span', { className: 'dob-hidden' }, liveSentence(thinking, queued)),
+                thinking.length
+                  ? h('span', { className: 'dob-room-typing', 'aria-hidden': true }, h(StackedAvatars, { bots: thinking, size: 18 }), `${namesSentence(thinking.map((bot) => bot.name))} ${thinking.length > 1 ? 'estão' : 'está'} digitando…`)
+                  : null,
+                queued.length
+                  ? h('span', { className: 'dob-room-queue', 'aria-hidden': true, title: `Na fila: ${namesSentence(queued.map((bot) => bot.name))}` }, h(StackedAvatars, { bots: queued, size: 18, max: 5 }), 'lendo')
+                  : null,
+              )
             : null,
           error ? h('p', { className: 'dob-room-error', role: 'alert' }, error) : null,
           h(
@@ -5124,6 +5146,10 @@ button.dob-room-name:focus-visible{outline:2px solid var(--dsw-alias-link);outli
 .dob-room-cost{margin-top:6px!important;font-size:12px}
 .dob-room-foot{padding:8px 24px 18px}
 .dob-room-foot>*{max-width:760px;margin-left:auto;margin-right:auto}
+.dob-room .dob-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.dob-room-typing,.dob-room-queue{display:inline-flex;align-items:center;gap:6px}
+.dob-room-queue{color:var(--dsw-alias-label-tertiary)}
+.dob-room-typing+.dob-room-queue{margin-left:10px;padding-left:10px;border-left:.5px solid var(--dsw-alias-border-l1)}
 .dob-room-live,.dob-room-error{display:flex;align-items:center;gap:8px;margin-top:0;margin-bottom:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dob-room-error{color:var(--dsw-alias-state-danger-primary,var(--dsw-alias-state-warn-primary))}
 .dob-room-mention{font-weight:600}
@@ -5374,7 +5400,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

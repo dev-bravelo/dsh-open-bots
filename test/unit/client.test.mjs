@@ -102,7 +102,10 @@ test('rooms in words: names in a sentence, the column line says who is thinking 
   assert.match(roomTimeLabel(new Date(2026, 10, 30, 9, 5).toISOString(), now), /^Ontem 09:05$/)
   assert.match(roomTimeLabel(new Date(2026, 10, 20, 9, 5).toISOString(), now), /^20\/11 09:05$/)
   // Who is thinking renders an element (React is set by apply); it is checked on screen.
-  const { mentionOptions } = moduleOf().internals
+  const { mentionOptions, liveSentence } = moduleOf().internals
+  assert.equal(liveSentence([{ name: 'Bia' }], [{ name: 'Cris' }, { name: 'Davi' }]), 'Bia está digitando; Cris e Davi esperam a vez.')
+  assert.equal(liveSentence([], [{ name: 'Cris' }]), 'Cris espera a vez.')
+  assert.equal(liveSentence([], []), '')
   const members = [{ id: 'l', name: 'Lúcio' }, { id: 'm', name: 'Moacir Mercado Livre' }, { id: 'c', name: 'Clebin' }]
   assert.deepEqual([...mentionOptions(members, '').map((o) => o.name)], ['todos', 'Lúcio', 'Moacir Mercado Livre', 'Clebin'], 'everyone first')
   assert.deepEqual([...mentionOptions(members, 'lu').map((o) => o.name)], ['Lúcio'], 'without accents')

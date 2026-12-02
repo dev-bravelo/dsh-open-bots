@@ -51,7 +51,8 @@ export function mentionsIn(text, members) {
     let index = said.indexOf(needle)
     while (index !== -1) {
       const end = index + needle.length
-      const free = !/[\p{L}\p{N}]/u.test(said[end] ?? '') && !taken.some(([from, to]) => index < to && end > from)
+      // Not inside a word or an address before the "@" either ("joao@ana.com.br" calls nobody).
+      const free = !/[\p{L}\p{N}._-]/u.test(said[index - 1] ?? '') && !/[\p{L}\p{N}]/u.test(said[end] ?? '') && !taken.some(([from, to]) => index < to && end > from)
       if (free) {
         found.push({ id: bot.id, index })
         taken.push([index, end])
@@ -60,7 +61,25 @@ export function mentionsIn(text, members) {
       index = said.indexOf(needle, index + 1)
     }
   }
-  return { todos: /@todos(?![\p{L}\p{N}])/u.test(said), ids: found.sort((a, b) => a.index - b.index).map((one) => one.id) }
+  return { todos: /(?<![\p{L}\p{N}._-])@todos(?![\p{L}\p{N}])/u.test(said), ids: found.sort((a, b) => a.index - b.index).map((one) => one.id) }
+}
+
+/**
+ * The members a message names, with or without "@": the whole name, or a word of it with four letters
+ * or more ("Helena" for "Dra. Helena Psicanalista"), as a whole word. Wider than mentionsIn, for the
+ * decisions where leaving out the bot the person meant is worse than letting one more in (who takes a
+ * request to the private chat).
+ */
+export function namedIn(text, members) {
+  const said = plain(text)
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return members
+    .filter((bot) => {
+      const name = plain(bot.name).trim()
+      const words = name.split(/[^\p{L}\p{N}]+/u).filter((word) => Array.from(word).length >= 4)
+      return [name, ...words].filter(Boolean).some((needle) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(needle)}(?![\\p{L}\\p{N}])`, 'u').test(said))
+    })
+    .map((bot) => bot.id)
 }
 
 const textOf = (blocks) =>
@@ -718,18 +737,29 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       const trigger = room.fio.find((message) => message.seq === triggers.get(where.roomId))
       if (!trigger || trigger.de !== USER) throw new Error('Só levo um assunto ao privado numa conversa aberta por uma fala do usuário neste grupo (depois de reiniciar o app, peça de novo no grupo).')
       // Who takes it (2026-12-02, real use: two bots took the same request to their private chats). A message
-      // that names bots: only them ("@todos" names everyone). A message that names nobody: one bot only, the
-      // first to take it. Decided before anything awaits, so two bots asking at once never both get it.
-      const called = mentionsIn(trigger.texto, membersOf(room))
-      if (!called.todos && called.ids.length && !called.ids.includes(where.botId)) {
-        const names = called.ids.map((id) => shared.roster.get(id)?.name ?? 'outro bot')
+      // that names bots, with or without "@" (namedIn): only them; "@todos" names everyone. A message that
+      // names nobody: one bot only, the first to take it; another waits for its delivery and takes it if that
+      // fails. Never the bot the person named is refused (review: "Ana, ..." without "@" once let Bia take it
+      // and told Ana to pass).
+      const members = membersOf(room)
+      const everyone = mentionsIn(trigger.texto, members).todos
+      const named = everyone ? [] : namedIn(trigger.texto, members)
+      if (named.length && !named.includes(where.botId)) {
+        const names = named.map((id) => shared.roster.get(id)?.name ?? 'outro bot')
         throw new Error(`O pedido de ir ao privado foi para ${names.join(' e ')}, não para você. Aqui, passe.`)
       }
       const ownerKey = `${where.roomId}:${trigger.seq}`
-      const unnamed = !called.todos && !called.ids.length
-      if (unnamed) {
+      const unnamed = !everyone && !named.length
+      while (unnamed) {
         const owner = privateOwner.get(ownerKey)
-        if (owner && owner !== where.botId) throw new Error(`${shared.roster.get(owner)?.name ?? 'Outro bot'} já levou este assunto ao privado. Aqui, passe.`)
+        if (!owner || owner.botId === where.botId) break
+        const delivered = await owner.delivery.then(
+          () => true,
+          () => false,
+        )
+        if (delivered) throw new Error(`${shared.roster.get(owner.botId)?.name ?? 'Outro bot'} já levou este assunto ao privado. Aqui, passe.`)
+        // Its delivery failed: free now; look again at who owns it.
+        if (privateOwner.get(ownerKey) === owner) privateOwner.delete(ownerKey)
       }
       const key = `${where.roomId}:${where.botId}:${trigger.seq}`
       if (sentToPrivate.has(key)) return { grupo: room.nome, bot: bot.name, ja: true }
@@ -756,16 +786,18 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       // person's request, whatever came before it, so a failure there reaches the person through the
       // leader and no chain of bot requests is inherited (review).
       const message = createUserMessage({ content: [{ type: 'text', text: blocks.join('\n\n') }], source: { kind: 'agent-message', form: 'relay' } })
-      // Nobody named: this bot owns the request from now (still before any await); a failed delivery frees it.
-      if (unnamed) {
-        privateOwner.set(ownerKey, where.botId)
-        if (privateOwner.size > 500) privateOwner.delete(privateOwner.keys().next().value)
-      }
       const delivery = (async () => {
         const agent = await liveAgent(ctx, bot)
         if (agent.status === 'running') agent.steer(message)
         else agent.followup(message)
       })()
+      // Nobody named: this bot owns the request from now, with its delivery, so another bot waits for it
+      // (set with no await since the owner was last checked); a failed delivery frees it.
+      const ownership = { botId: where.botId, delivery }
+      if (unnamed) {
+        privateOwner.set(ownerKey, ownership)
+        if (privateOwner.size > 500) privateOwner.delete(privateOwner.keys().next().value)
+      }
       delivering.set(key, delivery)
       try {
         await delivery
@@ -773,7 +805,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
         sentToPrivate.add(key)
         if (sentToPrivate.size > 500) sentToPrivate.delete(sentToPrivate.values().next().value)
       } catch (error) {
-        if (unnamed && privateOwner.get(ownerKey) === where.botId) privateOwner.delete(ownerKey)
+        if (unnamed && privateOwner.get(ownerKey) === ownership) privateOwner.delete(ownerKey)
         throw error
       } finally {
         delivering.delete(key)

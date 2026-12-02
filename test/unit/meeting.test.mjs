@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createFiles } from '../../src/host/files.js'
-import { PASS, createMeeting, isPass, mentionsIn, passWithNote, turnPrompt, withoutEcho } from '../../src/host/meeting.js'
+import { PASS, createMeeting, isPass, mentionsIn, namedIn, passWithNote, turnPrompt, withoutEcho } from '../../src/host/meeting.js'
 import { USER, createRooms } from '../../src/host/rooms.js'
 import { lastAsker } from '../../src/host/said.js'
 import { roomPath } from '../../src/shared/paths.js'
@@ -410,6 +410,32 @@ test('to the private chat: only the bot named; with nobody named, one bot only, 
     await settle(id)
     assert.equal((await meeting.toPrivate(ana, 'eu')).bot, 'Ana')
     assert.equal((await meeting.toPrivate(bia, 'eu também')).bot, 'Bia')
+    // The review's high case: a name without "@" is a name. Bia first, then Ana: Bia is told to pass, Ana takes it.
+    await meeting.say(id, 'Ana, pode falar comigo no privado?')
+    await settle(id)
+    await assert.rejects(meeting.toPrivate(bia, 'eu?'), /foi para Ana, não para você/)
+    assert.equal((await meeting.toPrivate(ana, 'sou eu')).bot, 'Ana')
+    // Two named in one message: both may take it.
+    await meeting.say(id, 'Ana e Bia, me chamem no privado')
+    await settle(id)
+    assert.equal((await meeting.toPrivate(bia, 'b')).bot, 'Bia')
+    assert.equal((await meeting.toPrivate(ana, 'a')).bot, 'Ana')
+    // An address is no call: "joao@bia2.com" names nobody, so one bot takes it.
+    await meeting.say(id, 'alguém me chama no privado? manda pra joao@bia2.com')
+    await settle(id)
+    assert.equal((await meeting.toPrivate(ana, 'eu')).bot, 'Ana')
+    await assert.rejects(meeting.toPrivate(bia, 'eu'), /Ana já levou/)
+    // Nobody named, two at once, and the first one's delivery fails: the other waits for it and takes it.
+    await meeting.say(id, 'quem me chama no privado agora?')
+    await settle(id)
+    const original = agents.get('chat-ana')
+    agents.delete('chat-ana')
+    const raced = await Promise.allSettled([meeting.toPrivate(ana, 'a'), meeting.toPrivate(bia, 'b')])
+    agents.set('chat-ana', original)
+    assert.equal(raced[0].status, 'rejected')
+    assert.match(raced[0].reason.message, /Não consegui abrir a conversa de Ana/)
+    assert.equal(raced[1].status, 'fulfilled', 'Bia waited for Ana and took it when Ana failed')
+    assert.equal(raced[1].value.bot, 'Bia')
   } finally {
     done()
   }
@@ -467,6 +493,18 @@ test("what a bot's own chat knows of its groups: recent groups it is in, newest 
   } finally {
     done()
   }
+})
+
+test('who a message names, with or without "@", for the private chat; an address calls nobody', () => {
+  const members = [{ id: 'h', name: 'Dra. Helena Psicanalista' }, { id: 's', name: 'Silvano' }, { id: 'p', name: 'Pablito' }]
+  assert.deepEqual(namedIn('Silvano, pode falar comigo no privado?', members), ['s'])
+  assert.deepEqual(namedIn('@Helena me chama no privado', members), ['h'], 'a part of the name with four letters or more')
+  assert.deepEqual(namedIn('@Dra. Helena, no privado', members), ['h'])
+  assert.deepEqual(namedIn('alguém me chama no privado?', members), [])
+  assert.deepEqual(namedIn('silvanos e pablitos', members), [], 'whole words only')
+  assert.deepEqual(mentionsIn('cópia pra joao@silvano.com.br', members).ids, [], 'an e-mail address is no mention')
+  assert.deepEqual(mentionsIn('ok @Silvano', members).ids, ['s'])
+  assert.equal(mentionsIn('x@todos', members).todos, false)
 })
 
 test('a reply without the transcript prefix the bot may copy; the rest untouched', () => {

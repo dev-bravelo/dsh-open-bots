@@ -4,18 +4,19 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createFiles } from '../../src/host/files.js'
-import { PASS, createMeeting, isPass, turnPrompt } from '../../src/host/meeting.js'
+import { PASS, createMeeting, isPass, mentionsIn, turnPrompt } from '../../src/host/meeting.js'
 import { USER, createRooms } from '../../src/host/rooms.js'
 
 /**
  * A fake Harness: sessions created by the controller become agents; a followup runs a turn that
  * answers with `reply(text)` (a string, '' for no text, or a promise).
  */
-function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) => line.startsWith('[#')) ?? ''}` } = {}) {
+function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) => line.startsWith('[#')) ?? ''}`, ...options } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'reuniao-'))
   const bots = new Map([
     ['ana', { id: 'ana', name: 'Ana' }],
     ['bia', { id: 'bia', name: 'Bia' }],
+    ['cris', { id: 'cris', name: 'Cris' }],
   ])
   const works = new Map()
   const agents = new Map()
@@ -83,7 +84,7 @@ function setup({ reply = (text) => `Resposta a: ${text.split('\n').find((line) =
   }
   let ids = 0
   const rooms = createRooms({ root, files: createFiles(), exists: (id) => bots.has(id), newId: () => `sala${++ids}` })
-  const meeting = createMeeting(ctx, shared, { rooms, root, pollMs: 5, guardMs: 2000 })
+  const meeting = createMeeting(ctx, shared, { rooms, root, pollMs: 5, guardMs: 2000, ...options })
   return { meeting, rooms, created, prompts, works, agents, cancelled, shared, done: () => rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -107,16 +108,73 @@ test('a pass is the word alone, whatever the case, quotes or final dot; anything
   for (const text of ['[passo] porque não é comigo', 'Eu passo', 'O primeiro passo é ler.', '']) assert.equal(isPass(text), false, text)
 })
 
-test('a round: every member reads at the same time; one speaks, one passes and leaves nothing; one failure stays its own', async () => {
-  const { meeting, rooms, prompts, done } = setup({ reply: (text, sessionId) => (prompts.find((p) => p.sessionId === sessionId)?.text.includes('Você é Ana') ? 'Sou eu, Ana.' : PASS) })
+test('a pass is a queue: one at a time, each reads what the ones before it said; a pass leaves nothing', async () => {
+  const { meeting, rooms, prompts, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? 'Sou eu, Ana.' : PASS) })
   try {
     const { id } = await rooms.create({ membros: ['ana', 'bia'] })
     await rooms.post(id, { de: USER, texto: 'Ana, você está aí?' })
     const results = await meeting.round(id)
     assert.deepEqual(results.map((r) => [r.bot, r.desfecho]), [['Ana', 'falou'], ['Bia', 'passou']])
     assert.deepEqual(rooms.get(id).fio.map((m) => m.de), [USER, 'ana'], 'the pass left nothing in the room')
-    assert.deepEqual(rooms.newFor(id, 'bia').map((m) => m.de), ['ana'], 'Bia read the question; Ana\'s answer is new for her')
+    assert.match(prompts[1].text, /Você é Bia[\s\S]*\[#2\] Ana: Sou eu, Ana\./, 'Bia read Ana before deciding')
+    assert.deepEqual(rooms.newFor(id, 'bia'), [], 'nothing left unheard for Bia')
     await assert.rejects(meeting.round('nenhuma'), /Não há esse grupo/)
+  } finally {
+    done()
+  }
+})
+
+test('who a message calls: @todos and @Name, in order, without accents, a longer name winning', () => {
+  const members = [
+    { id: 'ana', name: 'Ana' },
+    { id: 'anap', name: 'Ana Paula' },
+    { id: 'lucio', name: 'Lúcio' },
+    { id: 'moacir', name: 'Moacir Mercado Livre' },
+  ]
+  assert.deepEqual(mentionsIn('@Moacir Mercado Livre e @lucio, vejam isso', members), { todos: false, ids: ['moacir', 'lucio'] })
+  assert.deepEqual(mentionsIn('@Ana Paula, oi', members).ids, ['anap'], 'not Ana too')
+  assert.deepEqual(mentionsIn('@Ana e @Ana Paula', members).ids, ['ana', 'anap'])
+  assert.deepEqual(mentionsIn('@Anastácia chegou', members).ids, [], 'a name inside a longer word is no call')
+  assert.equal(mentionsIn('@todos, bom dia', members).todos, true)
+  assert.equal(mentionsIn('Bom dia, Ana', members).ids.length, 0, 'a name without @ orders nothing')
+})
+
+test('the queue: the called go first in their order; a bot called by another goes next; the others rotate', async () => {
+  const order = (prompts) => prompts.map((p) => /Você é (\w+)/.exec(p.text)[1])
+  const { meeting, rooms, prompts, done } = setup({ reply: (text) => (text.includes('Você é Cris') && !text.includes('chamou') ? '@Ana, sua vez, chamou' : `fala ${/Você é (\w+)/.exec(text)[1]}`) })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia', 'cris'] })
+    await rooms.post(id, { de: USER, texto: '@Cris e @Bia, o que acham?' })
+    await meeting.round(id)
+    // Cris, then Bia (called, in that order)... but Cris called Ana: Ana goes right after Cris.
+    assert.deepEqual(order(prompts), ['Cris', 'Ana', 'Bia'])
+    // Later bots read the earlier ones before speaking.
+    assert.match(prompts[2].text, /Cris: @Ana, sua vez[\s\S]*Ana: fala Ana/)
+  } finally {
+    done()
+  }
+  // With nobody called, the order of the others starts one further at each message of the person.
+  const second = setup({ reply: () => PASS })
+  try {
+    const { id } = await second.rooms.create({ membros: ['ana', 'bia', 'cris'] })
+    await second.meeting.say(id, 'Oi, gente')
+    for (let i = 0; i < 100 && second.meeting.busy(id); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    await second.meeting.say(id, 'Oi de novo')
+    for (let i = 0; i < 100 && second.meeting.busy(id); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.deepEqual(order(second.prompts), ['Bia', 'Cris', 'Ana', 'Cris', 'Ana', 'Bia'])
+  } finally {
+    second.done()
+  }
+})
+
+test('the whole conversation has a time limit: past it, the queue stops', async () => {
+  const { meeting, rooms, prompts, done } = setup({ conversationMs: 60, reply: () => new Promise((resolve) => setTimeout(() => resolve('devagar'), 50)) })
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia', 'cris'] })
+    await rooms.post(id, { de: USER, texto: '@todos?' })
+    const rounds = await meeting.converse(id)
+    assert.ok(prompts.length < 3, `stopped before the third bot (${prompts.length} turns)`)
+    assert.equal(rounds.length, 1)
   } finally {
     done()
   }
@@ -231,8 +289,8 @@ test('the conversation: bots answer each other for at most two more rounds, the 
     const { id } = await quiet.rooms.create({ membros: ['ana', 'bia'] })
     await quiet.rooms.post(id, { de: USER, texto: 'Ana?' })
     const rounds = await quiet.meeting.converse(id)
-    // Second round: Ana has nothing new (her own answer is already hers); Bia hears it and passes.
-    assert.deepEqual(rounds.map((r) => r.map((x) => x.desfecho)), [['falou', 'passou'], ['nada', 'passou']])
+    // In a queue Bia heard Ana before passing: the second pass finds nothing new for anyone.
+    assert.deepEqual(rounds.map((r) => r.map((x) => x.desfecho)), [['falou', 'passou'], ['nada', 'nada']])
   } finally {
     quiet.done()
   }
@@ -273,7 +331,7 @@ test('the screen sees who is thinking only while a member has something to read,
   const { meeting, rooms, done } = setup({ reply: (text) => (text.includes('Você é Ana') ? new Promise((resolve) => (release = () => resolve({ erro: 'sem cota' }))) : 'Oi') })
   try {
     const { id } = await rooms.create({ membros: ['ana', 'bia'] })
-    assert.deepEqual(meeting.live(id), { ocupada: false, pensando: [], avisos: [] })
+    assert.deepEqual(meeting.live(id), { ocupada: false, pensando: [], fila: [], avisos: [] })
     await meeting.turn(id, 'bia')
     assert.deepEqual(meeting.live(id).pensando, [], 'nothing new for Bia: never shown as thinking')
     await rooms.post(id, { de: USER, texto: 'Oi, Ana' })

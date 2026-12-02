@@ -32,6 +32,8 @@ two modes with free NVIDIA models and fresh bots.
 - "[passo] Não — tenho algo novo…" posted the pass mark; it is now the message. Other "[passo] …"
   notes stay passes and go to the log.
 - A silent opener on a single-answer question leaves a notice instead of a silent group.
+- The opener of a single-answer question is chosen when each turn starts, and a bot that asks from
+  its chat during a talk is marked right away: it never opens its own question.
 
 ## [0.5.5] - 2026-12-01
 

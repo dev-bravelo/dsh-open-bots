@@ -97,8 +97,10 @@ export function withoutEcho(text, name) {
     // punctuation counts, and not when what follows is still a pass ("Não. Nada a acrescentar."): a
     // "[passo] Não tenho nada a acrescentar" stays a pass with an explanation (passWithNote).
     // A "[passo]" right before a correction ("[passo] Correção: …") is a message too.
-    const changed = /^["'`*]*\[passo\]["'`*]*\s*(?:n[ãa]o\s*[.:;—–!-]+|(?=corre[çc]|corrig))\s*(?=\S)/i.exec(said)
-    if (changed && !/^(nada|sem|n[ãa]o|nenhum|nenhuma|tudo|est[áa]|concordo)(?![\p{L}\p{N}])/iu.test(said.slice(changed[0].length))) said = said.slice(changed[0].length)
+    const changed = /^["'`*]*\[passo\]["'`*]*\s*(?:n[ãa]o(?:\s*[.:;—–!]+|\s+-+)|(?=corre[çc][ãa]o\s*:|corrigindo\s*:))\s*(?=\S)/i.exec(said)
+    const rest = said.slice(changed?.[0].length ?? 0)
+    const stillPass = /^(nada|sem|n[ãa]o|nenhum|nenhuma|tudo|est[áa]|concordo|confere|ok|j[áa] foi|a resposta d[aoe] .*(cert|corret)[ao])(?![\p{L}\p{N}])/iu
+    if (changed && !stillPass.test(rest)) said = rest
     if (name && plain(said).startsWith(`${plain(name)}:`)) said = said.slice(name.length + 1)
     else if (name && /^(Você|Voce)\s*:/i.test(said)) said = said.replace(/^(Você|Voce)\s*:/i, '')
     said = said.trim()
@@ -647,6 +649,9 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       const room = matches[0]
       const message = await rooms.post(room.id, { de: botId, texto })
       bump()
+      // Its question joins the talk going on, if any: no pass from now on is opened by it. Marked right
+      // after the post, before anything awaits, so a pass that starts meanwhile already knows (review).
+      if (running.has(room.id)) askedDuring.set(room.id, (askedDuring.get(room.id) ?? new Set()).add(botId))
       // Members working now hear it inside their turn.
       await relay(room.id, botId)
       const called = mentionsIn(message.texto, membersOf(rooms.get(room.id) ?? room)).ids.filter((id) => id !== botId)
@@ -657,8 +662,6 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       const current = running.get(room.id)
       if (!current) start()
       else {
-        // Its question joins the talk going on: the next pass is not opened by it.
-        askedDuring.set(room.id, (askedDuring.get(room.id) ?? new Set()).add(botId))
         // A conversation already going may end before every other member heard it (they all passed
         // earlier in the pass): then a new one starts for this message, once the current one is over.
         current.finally(() =>

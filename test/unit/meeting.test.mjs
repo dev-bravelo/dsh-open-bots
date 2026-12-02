@@ -259,6 +259,17 @@ test('a reply without the transcript prefix the bot may copy; the rest untouched
   assert.equal(withoutEcho('[passo] Correção: são 485 mil.', 'Bia'), 'Correção: são 485 mil.', 'a correction after [passo] is a message')
   assert.equal(withoutEcho('[Passo] Não! Corrigindo: são 485 mil.', 'Bia'), 'Corrigindo: são 485 mil.')
   assert.equal(withoutEcho('[passo] Não - corrigindo: são 485 mil.', 'Bia'), 'corrigindo: são 485 mil.')
+  // The last review's confirmations stay passes.
+  for (const pass of [
+    '[passo] Não. Já foi respondido pela Cris.',
+    '[passo] Não. A resposta da Cris está correta.',
+    '[passo] Não. Confere.',
+    '[passo] Não. Ok.',
+    '[passo] Não-aplicável ao meu papel.',
+    '[passo] Correção nenhuma.',
+    '[passo] Corrigido pela Cris, nada a acrescentar.',
+  ]) assert.equal(passWithNote(withoutEcho(pass, 'Bia')), true, pass)
+  assert.equal(withoutEcho('[passo] Não. Estamos errados: são 485 mil.', 'Bia'), 'Estamos errados: são 485 mil.')
 })
 
 test('who a message calls: @todos and @Name, in order, without accents, a longer name winning', () => {

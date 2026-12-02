@@ -520,7 +520,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
   const membersOf = (room) => room.membros.map((id) => shared.roster.get(id)).filter(Boolean)
 
   /**
-   * The queue for a pass (2026-12-01, the person: "uma fila de quem sai primeiro"): the members the
+   * The queue for a pass (2026-12-01: the person asked for a queue by who comes out first): the members the
    * person's last message called with "@" first, in that order; then the others, in an order that
    * starts one further at each message of the person, so the same bot does not always open.
    */
@@ -535,8 +535,8 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
   }
 
   /**
-   * A pass (2026-12-01, the person: "todos trabalhando, mas se uma mensagem sai primeiro entra na
-   * leitura do turno dos outros"): every member starts at once on what is new; whoever finishes first
+   * A pass (2026-12-01: the person asked for everyone to work at once, a message that comes out first
+   * reaching the others' turns): every member starts at once on what is new; whoever finishes first
    * speaks first, and its message reaches the others still working inside their turn (relay). A member
    * that finished before a later message hears it in the next pass. The ones the message called go
    * first only in starting order. One member's failure is its outcome, never the pass's.
@@ -659,8 +659,8 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     busy: (roomId) => running.has(roomId),
     groupOf,
     /**
-     * What a bot's own chat knows of its groups (plan item 6, 2026-12-02: asked in the private chat "o
-     * que rolou no grupo?", the bot did not know; its group conversations are separate ones). Read each
+     * What a bot's own chat knows of its groups (plan item 6, 2026-12-02: asked in the private chat what
+     * went on in a group, the bot did not know; its group conversations are separate ones). Read each
      * turn as a context, never as a message: the groups the bot is in with activity in the last hours,
      * newest first, with their last lines. Empty when there is none.
      */

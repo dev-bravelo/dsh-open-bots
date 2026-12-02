@@ -253,7 +253,7 @@ test('from the group to the private chat: the subject, what the bot understood a
     const { id } = await rooms.create({ nome: 'Time', membros: ['ana', 'bia'] })
     for (let i = 1; i <= 8; i++) await rooms.post(id, { de: i % 2 ? USER : 'bia', texto: `fala ${i}` })
     await rooms.post(id, { de: 'ana', texto: `antes\ndepois ${'😀'.repeat(700)}` })
-    await meeting.say(id, '@Ana pode mandar um alô no meu privado?')
+    await meeting.say(id, '@Ana me chama no privado, por favor?')
     await settle(id)
     const group = rooms.get(id).conversas.ana
     assert.deepEqual({ ...meeting.groupOf(group) }, { roomId: id, botId: 'ana' })
@@ -273,7 +273,7 @@ test('from the group to the private chat: the subject, what the bot understood a
     const text = got[0][1].content[0].text
     assert.match(text, /^Do grupo "Time": a pedido do usuário, você trouxe um assunto/)
     assert.match(text, /O seu resumo, feito no grupo:\nO usuário pediu um alô no privado\./)
-    assert.match(text, /\[#10\] Usuário: @Ana pode mandar um alô no meu privado\?/)
+    assert.match(text, /\[#10\] Usuário: @Ana me chama no privado, por favor\?/)
     assert.equal((text.match(/^\[#\d+\]/gm) ?? []).length, 8, 'the last 8 lines')
     assert.match(text, /\[#9\] Você: antes\n {4}depois 😀+…/u, 'its own line as "Você", continuation indented, cut without splitting an emoji')
     assert.equal(got[0][1].source.senderSessionId, undefined, 'the request is the person\'s, not a bot\'s')

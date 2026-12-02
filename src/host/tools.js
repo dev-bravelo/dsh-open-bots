@@ -124,8 +124,9 @@ export function botModel(shared) {
 const SPEECH_OFF = 'A voz está indisponível agora: o módulo de fala do plugin não está ativo.'
 
 /**
- * The bot sees and switches its own voice when asked (who may ask is the persona's, per conversation; in
- * a work or group conversation another bot may too, as the person chose): with no voice or speed, it only shows
+ * The bot sees and switches its own voice when asked. Creating or adopting a new voice: in the bot's own
+ * conversation only at the user's request (persona.js RULES), in a work or group conversation also
+ * another bot's (persona.js WORK_RULE, the person's choice): with no voice or speed, it only shows
  * the current one and the options. It applies to the next "Ouvir" and to voice conversation.
  */
 export function botVoice(shared) {
@@ -157,7 +158,8 @@ export function botVoice(shared) {
       const speed = (value) => `${String(value).replace('.', ',')}x`
       const given = (value) => value !== undefined && value !== null && String(value).trim() !== ''
       // Also at another bot's request, creating or adopting a voice (which may spend credit): the person
-      // chose this when asked directly (2026-12-02). Who may ask is the persona's, per conversation.
+      // chose this when asked directly (2026-12-02). Who may ask is in the persona: the user in the bot's
+      // own conversation (RULES), also another bot in a work or group one (WORK_RULE).
       if (given(args.criar)) {
         const { count, seconds } = await speech.design(bot.id, { descricao: args.criar, amostra: args.amostra })
         const ready = `${count} prévias prontas (${seconds.map((value) => `${Math.round(value)} s`).join(', ')}).`

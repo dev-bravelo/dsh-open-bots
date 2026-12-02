@@ -189,8 +189,11 @@ sentence (`Oi! Eu sou <name>, e esta é a minha voz.`, "Hi! I'm <name>, and this
 - **Choosing.** For each profile the user wants, the plugin makes previews or library candidates;
   all say the same test sentence, with tags, on v4 Turbo; the user listens and chooses, and only
   then is a voice saved or added. Searching and listening are free; generating previews, saving
-  and adding change the account or spend credit, so they happen only when the user asks or says
-  yes (the tool says so to the bot; in the interface the user is the one who clicks).
+  and adding change the account or spend credit, so they happen only on request, never on the bot's
+  own initiative (the tool says so to the bot; in the interface the user is the one who clicks). In
+  the bot's own conversation the request is the user's (the persona's rules say so); in a work or
+  group conversation another bot may ask too, as the person chose on 2026-12-02, and there the tool
+  tells the bot nobody hears the previews and to keep one only when the request names it.
 
 ## The live conversation
 

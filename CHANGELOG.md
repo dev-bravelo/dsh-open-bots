@@ -61,8 +61,8 @@ group to the private chat, the private chat knowing the groups, and "leu e passo
     last message and passed ("Bia leu e passou"), in the same place and style as "digitando…", quieter.
   - **Data:** the pass is recorded in the group file and cleared when the bot speaks.
 
-- **A bot's own chat knows what went on in its groups.** Before, asked in its chat "o que rolou no
-  grupo?", the bot did not know: its group conversations are separate ones.
+- **A bot's own chat knows what went on in its groups.** Before, asked in its chat what went on in a
+  group, the bot did not know: its group conversations are separate ones.
   - **What it reads:** each turn, its groups with activity in the last 24 hours, up to 3, newest first,
     with the last 6 lines of each.
   - **How:** as a context, never as a chat message.

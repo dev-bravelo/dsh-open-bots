@@ -58,6 +58,8 @@ test('the memory rule states the three decisions, with examples of saving and no
   assert.match(text, /Não grave: .*cansado hoje.*; .*Memória guardada/)
   assert.match(text, /inteiro enquanto a memória é pequena, ou os fatos ligados à mensagem quando ela cresce/, 'memory arrives on its own, as the code does')
   assert.match(text, /procure com bot_memory_recall ou pergunte, em vez de inventar/)
+  // In the bot's own conversation, a new voice (it spends credit) only at the user's request, like the model.
+  assert.match(text, /Troque o seu próprio modelo, e crie ou adote uma voz nova \(gasta crédito\), só quando ele pedir\./)
   assert.doesNotMatch(text, /Antes de responder sobre algo que pode estar guardado/, 'no "always search"')
   assert.doesNotMatch(text, /camada "perfil" só para regras/, 'a rule is persona, not a fact')
 })

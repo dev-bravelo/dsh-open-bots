@@ -5,7 +5,7 @@ outlives the conversation and has its own name, photo, persona, memory, voice an
 configure it by talking to it ("from now on your name is Ana", "be more direct", "use this
 photo"), and it runs on any model in your Harness catalog, open-weight models included.
 
-> **Status: 0.5.2, with groups of bots that speak in a queue.** Tested on Windows: on `dsh web` 0.2.2 with a real model, and by the runtime
+> **Status: 0.5.3, with groups of bots that speak in a queue.** Tested on Windows: on `dsh web` 0.2.2 with a real model, and by the runtime
 > tests on DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3. Earlier versions also ran in the Desktop
 > window. macOS is expected to work (no native modules, no shell commands) but
 > was not tested. See [Compatibility](#compatibility) and [CHANGELOG.md](CHANGELOG.md).

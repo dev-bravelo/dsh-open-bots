@@ -6,6 +6,24 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-01
+
+The person asked a bot, in its own chat, to post in a group it is in, and there was no way to.
+Checked by unit tests (403), by the runtime tests on DeepSeek Harness 0.2.1-rc.3 and 0.2.3-alpha.3,
+and on `dsh web` 0.2.2 with a real model: asked in his chat to send "@Bia, qual é a capital da
+Itália?" to the group, the leader did, and Bia answered "Roma" in the group.
+
+### Added
+
+- **`bot_group_send`: a bot speaks in a group from its own chat.** The message enters the group as
+  the bot's, and the others answer there, in the queue, starting with whoever it called with
+  `@Name`. A group can be given by name or part of it; with no name, the bot's only group. It is
+  only in the bot's own chat (not in work or group conversations).
+  - A message sent while the group is talking does not stop it; if that talk ends before the others
+    heard it, a new one starts for it.
+  - A bot whose only new messages are its own takes no turn just to read them; they reach its group
+    conversation with the next message.
+
 ## [0.5.2] - 2026-12-01
 
 From the person's use of groups on the Desktop. Checked by unit tests (400), by the runtime tests on

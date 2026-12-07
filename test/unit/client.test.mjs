@@ -1443,6 +1443,25 @@ test('voice mode: the cutter releases the first sentence at once, gathers the fo
   assert.equal(spokenText('Vou ver.<|tool_call|>{"name":"x"}<|/tool_call|>', true), 'Vou ver. {"name":"x"}', 'model markers are never spoken')
 })
 
+test('voice mode: emojis never reach the live voice, also when one opens a piece; the interface and the Host cut the same text', async () => {
+  const { createSplitter, spokenText, withoutEmoji } = moduleOf().internals
+  assert.equal(spokenText('[laughs] Oi 😊! Tudo bem? 👍🏽', true), '[laughs] Oi! Tudo bem?')
+  assert.equal(spokenText('Item 1, #2 © ™ fim.', false), 'Item 1, #2 © ™ fim.', 'only emojis go')
+  const split = createSplitter({ tags: true })
+  assert.deepEqual([...split.push('Oi! 😊 Tudo bem')], ['Oi!'])
+  assert.deepEqual([...split.push('? 🎉 Sim.')], [])
+  assert.deepEqual([...split.flush()], ['Tudo bem? Sim.'])
+  // One rule in two places: the same answer for any text.
+  const { withoutEmoji: host } = await import('../../src/host/speech.js')
+  for (const text of ['Oi 😊! Tudo?', '😊 início\nfim 🎉\n✅ ok', 'Ela 👩‍⚕️ 👨‍👩‍👧 🇧🇷 1️⃣ ❤️', 'Oi😊tudo', 'Item 1, #2 3* © ® ™', '(😊) e [x] 😂.', 'Oi 😊 \n😊 fim 😊😊', 'a  😊  b', `${' '.repeat(5000)}x 😊${' '.repeat(5000)}y`, '']) {
+    assert.equal(withoutEmoji(text), host(text), JSON.stringify(text.slice(0, 40)))
+  }
+  // A long run of spaces is not quadratic on the live text either (the pending text grows with the reply).
+  const started = performance.now()
+  assert.equal(withoutEmoji(`${' '.repeat(100_000)}x 😊${' '.repeat(100_000)}y`), `${' '.repeat(100_000)}x y`)
+  assert.ok(performance.now() - started < 1000)
+})
+
 /**
  * Fake pieces of the voice mode engine: Host, conversations, connections, microphone and player.
  * stream: the browser plays MP3 as a stream (desktop); without it, as on the iPhone without

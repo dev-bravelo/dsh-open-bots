@@ -3,7 +3,8 @@
 // which go to the bots.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { castOf, createSpeech, messageText, pickVoice, speakable, splitParts, streamTexts } from '../../src/host/speech.js'
+import { castOf, createSpeech, messageText, pickVoice, speakable, splitParts, streamTexts, withoutEmoji } from '../../src/host/speech.js'
+import { createListen } from '../../src/host/listen.js'
 import { parseBot, parseVoice } from '../../src/host/storage.js'
 import { botVoice } from '../../src/host/tools.js'
 import { voiceEntries } from '../../src/host/voice.js'
@@ -63,7 +64,7 @@ const conversation = (messages) => ({
   },
 })
 
-function speechWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, fetchOptions, bots, messages = [['m1', 'Oi! [laughs] Tudo bem?']] } = {}) {
+function speechWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, fetchOptions, bots, messages = [['m1', 'Oi! [laughs] Tudo bem?']], listen, now } = {}) {
   const fetch = fakeFetch(fetchOptions)
   const { shared, records, table } = fakeShared(bots)
   const reports = []
@@ -75,6 +76,8 @@ function speechWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, fe
     shared,
     cast: config.voice?.cast,
     fallback: config.voice?.default,
+    listen,
+    ...(now ? { now } : {}),
     language: config.voice?.language ?? '',
     report: (message) => reports.push(message),
     spoke: () => (spoken += 1),
@@ -103,6 +106,125 @@ test('text to speak: no code, links, images or Markdown; emotion tags only for v
   // A task checkbox does not become an emotion tag for v4.
   assert.equal(speakable('- [x] comprar pão\n- [ ] lavar o carro', { tags: true }), 'comprar pão\nlavar o carro')
   assert.equal(speakable('Pronto.<|tool_call|>', { tags: true }), 'Pronto.', 'model markers are never spoken')
+})
+
+test('emojis never reach the audio: the reply keeps them, the speech loses them and only them', () => {
+  // The case that came from a real listening session (2026-12-07): raw emojis went to the v4 voice.
+  assert.equal(speakable('Oi 😊! Tudo bem? 👍🏽 Bora 🇧🇷 já.', { tags: true }), 'Oi! Tudo bem? Bora já.')
+  assert.equal(speakable('[laughs] Que legal 😂😂 mesmo.', { tags: true }), '[laughs] Que legal mesmo.')
+  assert.equal(speakable('Ela 👩‍⚕️ e a família 👨‍👩‍👧 chegaram ❤️', { tags: false }), 'Ela e a família chegaram')
+  assert.equal(speakable('1️⃣ primeiro e 2️⃣ segundo', { tags: true }), 'primeiro e segundo')
+  assert.equal(speakable('😊 Começo\nMeio 🎉\n✅ Fim', { tags: true }), 'Começo\nMeio\nFim')
+  assert.equal(speakable('Oi😊tudo bem', { tags: true }), 'Oi tudo bem', 'an emoji glued between two words does not glue them')
+  // Only emojis go: digits, #, *, (c), (r), TM and the text around them stay as written.
+  assert.equal(speakable('Item 1, #2 e 3* © ® ™ → fim.', { tags: true }), 'Item 1, #2 e 3* © ® ™ → fim.')
+  assert.equal(speakable('😊😊', { tags: true }), '', 'a reply of only emojis has nothing to speak')
+  assert.equal(withoutEmoji('Oi 😊 [laughs] tchau'), 'Oi [laughs] tchau')
+  assert.equal(withoutEmoji(null), '')
+  assert.equal(withoutEmoji('Oi 😊 \n😊 fim 😊😊'), 'Oi\nfim', 'a run of emojis with spaces, at a line edge and at the end of the text')
+  assert.equal(withoutEmoji('a  😊  b'), 'a b', 'the spaces around an emoji become one')
+  assert.equal(withoutEmoji('(😊) fim.'), '() fim.')
+})
+
+test('emojis: a long run of spaces does not freeze the speech (it was quadratic: 100,000 spaces took 3.5 s)', () => {
+  const started = performance.now()
+  // The spaces outside an emoji's reach are the text's own and stay; the ones around the emoji become one.
+  assert.equal(withoutEmoji(`${' '.repeat(100_000)}x 😊${' '.repeat(100_000)}y`), `${' '.repeat(100_000)}x y`)
+  assert.ok(performance.now() - started < 1000, 'linear: a few milliseconds')
+})
+
+// ---- The second pass of "Listen" (listen.js) inside the speech: what reaches the voice, the cache and the failures.
+const FLAT = 'Eu não acredito que você fez isso 😤. Depois de tudo que eu te disse, de novo. Tá bom, eu aceito.'
+const CLEAN = 'Eu não acredito que você fez isso. Depois de tudo que eu te disse, de novo. Tá bom, eu aceito.'
+const MARKED = 'Eu não acredito [stunned] que você fez isso. Depois de tudo que eu te disse, [sighs] de novo. Tá bom, eu aceito.'
+const LISTENER = { id: 'b1', name: 'Ana', sessionId: 's1', voice: { provider: 'elevenlabs', id: 'mf4', name: 'MF4', speed: 1, language: '' } }
+
+/** A second pass with a fake model: answers with `answer(text)` and counts the calls and the texts it received. */
+function listenWith({ answer = () => MARKED, now, settings = { listen: true } } = {}) {
+  const asked = []
+  const llm = {
+    async prepareCall(config) {
+      return {
+        config,
+        stream: (options) =>
+          (async function* () {
+            asked.push(options.messages[0].content[0].text)
+            await new Promise((resolve) => setImmediate(resolve))
+            const reply = await answer(options.messages[0].content[0].text)
+            yield { type: 'text-delta', index: 0, text: reply }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })(),
+      }
+    },
+  }
+  const warnings = []
+  const listen = createListen({ llm, selectionOf: async () => ({ provider: 'rota', model: 'm' }), settings, warn: (message) => warnings.push(message) })
+  return { listen, asked, warnings, now }
+}
+
+test('Listen with the second pass: the voice receives the marked text, emojis already out, and the model asks once per reply', async () => {
+  const pass = listenWith()
+  const { speech, fetch } = speechWith({ bots: [LISTENER], messages: [['m1', FLAT]], listen: pass.listen })
+  await speech.speak({ sessionId: 's1', messageId: 'm1', part: 0 })
+  const call = fetch.calls.find((item) => item.url.includes('/text-to-speech/'))
+  assert.deepEqual(call.body, { text: MARKED, model_id: 'eleven_v4_turbo' })
+  assert.deepEqual(pass.asked, [CLEAN], 'the model saw the cleaned text: no emoji, no Markdown')
+  // The same reply again, and the stream of it: the same marks, no second call to the model, no second audio.
+  const before = fetch.calls.length
+  await speech.speak({ sessionId: 's1', messageId: 'm1' })
+  assert.equal(fetch.calls.length, before)
+  const streamed = await speech.stream({ sessionId: 's1', messageId: 'm1' })
+  assert.equal(streamed.stream.texts.join(' ').replace(/\s+/g, ' '), MARKED, 'the pieces of the stream are the marked text')
+  assert.equal(pass.asked.length, 1)
+})
+
+test('Listen with the second pass: it is off by default, and does not apply to a voice with no marks, an ordinary conversation or a bot with tags in the chat', async () => {
+  const off = listenWith({ settings: {} })
+  const plain = speechWith({ bots: [LISTENER], messages: [['m1', FLAT]], listen: off.listen })
+  await plain.speech.speak({ sessionId: 's1', messageId: 'm1' })
+  assert.deepEqual(plain.fetch.calls.find((item) => item.url.includes('/text-to-speech/')).body.text, CLEAN, 'off: the cleaned plain text, and the emoji is gone')
+  assert.equal(off.asked.length, 0)
+
+  const on = listenWith()
+  // A voice that would read the brackets aloud (OpenAI): no marks, no call.
+  const openai = speechWith({ keys: { OPENAI_API_KEY: 'sk-proj-x' }, bots: [{ ...LISTENER, voice: { provider: 'openai', id: 'marin', name: 'marin', speed: 1, language: '' } }], messages: [['m1', FLAT]], listen: on.listen })
+  await openai.speech.speak({ sessionId: 's1', messageId: 'm1' })
+  // An ordinary conversation has no bot, so no model of its own to ask.
+  const ordinary = speechWith({ bots: [LISTENER], messages: [['m1', FLAT]], listen: on.listen })
+  await ordinary.speech.speak({ sessionId: 'conversa-comum', messageId: 'm1' })
+  // The bot already put marks in the chat: it directed the reading itself.
+  const directed = speechWith({ bots: [LISTENER], messages: [['m1', 'Eu aceito, [sighs] mas não gostei nada disso.']], listen: on.listen })
+  await directed.speech.speak({ sessionId: 's1', messageId: 'm1' })
+  assert.equal(directed.fetch.calls.find((item) => item.url.includes('/text-to-speech/')).body.text, 'Eu aceito, [sighs] mas não gostei nada disso.')
+  assert.equal(on.asked.length, 0, 'none of those asked the model')
+})
+
+test('Listen with the second pass: a model that changes a word is never spoken, the failure is remembered for a while, and then asked again', async () => {
+  let clock = 1_000_000
+  let good = false
+  const pass = listenWith({ answer: () => (good ? MARKED : MARKED.replace('fez', 'fiz')) })
+  const { speech, fetch } = speechWith({ bots: [LISTENER], messages: [['m1', FLAT]], listen: pass.listen, now: () => clock })
+  const spoken = () => fetch.calls.filter((item) => item.url.includes('/text-to-speech/')).at(-1).body.text
+  await speech.speak({ sessionId: 's1', messageId: 'm1' })
+  assert.equal(spoken(), CLEAN, 'the original words, not the model\'s')
+  assert.equal(pass.warnings.length, 1)
+  // Listening again right away does not wait for the model again.
+  await speech.speak({ sessionId: 's1', messageId: 'm1', part: 0 })
+  assert.equal(pass.asked.length, 1)
+  // After the wait, with a model that behaves, the reply gets its marks.
+  good = true
+  clock += 130_000
+  await speech.speak({ sessionId: 's1', messageId: 'm1' })
+  assert.equal(pass.asked.length, 2)
+  assert.equal(spoken(), MARKED)
+})
+
+test('Listen with the second pass: two clicks at once share one call to the model', async () => {
+  const pass = listenWith()
+  const { speech } = speechWith({ bots: [LISTENER], messages: [['m1', FLAT]], listen: pass.listen })
+  const [a, b] = await Promise.all([speech.speak({ sessionId: 's1', messageId: 'm1' }), speech.speak({ sessionId: 's1', messageId: 'm1' })])
+  assert.equal(pass.asked.length, 1)
+  assert.equal(a.parts, b.parts)
 })
 
 test('parts: up to the limit, at sentence ends; a sentence that is too long is cut at spaces', () => {

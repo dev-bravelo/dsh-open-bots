@@ -11,7 +11,7 @@ the same bot, with the same model, persona, memory and conversation; every word 
 The interface talks straight to the provider with single-use tokens that the host part creates,
 so a key never leaves the host. This document describes the design as of plugin version 0.1.0 on
 DeepSeek Harness 0.2.1-rc.3; the code is in `src/host/voice.js`, `voice-providers.js`,
-`speech.js`, `voicemode.js`, `delivery.js` and, for the interface, `client.js`.
+`speech.js`, `listen.js`, `voicemode.js`, `delivery.js` and, for the interface, `client.js`.
 
 **Contents:** [providers and keys](#providers-and-keys) · [dictation](#dictation) ·
 [speech: the Listen button](#speech-the-listen-button) ·
@@ -127,12 +127,86 @@ speak in the default voice.
   in the 0.2.1-rc.3 code on 2026-11-01). The host reads the text through the official history
   service (`sessionQuery.readSession`), which reads a live or stopped conversation without waking
   it, so Listen also works on a bot's old conversations.
-- **Cleaning.** Code blocks, images, links and Markdown marks are removed (tables become
+- **Cleaning.** Code blocks, images, links, emojis and Markdown marks are removed (tables become
   comma-separated items), and model markers such as `<|tool_call|>` are never spoken. Emotion
   tags such as `[laughs]` stay only for a speech model that understands them; for the others
   every bracket, including the combined (`[low, sensual]`) and the described
   (`[starting calm, then losing patience]`) forms, is removed, because the model would read it
   aloud. The interface has the same rule for live speech (`spokenText`).
+- **Emojis (2026-12-07).** A speech model reads an emoji aloud or makes a noise of it, in "Listen"
+  and in live speech alike, so both drop them (`withoutEmoji` in `speech.js`, and the same rule
+  in `client.js`, which cannot import the Host module: a test keeps the two equal). An emoji
+  goes with what is glued to it (variation selector, skin tone, keycap, joined sequences such as a
+  family or a profession, flags) and the space around it collapses to one, or to none before
+  punctuation and at the edge of a line (the cleaning is linear: a first version whose pattern began
+  with the spaces took 3.5 s on 100,000 of them). `©`, `®` and `™` stay: they are text for speech. Only the
+  audio loses them; the written conversation keeps them. The bot's name in the voice sample goes
+  through the same cleaning.
+- **In the bot settings (2026-12-07).** The line under the voice picker says what each place does:
+  in a live conversation the bot writes already meant to be spoken; in "Listen" the voice reads the
+  words as they are written, without emojis. The "Listen" button of that same row is the sample of
+  the voice, not a reply.
+- **Second pass (`voice.delivery.listen`, 2026-12-07; off by default).** A reply the bot wrote with no
+  delivery marks is read flat by a voice that understands them; before, marks in "Listen" depended on
+  the bot having put them in the chat. With `listen: true` the cleaned text of a reply goes once more
+  to the model the bot thinks with (what its own conversation uses now, as `selection.js` reads
+  it), which only inserts marks, and a lock in code decides whether the result may be spoken:
+  - **When it applies:** the setting is on and `off` is not; the voice understands marks
+    (`deliveryFor`); the reply belongs to a bot (an ordinary conversation has no model of its own
+    to ask); the text has 20 to 4,000 characters; and it has no mark yet (when the bot directed the
+    reading in the chat, that stays). Anything else is spoken as before.
+  - **The lock, character by character (`lockTags`, `listen.js`).** The model's text, with its marks
+    taken out, must equal the text that would have been spoken: only runs of white space (spaces,
+    tabs, line breaks) may differ. One changed, dropped, added or reordered character, a preamble,
+    quotes or a code fence, and the plain text is spoken instead. A mark must stand between spaces
+    or at the edge of the text, never inside or glued to a word. The model is never trusted with
+    the words.
+  - **Density ceiling.** At most `ceil(words / n)` marks, with `n` = 25 (`sparse`), 12 (`natural`,
+    the default) or 6 (`rich`) from `voice.delivery.intensity`, at least one and never more than 40.
+    The prompt asks for no more than that; if the model gives more, the ones kept are spread over the
+    text (the first, the last and the ones between), which never touches a word.
+  - **The prompt** is the rules about the words plus `deliveryLines` (the same delivery direction of
+    the live mode, with `intensity` and `extra`). It carries no vocabulary and no emoji-to-mark or
+    punctuation-to-mark mapping (directive of 2026-12-07: the model reads intent, state and turns).
+  - **The call.** `ctx.llm.prepareCall(config, signal, configure)` and the prepared call's
+    `stream(options)`: one system text and the reply as the only user message, no tools, no
+    conversation, no memory, the lightest reasoning level the model offers, 25 s limit. Checked on
+    2026-12-07 in the `dsh-llm` packages of 0.2.1-rc.3, 0.2.2-rc.1, 0.2.3-alpha.2 and 0.2.3-alpha.3
+    (`prepareCall` is documented in the package README, and the official `dsh-session-title-llm`
+    makes its auxiliary call the same way). The text of the model's chunks is read directly (only
+    `text-delta`, ending with a `stop` finish; a text cut at the token limit is never spoken).
+  - **The output cap.** The model's own (`defaultMaxTokens` of its exact metadata) or 8,192 when it
+    announces none, and never more than 16,384. A first version asked for about 1,600 tokens, and on
+    a reasoning model that cannot be turned down (the two NVIDIA models of the trial offer no
+    level) its thoughts used them up: the call ended at the limit and nothing was spoken. The
+    deadline, not the cap, is what bounds the wait. A call that ends without `stop` says why in the
+    notice (`chegou ao limite de tokens`, or the provider's own reason for an error).
+  - **Cache and failure.** The marked text is kept by conversation, message and voice model (16
+    replies): the parts of one reply, its stream and a second listening speak the same marks and
+    the model is asked once; two clicks at once share one call. A failure (the model changed a word,
+    was cut, did not answer, was refused, or the bot has no model) speaks the plain text, records the
+    reason once in the notice list and the Harness log (it is not an alert: the leader is not
+    told) and is remembered for 2 minutes, so listening again does not wait again. The 25 s limit
+    also wins over a model adapter that ignores the cancellation signal.
+  - **Cost and wait.** One model call per reply listened to (the bot's own model, no voice
+    credit), and the sound starts after it. That is why it is off by default. The written
+    conversation is never changed. How long the wait is depends entirely on the model: measured on
+    2026-12-07 on the free NVIDIA route (reasoning models, no level to turn thinking down), it
+    took 12 to 24 s on the 120B model (3 of 3 replies marked) and 23 to 25 s on the 30B one (1 of 3
+    marked; the other two hit the 25 s limit and were spoken plain). The bot's own reply on the same
+    route took 2 to 10 s. A fast model should make it short *[unproven: not measured on the user's
+    own models]*. Repeating "Listen" on a reply costs no model call.
+  - **Tried end to end (2026-12-07), isolated Harness, real model and real ElevenLabs `eleven_v4_turbo`
+    in Portuguese.** A test bot with a log of what the voice receives: the text sent to the voice was
+    the written reply plus marks (`[sympathetic]`, `[calm, reassuring]`, `[hopeful]`, `[playful]`,
+    `[measured]`...), word for word, with the emojis out; the stream pieces and the whole parts
+    carried the same marks; a second request for the same reply made no new model call and no new
+    voice request; with a model that did not answer in time, the plain text was spoken and the reason
+    was recorded once. About 1,500 characters of speech were spent in all.
+  - **Not verified (2026-12-07):** whether the marked audio sounds better to the user than the plain
+    one (two side-by-side pairs were made for listening, in the local evidence folder), how it
+    behaves with several voices and with long replies, and the wait on the models the user actually
+    uses *[unproven]*.
 - **Streaming.** Where the provider has a live format, `POST /api/open-bots/speak` with `stream`
   returns a single-use WebSocket address, the voice and the text pieces: a short first piece
   (up to 140 characters, the first sentence or the start of it) so that sound starts soon, then
@@ -540,7 +614,8 @@ to dialogue):
 - a tag describes the sound of the voice, not a gesture or scene (`[standing]` and `[grinning]`
   are not spoken).
 
-**The vocabulary** (`DELIVERY['audio-tags'].categories`) has five families: emotion (`[excited]`,
+**The examples** (`DELIVERY['audio-tags'].categories`) are five families, shown to the model only as
+the format and never as a list to pick from: emotion (`[excited]`,
 `[curious]`, `[proud]`, `[sad]`, `[angry]`, `[shy]`, `[tender]`, `[thoughtful]`), sensuality
 (`[sensual]`, `[sultry]`, `[breathy]`, `[low, intimate]`, `[flirtatious]`, `[soft moan]`; the
 documentation does not list it as a family, but v4 accepts an invented tag and these suit a
@@ -550,18 +625,31 @@ low-volume, close-voice channel), delivery (`[whispers]`, `[softly]`, `[low]`, `
 `[exhales]`, `[inhales deeply]`, `[clears throat]`, `[gasp]`).
 
 **The assembled lines** state: where the tag goes (before the passage, or after it for a
-reaction); to feel the sentence first (where it starts, turns and ends) and write the tag at the
-turn; that a tag holds until the delivery changes, so mark the turn and not every sentence; the
-quantity rule of the chosen intensity; that two or three fit in one bracket; the reach of about 5
-words (for a long pause, prefer `[pause]` or ellipses); to match the tag to the voice; examples
-by family; that the list is open and a precise English description is allowed; the user's own
-marks; and the closing rules below. Two rules came from a voice test session on 2026-11-03: a
+reaction); to feel the sentence first (what the speaker wants with it, where it starts, turns and
+ends) and write the tag at the turn; that there is no list to pick from, so the model describes the
+delivery in English as precisely as the sentence needs, and that no word, punctuation or symbol of
+the writing points to a tag by itself (they are clues; intent, state and turn decide); that a tag
+holds until the delivery changes, so mark the turn and not every sentence; the quantity rule of the
+chosen intensity; that two or three fit in one bracket; the reach of about 5 words (for a long
+pause, prefer `[pause]` or ellipses); to match the tag to the voice; the examples, by family, as the
+format only; the user's own marks; and the closing rules below. Two rules came from a voice test session on 2026-11-03: a
 `[softly]` at the start of every line left the whole session in a whisper, so the base tone comes
 from the moment and not from habit (a quiet voice is for a delicate passage, not for opening
 the speech, except in an intimate scene), and `[pause]` in 20 of 23 answers, always in the same
 place, so a tag repeated in every answer becomes a tic and the speech may go without one. The
 last lines say that a tag describes the sound of the voice, not a gesture, and that tags are not
 spoken.
+
+**One source, no list of its own (directive of 2026-12-07).** The tags are not a closed list and not
+a table of fixed rules: the model interprets the intent, the state and the emotional turns of what
+is said and applies tags as it understands, in the live mode and in any other prompt that asks for
+them. The second pass over a written reply, for Listen, is one such prompt *[planned, not built
+yet]*. It must assemble its direction from `deliveryLines`, with no list of its own and no
+emoji-to-tag or punctuation-to-tag mapping, and it must give the model the reply as written, emojis
+included, as clues to the tone: the emojis leave only the text that is spoken (`withoutEmoji` in
+`speakable`), after the model has read them. `voice.delivery.extra` stays the user's optional
+preference and is not a default. `test/unit/delivery.test.mjs` guards the default direction: no
+arrow, no emoji and no "pick from the list" wording.
 
 **The setting `voice.delivery`:**
 
@@ -570,6 +658,7 @@ spoken.
 | `off: true` | Removes the delivery direction; the mode's other rules (speak first, speak briefly) stay |
 | `intensity` | The quantity rule. `sparse`: `Na dúvida, fique em uma por resposta.` ("When in doubt, stay with one per answer."); `natural` (default): a short answer needs one or two, a scene, joke or news with emotion marks each turn; `rich`: mark every clause that changes tone, since too many tags hurt less than too few |
 | `extra` | Pairs of intention → tag, in the user's own way, with no code. Example: `extra: { shy: '[timid, hesitant]' }`. A value is a text or a list of texts; anything else is ignored, so a badly written setting does not become `[object Object]` in the prompt |
+| `listen: true` | Turns on the second pass of "Listen" ([Speech: the Listen button](#speech-the-listen-button)): the bot's model inserts the marks in a reply that has none, and a lock keeps every word. Off by default (only the boolean `true` turns it on); `off: true` turns it off too. `intensity` and `extra` apply to it |
 
 `start()` still answers the interface with `tags`, now derived from the capability. Tests:
 `test/unit/delivery.test.mjs` and the prompt cases in `test/unit/voicemode.test.mjs`.

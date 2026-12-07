@@ -20,12 +20,15 @@ import { createHash } from 'node:crypto'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { SPEED } from './storage.js'
 import { deliveryFor } from './delivery.js'
+import { LISTEN_FAILURE_TTL_MS, createListen } from './listen.js'
+import { botSelection } from './selection.js'
 import { FORMATS } from './voice-providers.js'
 import { bodyOf, detailOf, fetchWithin, voiceEntries } from './voice.js'
 import { languageCode, liveUrl } from './voicemode.js'
 
 export const name = 'speech'
-export const inject = ['credentials', 'sessionQuery']
+// llm and agents: only for the second pass of "Listen" (listen.js), which asks the bot's own model.
+export const inject = ['credentials', 'sessionQuery', 'llm', 'agents']
 
 /** Characters per audio part: the interface plays the first while the next one is made. */
 export const PART_CHARS = 1200
@@ -43,13 +46,48 @@ export const DESIGN_TIMEOUT_MS = 120_000
 const fold = (text) => String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim()
 
 /**
- * The text ready to be spoken: no code, links, images or Markdown marks. Emotion tags
+ * One emoji with what is glued to it: variation selector, skin tone, keycap, tag characters and
+ * the joined sequences (family, profession). A flag is two regional indicators. (c), (r) and TM are
+ * pictographs for Unicode but ordinary text for speech, so they stay. Same rule as withoutEmoji in
+ * client.js (the interface cannot import this module); a test keeps the two equal.
+ */
+const EMOJI =
+  '(?:(?![\\u00A9\\u00AE\\u2122])\\p{Extended_Pictographic}(?:[\\uFE0F\\u20E3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]|\\u200D\\p{Extended_Pictographic})*|\\p{Regional_Indicator}+|[0-9#*]\\uFE0F?\\u20E3)'
+const EMOJI_RUN = new RegExp(`${EMOJI}(?:[ \\t]*${EMOJI})*`, 'gu')
+
+/**
+ * The text without emojis: a speech model reads them aloud or makes a noise of them, and the text
+ * of the conversation stays as it was (only the audio loses them). The space around an emoji
+ * collapses to one, or to none before punctuation and at the edge of a line. The regular expression
+ * finds only the emojis and the spaces around them are taken by hand: a pattern that began with the
+ * spaces was quadratic on a long run of them (20,000 spaces took 140 ms, 100,000 took 3.5 s).
+ */
+export function withoutEmoji(text) {
+  const source = String(text ?? '')
+  let out = ''
+  let kept = 0
+  for (const run of source.matchAll(EMOJI_RUN)) {
+    let start = run.index
+    let end = start + run[0].length
+    while (start > kept && (source[start - 1] === ' ' || source[start - 1] === '\t')) start--
+    while (source[end] === ' ' || source[end] === '\t') end++
+    const before = start > 0 ? source[start - 1] : ''
+    const after = source[end] ?? ''
+    const joiner = !before || /[\r\n]/.test(before) || !after || /[\r\n]/.test(after) || /[.,;:!?…)\]}»”"']/.test(after) ? '' : ' '
+    out += source.slice(kept, start) + joiner
+    kept = end
+  }
+  return out + source.slice(kept)
+}
+
+/**
+ * The text ready to be spoken: no code, links, images, emojis or Markdown marks. Emotion tags
  * ([laughs], [sighs]...) are kept only for the speech model that understands them; the others
  * would read them aloud.
  */
 export function speakable(text, { tags = false } = {}) {
   // Model markers that leak into the text (such as <|tool_call|>) are never spoken.
-  let out = String(text ?? '').replace(/\r\n/g, '\n').replace(/<\|[^|<>]{0,40}\|>/g, ' ')
+  let out = withoutEmoji(String(text ?? '').replace(/\r\n/g, '\n').replace(/<\|[^|<>]{0,40}\|>/g, ' '))
   // A code block is not read aloud; what matters from it is written in the conversation.
   out = out.replace(/```[\s\S]*?(?:```|$)/g, '\n')
   out = out.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
@@ -182,7 +220,7 @@ function createCache(size = AUDIO_CACHE_SIZE) {
  * Bot speech. entries: the providers (voiceEntries); resolveKey: the key by name; eventsOf: the
  * records of a conversation; shared: the roster and the identity, used to save each bot's voice;
  * report: receives the voice service errors (key, provider, network); spoke: signals that speech
- * works again.
+ * works again; listen: the second pass of "Listen" (createListen), or nothing for the plain text.
  */
 export function createSpeech({
   entries,
@@ -191,6 +229,7 @@ export function createSpeech({
   shared,
   cast,
   fallback,
+  listen,
   language = '',
   report = () => {},
   spoke = () => {},
@@ -203,6 +242,11 @@ export function createSpeech({
   const audio = createCache()
   // The text of each reply already read: the following parts do not reread the whole conversation.
   const texts = createCache(16)
+  // The text of each reply after the second pass (or plain, when it did not apply), by conversation and
+  // message: the parts of one reply, the stream and a second listening all speak the same marks, and the
+  // model is asked once. A failure is remembered for LISTEN_FAILURE_TTL_MS, so listening again does not wait again.
+  const marked = createCache(16)
+  const marking = new Map()
   let queue = Promise.resolve()
   const serial = (task) => {
     const run = queue.then(task)
@@ -381,7 +425,35 @@ export function createSpeech({
   /** The bot that owns this conversation, including one of its old conversations. */
   const botOfSession = (sessionId) => roster().bySession(sessionId) ?? roster().list().find((bot) => bot.previousSessions?.includes(sessionId))
 
-  /** A reply's text and the voice that reads it: the owning bot's, or the default. */
+  /**
+   * What is spoken of a reply: the text cleaned for this voice (speakable) and, when the second pass of
+   * "Listen" is on and applies (listen.js), with the delivery marks the bot's model inserted, locked so
+   * that no word changed. Only a bot's reply, and only for a voice that understands marks: the others
+   * would read them aloud. Never throws and never waits for a failed pass again: it gives the plain text.
+   */
+  async function spokenOf({ sessionId, messageId, bot, entry, text }) {
+    const tags = tagsOf(entry)
+    const plain = speakable(text, { tags })
+    if (!listen?.enabled || !tags || !bot || !plain) return plain
+    const key = `${sessionId}|${messageId}|${entry.id}|${entry.ttsModel}`
+    const saved = marked.get(key)
+    if (saved && saved.plain === plain && (!saved.failed || now() - saved.at < LISTEN_FAILURE_TTL_MS)) return saved.text
+    // Two requests for the same reply at once (a double click) share one call to the model.
+    if (!marking.has(key)) {
+      const capability = deliveryFor(FORMATS[entry.format], entry.ttsModel)
+      const run = listen
+        .annotate({ bot, capability, text: plain })
+        .then((result) => {
+          marked.set(key, { plain, text: result.text, failed: result.failed, at: now() })
+          return result.text
+        })
+        .finally(() => marking.delete(key))
+      marking.set(key, run)
+    }
+    return marking.get(key)
+  }
+
+  /** A reply's spoken text and the voice that reads it: the owning bot's, or the default. */
   async function replyOf(sessionId, messageId) {
     // Without the roster, ordinary conversations still speak in the default voice.
     const bot = shared.roster ? botOfSession(sessionId) : undefined
@@ -393,7 +465,8 @@ export function createSpeech({
     }
     if (text === undefined) throw new Error('Não achei essa resposta na conversa.')
     const voice = bot ? await ensure(bot) : await defaultVoice()
-    return { voice, entry: await entryOf(voice.provider), text }
+    const entry = await entryOf(voice.provider)
+    return { voice, entry, spoken: await spokenOf({ sessionId, messageId, bot, entry, text }) }
   }
 
   /** The sample: a short sentence in the given voice, or the bot's, at its speed. */
@@ -404,7 +477,8 @@ export function createSpeech({
     const entry = await entryOf(current.provider)
     const voice = voiceId ? (await voices(entry)).find((item) => item.id === voiceId) : current
     if (!voice) throw new Error('Essa voz não está na conta.')
-    return { voice: { ...current, id: voice.id, name: voice.name }, entry, text: `Oi! Eu sou ${bot.name}, e esta é a minha voz.` }
+    // The bot's name goes through the same cleaning as a reply: a name with an emoji is not read aloud.
+    return { voice: { ...current, id: voice.id, name: voice.name }, entry, spoken: speakable(`Oi! Eu sou ${bot.name}, e esta é a minha voz.`, { tags: tagsOf(entry) }) }
   }
 
   return {
@@ -561,16 +635,16 @@ export function createSpeech({
      * @returns audio (mp3), part, parts, speed and the voice name.
      */
     speak: ({ sessionId, messageId, part = 0 }) => reporting(async () => {
-      const { voice, entry, text } = await replyOf(sessionId, messageId)
-      const parts = splitParts(speakable(text, { tags: tagsOf(entry) }))
+      const { voice, entry, spoken } = await replyOf(sessionId, messageId)
+      const parts = splitParts(spoken)
       if (!parts.length) throw new Error('Esta resposta não tem texto para falar.')
       const index = Math.min(Math.max(0, Math.trunc(Number(part) || 0)), parts.length - 1)
       return { audio: await synthesize(entry, voice, parts[index]), part: index, parts: parts.length, speed: voice.speed, voice: voice.name }
     }),
     /** A short sentence in the given voice (or the bot's), to listen to before choosing. */
     sample: (botId, voiceId) => reporting(async () => {
-      const { voice, entry, text } = await sampleOf(botId, voiceId)
-      return { audio: await synthesize(entry, voice, text), part: 0, parts: 1, speed: voice.speed, voice: voice.name }
+      const { voice, entry, spoken } = await sampleOf(botId, voiceId)
+      return { audio: await synthesize(entry, voice, spoken), part: 0, parts: 1, speed: voice.speed, voice: voice.name }
     }),
     /**
      * "Listen" as a stream (added 2026-11-01: the sound starts while the provider generates): the
@@ -580,9 +654,9 @@ export function createSpeech({
      * @param request - { sessionId, messageId } of a reply, or { sample: { botId, voice? } }.
      */
     stream: (request) => reporting(async () => {
-      const { voice, entry, text } = request.sample ? await sampleOf(request.sample.botId, request.sample.voice) : await replyOf(request.sessionId, request.messageId)
+      const { voice, entry, spoken } = request.sample ? await sampleOf(request.sample.botId, request.sample.voice) : await replyOf(request.sessionId, request.messageId)
       if (!FORMATS[entry.format].live) return { stream: null, speed: voice.speed, voice: voice.name }
-      const pieces = streamTexts(speakable(text, { tags: tagsOf(entry) }))
+      const pieces = streamTexts(spoken)
       if (!pieces.length) throw new Error('Esta resposta não tem texto para falar.')
       let url
       try {
@@ -622,7 +696,14 @@ export function apply(ctx, config, shared) {
     const spoke = () => {
       last = ''
     }
-    const speech = createSpeech({ entries, resolveKey, eventsOf, shared, cast: config.voice?.cast, fallback: config.voice?.default, language: config.voice?.language ?? '', report, spoke })
+    // The second pass of "Listen" (voice.delivery.listen, off by default): asks the model the bot thinks with.
+    const listen = createListen({
+      llm: ctx.llm,
+      selectionOf: (bot) => botSelection(ctx, shared, bot),
+      settings: config.voice?.delivery ?? {},
+      warn: (message) => shared.warn?.(message),
+    })
+    const speech = createSpeech({ entries, resolveKey, eventsOf, shared, cast: config.voice?.cast, fallback: config.voice?.default, listen, language: config.voice?.language ?? '', report, spoke })
     shared.speech = speech
     // Voice key saved or deleted: the interface rereads the list and shows or hides "Listen".
     const keyNames = new Set(entries.map((entry) => entry.keyName).filter(Boolean))

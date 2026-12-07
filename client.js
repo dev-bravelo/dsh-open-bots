@@ -2956,7 +2956,7 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         h(
           'p',
           { className: `dob-help${message.error || status?.state === 'erro' ? ' dob-error' : ''}`, role: 'status' },
-          message.text || (status?.state === 'erro' ? status.message : value ? `Pela ${value.provider.name}. Vale no "Ouvir" de cada resposta e na conversa por voz.` : ''),
+          message.text || (status?.state === 'erro' ? status.message : value ? `Pela ${value.provider.name}. Na conversa por voz, o bot escreve para ser falado. No "Ouvir" da resposta, a voz lê as palavras como estão escritas, sem emojis.` : ''),
         ),
         value ? h(MoreVoices, { bot, store, provider: value.provider, disabled: off, onChanged: load }) : null,
       )
@@ -3396,11 +3396,43 @@ registerProcessor('open-bots-mic', OpenBotsMic)
     }
 
     /**
-     * The text of a segment ready to be spoken: no code, links or Markdown marks. Emotion marks stay only
-     * for a voice that understands them.
+     * One emoji with what is glued to it (variation selector, skin tone, keycap, tag characters, joined
+     * sequences, flags). (c), (r) and TM stay: ordinary text for speech. Same rule as withoutEmoji in the
+     * Host part (src/host/speech.js): the interface cannot import it, and a test keeps the two equal.
+     */
+    const EMOJI =
+      '(?:(?![\\u00A9\\u00AE\\u2122])\\p{Extended_Pictographic}(?:[\\uFE0F\\u20E3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]|\\u200D\\p{Extended_Pictographic})*|\\p{Regional_Indicator}+|[0-9#*]\\uFE0F?\\u20E3)'
+    const EMOJI_RUN = new RegExp(`${EMOJI}(?:[ \\t]*${EMOJI})*`, 'gu')
+
+    /**
+     * The text without emojis (a speech model reads them aloud); the written reply keeps them. The regular
+     * expression finds only the emojis and the spaces around them are taken by hand: a pattern that began
+     * with the spaces was quadratic on a long run of them, and this runs on the growing text of a live reply.
+     */
+    function withoutEmoji(text) {
+      const source = String(text ?? '')
+      let out = ''
+      let kept = 0
+      for (const run of source.matchAll(EMOJI_RUN)) {
+        let start = run.index
+        let end = start + run[0].length
+        while (start > kept && (source[start - 1] === ' ' || source[start - 1] === '\t')) start--
+        while (source[end] === ' ' || source[end] === '\t') end++
+        const before = start > 0 ? source[start - 1] : ''
+        const after = source[end] ?? ''
+        const joiner = !before || /[\r\n]/.test(before) || !after || /[\r\n]/.test(after) || /[.,;:!?…)\]}»”"']/.test(after) ? '' : ' '
+        out += source.slice(kept, start) + joiner
+        kept = end
+      }
+      return out + source.slice(kept)
+    }
+
+    /**
+     * The text of a segment ready to be spoken: no code, links, emojis or Markdown marks. Emotion marks
+     * stay only for a voice that understands them.
      */
     function spokenText(text, tags) {
-      let out = String(text ?? '')
+      let out = withoutEmoji(String(text ?? ''))
         // Model markers that leak into the text (such as <|tool_call|>) are never spoken.
         .replace(/<\|[^|<>]{0,40}\|>/g, ' ')
         .replace(/```[\s\S]*?(?:```|$)/g, ' ')
@@ -5561,7 +5593,7 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
     exports.inject = ['slots', 'sessions', 'uiWorkspace']
     exports.apply = apply
     // Pure pieces, exposed for the tests.
-    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, GroupChip, RoomText, boldMentions, passersOf, previewText, bubbleText, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
+    exports.internals = { createStore, NewChatButton, HeaderNewChat, HeaderBadge, ExchangeLine, ExchangeChip, activityOf, exchangeText, BotSendRow, sendRowText, callArg, RoomPage, RoomRow, RoomAvatar, namesSentence, roomMeta, roomTimeLabel, createRoomSelection, mentionOptions, liveSentence, GroupChip, RoomText, boldMentions, passersOf, previewText, bubbleText, FolderControl, folderName, VoiceView, BotsColumn, botMatches, COLUMN_PRIORITY, BotSettings, PersonaField, inkFor, initialOf, permissionLabel, apiUrl, metaOf, keySourceLabel, keyResultMessage, VoiceSection, createDictationEnter, createSpeaker, ListenAction, createSplitter, spokenText, withoutEmoji, createLiveEngine, createLiveViews, streamingSource, isEcho, galleryLayout, formatDuration, turnOf, createMediaStore, MediaStrip, MediaViewer, VideoCard, ImageTile }
     return exports
   },
 })

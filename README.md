@@ -149,6 +149,8 @@ Everything works without configuration. Optional settings go in your profile's p
         - Nina
       delivery:                 # emotion tags in voice mode (ElevenLabs)
         intensity: natural      # sparse, natural or rich; `off: true` turns them off
+        listen: false           # true: "Listen" asks the bot's model to add the tags to a reply that has none
+                                # (no word changes; one model call per reply listened to; off by default)
         extra:                  # your own tags, by name
           shy: "[timid, hesitant]"
 ```

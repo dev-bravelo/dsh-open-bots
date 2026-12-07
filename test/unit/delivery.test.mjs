@@ -47,6 +47,25 @@ test('the list is open: an invented mark is accepted', () => {
   assert.match(deliveryLines({ capability: TAGS }).join('\n'), /descreva a entrega em inglês/)
 })
 
+test('directive 2026-12-07: the marks are the model\'s reading of intent, state and turns, never a list or a rule table', () => {
+  const text = deliveryLines({ capability: TAGS }).join('\n')
+  assert.match(text, /o que quem fala quer com ela, em que estado ela começa, onde vira e como termina/, 'intent, state and turn')
+  assert.match(text, /Não há lista a escolher/)
+  assert.match(text, /Nenhuma palavra, pontuação ou símbolo da escrita aponta sozinho para uma marca/, 'writing is a clue, not a rule')
+  assert.match(text, /Exemplos só para mostrar o formato, nunca uma lista a escolher/)
+  assert.ok(text.indexOf('Não há lista a escolher') < text.indexOf('Exemplos só para mostrar'), 'the model reads that there is no list before it meets the examples')
+  assert.doesNotMatch(text, /A lista não fecha|Exemplos, por família/, 'the old wording made the known marks the main vocabulary')
+  // No default mapping: the arrow (intent → marks) only exists in the user's own line, and no emoji sits in the text.
+  assert.doesNotMatch(text, /→/)
+  assert.doesNotMatch(text, /\p{Extended_Pictographic}/u)
+})
+
+test('a family that takes no invented mark keeps its examples as what the voice understands', () => {
+  const text = deliveryLines({ capability: { ...TAGS, acceptsFreeform: false } }).join('\n')
+  assert.doesNotMatch(text, /Não há lista a escolher|nunca uma lista a escolher/)
+  assert.match(text, /Marcas que esta voz entende: .*\[laughs\]/)
+})
+
 test('intensity changes the quantity rule; an unknown value falls back to natural', () => {
   assert.match(deliveryLines({ capability: TAGS, intensity: 'sparse' }).join('\n'), /uma por resposta/)
   assert.match(deliveryLines({ capability: TAGS, intensity: 'rich' }).join('\n'), /cada oração que muda de tom/)

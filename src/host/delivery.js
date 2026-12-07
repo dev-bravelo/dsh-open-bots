@@ -11,6 +11,14 @@
 //
 // Source: ElevenLabs documentation on audio tags (v3/v4 and v4 Turbo), read on 2026-11-02.
 //
+// Directive (2026-12-07): the marks are never a closed list and never a table of fixed rules. The
+// model reads the intent, the state and the turns of what is said, and applies marks as it
+// understands, in the live mode and in any other prompt that asks for them (the second pass over a
+// written reply, for Listen). Whoever builds such a prompt assembles it from deliveryLines: no list
+// of its own, and no emoji-to-mark or punctuation-to-mark mapping. The examples below show the
+// format and nothing else. The user's own preferences (voice.delivery.extra) stay optional and are
+// not a default.
+//
 // A new family is an entry in DELIVERY and a line in the provider's format, in voice-providers.js.
 
 /** How each markup family behaves. */
@@ -30,8 +38,9 @@ export const DELIVERY = {
     rehearsal: true,
     // The mark matches the voice's manner: a serious voice does not laugh well, a calm voice does not shout (ElevenLabs guidance).
     voiceMatch: true,
-    // Mark families and examples. "pausa" (pause) and "reação" (reaction) exist because they were
-    // exactly the ones the old prompt vetoed; the v4 doc lists the non-verbal family, and v4 Turbo needs them.
+    // Examples of the format, by family, for reference only: not a vocabulary to pick from. "pausa"
+    // (pause) and "reação" (reaction) exist because they were exactly the ones the old prompt vetoed;
+    // the v4 doc lists the non-verbal family, and v4 Turbo needs them.
     categories: [
       { name: 'emoção', examples: ['[excited]', '[curious]', '[proud]', '[sad]', '[angry]', '[shy]', '[tender]', '[thoughtful]'] },
       // Erotic/sensual register: the doc does not list it as a family, but v4 accepts an invented mark,
@@ -66,7 +75,10 @@ export function deliveryLines({ capability, extra = {}, intensity = 'natural' } 
     `- Para dirigir a entrega, use marcações em inglês entre colchetes, logo antes do trecho que elas mudam${capability.after ? ', ou logo depois dele quando a reação vem do que acabou de ser dito ("difícil assim. [sighs]")' : ''}.`,
   ]
   if (capability.rehearsal) {
-    lines.push('- Antes de responder, sinta o que a frase pede: em que estado ela começa, onde vira e como termina. Escreva já com a marca no ponto da virada, não depois de pronta.')
+    lines.push('- Antes de responder, sinta o que a frase pede: o que quem fala quer com ela, em que estado ela começa, onde vira e como termina. Escreva já com a marca no ponto da virada, não depois de pronta.')
+  }
+  if (capability.acceptsFreeform) {
+    lines.push('- Não há lista a escolher: a marca é a sua leitura da fala, então descreva a entrega em inglês, com a precisão que a frase pede ("[low, gravelly voice]" em vez de uma palavra vaga), como [out of breath after the stairs] ou [starting calm, then losing patience]. Nenhuma palavra, pontuação ou símbolo da escrita aponta sozinho para uma marca: são pistas, e o que decide é a intenção, o estado e a virada de cada fala.')
   }
   if (capability.carriesForward) {
     lines.push('- A marca vale do ponto onde entra até a entrega mudar, e não volta atrás: marque a virada, não cada frase, e não repita a mesma marca seguida.')
@@ -76,9 +88,13 @@ export function deliveryLines({ capability, extra = {}, intensity = 'natural' } 
   if (capability.approxWords) lines.push(`- Cada marca alcança umas ${capability.approxWords} palavras; numa pausa longa, prefira [pause] ou reticências a marcar o trecho todo.`)
   if (capability.voiceMatch) lines.push('- Case a marca com o jeito da sua voz: uma voz séria não ri bem, uma voz calma não grita.')
   const examples = (capability.categories ?? []).map((category) => `${category.name}: ${(category.examples ?? []).join(', ')}`)
-  if (examples.length) lines.push(`- Exemplos, por família: ${examples.join('; ')}.`)
-  if (capability.acceptsFreeform) {
-    lines.push('- A lista não fecha: se nenhuma marca conhecida disser o que a frase pede, descreva a entrega em inglês, de preferência com precisão ("[low, gravelly voice]" em vez de uma palavra vaga), como [out of breath after the stairs] ou [starting calm, then losing patience].')
+  if (examples.length) {
+    // A family that takes an invented mark gets the examples as format only; a closed one, as what it understands.
+    lines.push(
+      capability.acceptsFreeform
+        ? `- Exemplos só para mostrar o formato, nunca uma lista a escolher: ${examples.join('; ')}.`
+        : `- Marcas que esta voz entende: ${examples.join('; ')}.`,
+    )
   }
   // Each intent takes a text or a list of texts; the rest (object, number, empty) is left out, so a
   // badly written configuration does not turn into "[object Object]" in every turn's prompt.

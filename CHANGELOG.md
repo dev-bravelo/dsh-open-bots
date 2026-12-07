@@ -6,6 +6,52 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
+Audio of "Listen" and of live speech without raw emojis, and an optional second pass that gives a reply
+the delivery marks the bot did not write. Not installed in the everyday Harness yet.
+- **Tests:** unit tests (471) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (480 in each). Tried
+  end to end in an isolated Harness, with a real model and the real voice provider.
+
+### Fixed
+
+- **Emojis no longer reach the speech model.** In "Listen" and in live speech alike, an emoji was read aloud
+  or made a noise. `speakable` (Host) and `spokenText` (interface) now drop an emoji with what is glued to it
+  (variation selector, skin tone, keycap, joined sequences, flags) and collapse the space around it; `©`, `®`
+  and `™` stay. Only the audio loses them: the written reply keeps them. The bot's name in the voice sample is
+  cleaned the same way. A test keeps the two copies of the rule equal.
+
+### Added
+
+- **`voice.delivery.listen` (off by default): a second pass for "Listen".** The cleaned text of a bot's reply
+  that has no delivery marks goes once to the model the bot thinks with, which only inserts marks
+  (`ctx.llm.prepareCall` and the prepared call's `stream`, no tools, no conversation, no memory, lightest
+  reasoning, 25 s limit). A lock in code accepts the result only if, with its marks taken out, it equals the
+  original character by character (only white space may differ), with every mark between spaces; a density
+  ceiling follows `voice.delivery.intensity`. Any failure, or a model that changed a word, speaks the plain
+  text, records the reason once in the notice list and is remembered for 2 minutes; the 25 s limit also wins
+  over an adapter that ignores cancellation. The output cap is the model's own (8,192 when it announces none,
+  at most 16,384), because a reasoning model that cannot be turned down spends its thoughts against it (a first
+  cap of about 1,600 tokens left a model with nothing to say); a call that ends without finishing says why.
+  Tried end to end in an isolated Harness with a real model and ElevenLabs `eleven_v4_turbo`: the voice received
+  the written reply plus marks, word for word, with the emojis out; the wait depends on the model (12 to 25 s on
+  the free NVIDIA route, whose models cannot be turned down). Cached by conversation, message
+  and voice model; two clicks at once share one call. It does not apply to a voice with no marks, to an
+  ordinary conversation, or to a reply that already has marks. The prompt is assembled from `deliveryLines`
+  and carries no vocabulary of its own. `speech.js` now declares `llm` and `agents`.
+
+### Changed
+
+- **The delivery direction no longer presents its examples as a vocabulary** (`delivery.js`, a directive of the
+  same day: the marks are the model's reading of intent, state and turns, never a closed list or a table of
+  rules). For a voice that takes an invented mark, the prompt says there is no list to choose from and that
+  no word, punctuation or symbol of the writing points by itself to a mark, and the examples are "only to show
+  the format"; a voice that takes none keeps its examples as what it understands. It reaches the live voice
+  mode and the second pass of "Listen" alike.
+- **The line under the voice picker** in the bot settings says what each place does: in a live conversation
+  the bot writes already meant to be spoken; in "Listen" the voice reads the words as they are written,
+  without emojis. Before, it said only that the voice "vale" in both, which did not tell them apart.
+
 ## [0.6.0] - 2026-12-02
 
 Requests between bots: every one gets its outcome, also across a restart. Installed at the person's request.

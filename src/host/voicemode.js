@@ -402,7 +402,7 @@ export function createVoiceMode({
     }, idleMs)
     timer?.unref?.()
     // The call keeps what it had (its voice conversation, the jobs it handed over) when it is only renewed.
-    active.set(sessionId, { chatId: sessionId, jobs: [], news: [], asked: new Map(), notified: new Set(), startedAt: now(), baseline: 0, ...current, ...(copy ? { voiceId: copy.sessionId, baseline: copy.baseline ?? 0 } : {}), botId, timer })
+    active.set(sessionId, { chatId: sessionId, jobs: [], news: [], asked: new Map(), notified: new Set(), baseline: 0, ...current, ...(copy ? { voiceId: copy.sessionId, baseline: copy.baseline ?? 0 } : {}), botId, timer })
   }
 
   /**

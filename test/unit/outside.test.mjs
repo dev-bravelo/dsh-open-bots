@@ -239,7 +239,7 @@ test('a new conversation of the bot starts clean: nothing born before its first 
   shared.scopes.attach(fresh)
   assert.deepEqual(fresh.injected, [], 'blank: nothing waits for its first turn')
   time.now += 60_000
-  events.push({ type: 'turn/start', time: time.now })
+  events.push({ type: 'permission/preset', seq: 0, time: time.now - 5 }, { type: 'turn/start', seq: 1, time: time.now })
   fresh.endTurn()
   assert.deepEqual(fresh.injected, [], 'nothing born before it began')
   assert.deepEqual(outside.owedTo('bia', 's-bia-nova'), [])
@@ -255,6 +255,16 @@ test('a new conversation of the bot starts clean: nothing born before its first 
   shared.scopes.attach(third)
   third.endTurn()
   assert.deepEqual(third.injected, [])
+  // A conversation whose log in memory is only a window (its first event is not number 0) cannot say when it
+  // began, also when the window holds no turn at all: nothing is held back, so a record born in it is not lost.
+  for (const [id, window] of [['s-bia-janela', [{ type: 'assistant/message', seq: 40, time: time.now + 9 }]], ['s-bia-janela-2', [{ type: 'turn/start', seq: 40, time: time.now + 9 }]]]) {
+    bots[1].sessionId = id
+    const resumed = conversation(id)
+    resumed.session = { snapshotEvents: () => window }
+    shared.scopes.attach(resumed)
+    assert.deepEqual(resumed.injected.map((message) => message.content[0].text), ['Registro que a conversa antiga nem chegou a ler'], id)
+    shared.scopes.detach(id)
+  }
   // A log with no time on its events holds nothing back (it cannot tell), but still never repeats a delivery.
   bots[1].sessionId = 's-bia-sem-hora'
   const timeless = conversation('s-bia-sem-hora')

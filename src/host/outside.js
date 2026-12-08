@@ -168,27 +168,26 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
   /**
    * When a conversation began: the time of its first turn (every log event carries `time`, in ms; the same
    * in 0.2.1 to 0.2.3). undefined while it has had no turn: a blank conversation is owed nothing yet. 0 when
-   * it cannot be told (the conversation is not open here, or its log has no time): then nothing is held back.
+   * it cannot be told: then nothing is held back. It cannot be told when the conversation is not open here,
+   * when its log has no time, and when the log in memory is only a window of the conversation (dsh-session
+   * builds a Session from "a contiguous complete log or a loaded event window"; the events are numbered from
+   * 0, so a first event with another number is a window): a window may not hold the first turn, and judged by
+   * it a conversation would look blank or younger and lose, for good, a record born in it (review, 2026-12-08).
    */
   function beganAt(sessionId) {
     const session = live.get(sessionId)?.session
     if (typeof session?.snapshotEvents !== 'function') return 0
-    let first
+    let events
     try {
-      first = session.snapshotEvents().find((event) => event?.type === 'turn/start')
+      events = session.snapshotEvents()
     } catch {
       return 0
     }
+    if (Number.isInteger(events[0]?.seq) && events[0].seq !== 0) return 0
+    const first = events.find((event) => event?.type === 'turn/start')
     if (!first) return undefined
-    if (!Number.isFinite(first.time)) return 0
-    // The earliest ever seen is kept: a log that later shows only its recent part (a checkpoint) must not make
-    // the conversation look younger and hold back what was born in it.
-    const began = Math.min(first.time, seenBegin.get(sessionId) ?? Infinity)
-    seenBegin.set(sessionId, began)
-    if (seenBegin.size > 500) seenBegin.delete(seenBegin.keys().next().value)
-    return began
+    return Number.isFinite(first.time) ? first.time : 0
   }
-  const seenBegin = new Map()
 
   /**
    * What a conversation of the bot is owed: what no conversation received yet and was born since this one

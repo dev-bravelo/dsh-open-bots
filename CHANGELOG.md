@@ -17,6 +17,10 @@ installed by itself.
 - **Stored data:** the records of calls that 0.9.1 left in `registros.json` stay in the file and are ignored:
   not delivered to any conversation, not shown. What a conversation already received stays in its history.
 - **Back to 0.9.1:** install `.artifacts/dsh-open-bots-0.9.1.tgz`.
+- **Installed in the everyday Harness on 2026-12-08 (11:07), at the user's request.** He decided that a new
+  conversation gets nothing from before, also what was never delivered ("of course not: a new conversation, it
+  makes no sense to pass it on"). A few minutes later a request between bots (#49) gave its record to the bot
+  that answered, in its own conversation, and he reported "deu bom".
 
 ### Removed
 

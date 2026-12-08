@@ -326,6 +326,32 @@ history); a record only for the members that spoke (leaves out what the person t
 of each conversation (smaller, but a model call per member and per conversation, and a summary can drop the
 detail the person later asks about).
 
+### 4.6 Where the plan stands after real use (2026-12-08; the user: "it is flowing, the voice knows what goes on, it comes back when it ends... it seems we already have something nearly ready")
+
+**The core is done and in use (0.9.0):** the call in a light copy (MT-97), talk or hand over with no work
+tools in the call (MT-98), the result back by itself (MT-99). What the user describes is exactly these three.
+The rest of the plan is weighed again against that, by one rule: only what he would feel in real use.
+
+- *Worth doing, small (proposal):* **the chat does not know what was said in the call.** The copy is retired
+  when the call ends, and only the last lines that went with a handed-over job reach the chat. A call that was
+  only talk leaves nothing: back to typing, the bot does not know what was agreed by voice. The mechanism exists
+  (the records of MT-96): at the end of a call, one record with the call's lines, entered in the chat's history
+  at the person's next line, one discreet line on the screen. This is the second half of MT-100.
+- *Worth doing, small (proposal):* **a job that stops waiting for the person.** If the chat asks for an approval
+  on the screen during a call, the job never ends and the call never hears of it (seen in the test Harness, not
+  in the user's use). The plugin sees the request for approval and tells the call. Only this state, not the
+  step-by-step progress.
+- *Cut until felt:* the step-by-step progress of a job read by the call (first half of MT-100: jobs so far
+  ended in seconds or were announced when done); the cut-in at the end of a sentence; **MT-101** (a fast model
+  for a bot whose model has no lighter level: no bot of his is in that case); **MT-102** as a step of its own
+  (the end-to-end proof with the real voice was his own call, and the package is installed).
+- *To decide, not to build:* the setting stays off by default in the plugin and on in his profile (then the
+  profile's model in the Harness repository gets the line); the push to GitHub.
+- *One question open, to measure only with his ok:* each call copies the whole chat into a new conversation,
+  archived at the end and never deleted. How much disk that takes for a long chat, and whether the plugin should
+  delete its own copies, is unknown.
+- *Outside the voice, still in the queue:* MT-103 (reading a group from the private chat).
+
 ## 5. Slices (each one ships in an isolated copy before the next)
 
 0. **Marks that the bot does not forget (built 2026-12-07, first by the user's priority; not installed).** The

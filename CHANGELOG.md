@@ -6,6 +6,40 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-07
+
+Live voice mode: a short delivery direction from the ElevenLabs v4 guide, and a line on every voice turn so the
+bot does not forget the marks. Only the live mode changes; "Listen" and typed conversations do not. Not
+installed in the everyday Harness yet.
+- **Tests:** unit tests (475) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (484 in each).
+  Proven in an isolated Harness with the user's Claude plan (Sonnet 5.5): ten turns of a real conversation with
+  the voice mode on; no speech was generated.
+
+### Changed
+
+- **The delivery direction is seven lines, from the ElevenLabs documentation read on 2026-12-07** (the "Prompting
+  Eleven v4" section; `eleven_v4_turbo` takes the same marks). It replaced 25 lines and a list of examples by
+  family: marks in English in brackets, before the passage or after it for a reaction; each speech opens with
+  the delivery it starts in, and the mark holds until the next; the mark is the model's reading of intent and
+  state, described clearly (a vague mark can become a sound effect); only what is voice; vary with the moment;
+  punctuation directs too; match the voice. Dropped: the "about 5 words per mark", no longer in the
+  documentation, which pushed the model to mark too often; the rule naming `[softly]`, `[whispers]` and `[low]`;
+  the permission to go without a mark. `intensity` adds a line only when it is `sparse` or `rich`. The second
+  pass of "Listen" (off by default) uses the same lines.
+
+### Added
+
+- **The line of each voice turn** (`open-bots:modo-voz-turno`, a dynamic context, order 330). While the mode is
+  on and the voice takes marks, every turn carries, right after the person's words, "Modo voz, fala N: esta
+  resposta será falada. Abra com a entrega que ela pede." and the marks the bot really used in its last 3
+  spoken replies (or that they had none), read from the conversation's events. The Harness sends dynamic contexts
+  again only when they change, so a fixed line would go once and be buried (how a context rule lost force in
+  0.0.10); the reply number makes it new on every turn. It names no mark to use. Cost: the whole block of
+  dynamic contexts goes again on each voice turn (about 1,100 characters for a bot with no memory, plus the
+  memory when it goes whole, up to 6,000); a bot with a large memory already sends it on almost every turn.
+  In the proof: the line after the person's words in 10 of 10 turns, 10 of 10 replies opening with a mark, 34
+  different marks, the quiet voice only where the conversation asked for it.
+
 ## [0.7.0] - 2026-12-07
 
 Audio of "Listen" and of live speech without raw emojis, and an optional second pass that gives a reply

@@ -6,6 +6,22 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The chat knows what was said in the call** (voice conversation; the second half of MT-100). When a call
+  ends (the person turns it off, it turns itself off, or the app restarts), what was said in it becomes one
+  record for the bot's own chat, through the records of 0.8.0: the latest lines of the call (40 at most, the
+  bot's without the voice marks), the jobs handed over and how they stood, and nothing of the history the copy
+  was born with. It enters the chat's history at the person's next line there, opens no turn, and shows as one
+  discreet line ("Registro da chamada de voz", with the number of lines). A call where the person said nothing
+  leaves no record. Before this, a call that was only talk left nothing in the chat. A call made right after
+  another, with nothing typed in between, gets the records the chat has not read yet, so it knows the call
+  before it.
+- **The call hears when the chat stops for an approval.** If the chat asks the person for an approval on the
+  screen while a job of the call runs, nobody in a call sees it and the job would never end. After 5 seconds
+  with no answer the plugin tells the call (once per request), the bot asks the person to look at the screen,
+  and the notice stays owed, like a result, until it is told or the person answers.
+
 ## [0.9.0] - 2026-12-08
 
 The first three steps of the fluid voice plan (MT-97 to MT-99), behind `voice.conversation` (off by default):

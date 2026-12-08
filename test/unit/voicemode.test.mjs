@@ -8,7 +8,8 @@ import { voiceEntries } from '../../src/host/voice.js'
 import { DELIVERY } from '../../src/host/delivery.js'
 import { VOICE_HEADER, VOICE_RESULT_HEADER, lastAsker } from '../../src/host/said.js'
 import { botMainSend, spokeThisTurn, withoutWorkTools } from '../../src/host/tools.js'
-import { HANDOVER_LIMIT, HANDOVER_LINES, RECENT_MARKS, RECENT_REPLIES, callLines, conclusionsOf, createVoiceMode, finishedJobs, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
+import { RECORD_HEADER } from '../../src/host/outside.js'
+import { CALL_RECORD_CHARS, CALL_RECORD_LINES, HANDOVER_LIMIT, HANDOVER_LINES, RECENT_MARKS, RECENT_REPLIES, callLines, callRecord, conclusionsOf, createVoiceMode, finishedJobs, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
 
 const TAGS = DELIVERY['audio-tags']
 
@@ -51,7 +52,7 @@ function fakeTimers() {
   }
 }
 
-function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shared, tokenStatus = 200, openCopy, closeCopy, toChat, toVoice } = {}) {
+function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shared, tokenStatus = 200, openCopy, closeCopy, toChat, toVoice, readCall, approvalGraceMs } = {}) {
   const requests = []
   const timers = fakeTimers()
   const warnings = []
@@ -64,6 +65,8 @@ function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shar
     closeCopy,
     toChat,
     toVoice,
+    readCall,
+    ...(approvalGraceMs === undefined ? {} : { approvalGraceMs }),
     language: config.voice?.language ?? '',
     keyterms: config.voice?.keyterms ?? [],
     delivery: config.voice?.delivery ?? {},
@@ -470,6 +473,7 @@ async function callWith({ mark = 0, toVoice } = {}) {
     openCopy: async () => 'voz-1',
     toChat: async (_bot, text) => (toChatTexts.push(text), mark),
     toVoice: toVoice ?? (async (voiceId, text, bot) => void news.push({ voiceId, text, bot: bot.id })),
+    approvalGraceMs: 0,
   })
   await rig.mode.start('s1')
   return { ...rig, toChatTexts, news }
@@ -497,7 +501,7 @@ test('result: when the chat turn that answered the job ends, its conclusion goes
   await mode.turnEnded('s1', chat, chat.at(-1))
   assert.equal(news.length, 1, 'told once')
   // Until the call tells it, the line of each turn carries it.
-  assert.match(mode.turnFor('voz-1'), /Resultado que o usuário ainda não ouviu \(trabalho de voz #1\): abra esta fala com ele, em uma frase, e depois siga\. Deu mil e duzentos reais/)
+  assert.match(mode.turnFor('voz-1'), /Notícia da sua conversa principal que o usuário ainda não ouviu \(trabalho de voz #1\): abra esta fala com ela, em uma frase, e depois siga\. Deu mil e duzentos reais/)
   const voice = [{ type: 'turn/start' }, relayed(news[0].text), botLine('[bright] Ah, aquilo da')]
   await mode.turnEnded('voz-1', [...voice, turnEnd('aborted')], turnEnd('aborted'))
   assert.match(mode.turnFor('voz-1'), /ainda não ouviu/, 'cut by the person: still owed')
@@ -546,7 +550,7 @@ test('result: a job of an earlier call with the same number is not this one; a l
   const chat = [relayed(failing.toChatTexts[0]), botLine('Conclusão para a voz: Deu mil.'), turnEnd()]
   await failing.mode.turnEnded('s1', chat, chat.at(-1))
   assert.match(failing.warnings.join('\n'), /o resultado do trabalho de voz não chegou à chamada agora e vai na próxima fala: conversa fechada/)
-  assert.match(failing.mode.turnFor('voz-1'), /Resultado que o usuário ainda não ouviu \(trabalho de voz #1\).* Deu mil\./, 'the line of the turn carries the result itself')
+  assert.match(failing.mode.turnFor('voz-1'), /que o usuário ainda não ouviu \(trabalho de voz #1\).* Deu mil\./, 'the line of the turn carries the result itself')
   await failing.mode.turnEnded('voz-1', [{ type: 'turn/start' }, personLine('e aí?'), botLine('[bright] Ah, deu mil!'), turnEnd()], turnEnd())
   assert.doesNotMatch(failing.mode.turnFor('voz-1'), /ainda não ouviu/)
   // With no way back to the call, the jobs are still closed and nothing is owed.
@@ -557,6 +561,98 @@ test('result: a job of an earlier call with the same number is not this one; a l
   await bare.mode.turnEnded('s1', chat, chat.at(-1))
   assert.equal(bare.mode.jobsOf('s1')[0].state, 'pronto')
   assert.doesNotMatch(bare.mode.turnFor('voz-2'), /ainda não ouviu/)
+})
+
+test('the record of a call: when the call ends, what was said goes to the chat as a record, before the copy is retired; a call with nothing said leaves none', async () => {
+  const { shared, table } = fakeShared()
+  const order = []
+  const records = []
+  shared.outside = { add: async (record) => (order.push('record'), records.push(record), true) }
+  let events = [personLine('do chat, antes da chamada'), botLine('resposta do chat'), personLine('Oi! Combinado: reunião na quinta às dez.'), botLine('[warm] Fechado, quinta às dez.'), relayed('Da sua conversa principal: o trabalho de voz #1 terminou.')]
+  const rig = modeWith({ shared, config: VOICE_ON, openCopy: async () => ({ sessionId: 'voz-1', baseline: 2 }), closeCopy: async () => void order.push('retire'), toChat: async () => 0, readCall: async (id) => (assert.equal(id, 'voz-1'), events) })
+  await rig.mode.start('s1')
+  assert.equal(table.get('b1').voiceMode.base, 2, 'kept in the roster, so a restart can still tell the call apart from the chat')
+  await rig.mode.handOver('voz-1', 'Marcar a reunião de quinta na agenda.')
+  await rig.mode.stop('s1')
+  assert.deepEqual(order, ['record', 'retire'], 'read before the copy goes')
+  assert.deepEqual([records[0].bot, records[0].fluxo, records[0].chave, records[0].dados], ['b1', 'voz', 'voz:voz-1', { falas: 2, trabalhos: 1 }])
+  const text = records[0].texto
+  assert.ok(text.startsWith(RECORD_HEADER))
+  assert.match(text, /Fluxo: chamada de voz entre você e o usuário, numa conversa de voz separada desta/)
+  assert.match(text, /Trabalhos que você mandou de lá para cá:\n#1: Marcar a reunião de quinta na agenda\. \(ainda não tinha terminado quando a chamada acabou\)/)
+  assert.match(text, /O que foi dito na chamada \(as suas falas, sem as marcas de voz\):\nUsuário: Oi! Combinado: reunião na quinta às dez\.\nVocê: Fechado, quinta às dez\./)
+  assert.doesNotMatch(text, /do chat, antes da chamada|Da sua conversa principal/, 'not the history the copy was born with, nor the plugin\'s own messages')
+  // Nothing said by the person: no record. A record that cannot be made never keeps the call from ending.
+  events = [personLine('x'), botLine('y'), botLine('[warm] Oi?')]
+  await rig.mode.start('s1')
+  await rig.mode.stop('s1')
+  assert.equal(records.length, 1)
+  shared.outside = { add: async () => { throw new Error('disco cheio') } }
+  events = [personLine('x'), botLine('y'), personLine('Oi')]
+  await rig.mode.start('s1')
+  assert.deepEqual(await rig.mode.stop('s1'), { on: false })
+  assert.match(rig.warnings.join('\n'), /a chamada de voz de Ana não ficou registrada na conversa dele: disco cheio/)
+  // A call the app closed on: recorded at startup from what the roster kept, then retired.
+  const left = fakeShared({ voiceMode: { since: '2026-12-08T03:00:00.000Z', lowered: false, conversa: 'voz-velha', base: 2 } })
+  const late = []
+  left.shared.outside = { add: async (record) => void late.push(record.chave) }
+  const closed = []
+  const recovering = modeWith({ shared: left.shared, config: VOICE_ON, closeCopy: async (id) => void closed.push(id), readCall: async () => [personLine('x'), botLine('y'), personLine('Me lembra de ligar pro João.')] })
+  await recovering.mode.recover()
+  assert.deepEqual([late, closed], [['voz:voz-velha'], ['voz-velha']])
+})
+
+test('callRecord: the latest lines within the size, with how many came before', () => {
+  assert.equal(callRecord({ header: 'H', lines: ['Você: Oi?'] }), '', 'the person said nothing')
+  const lines = Array.from({ length: CALL_RECORD_LINES + 5 }, (_, n) => (n % 2 ? `Você: resposta ${n}` : `Usuário: fala ${n}`))
+  const text = callRecord({ header: 'H', lines, startedAt: Date.parse('2026-12-08T03:00:00'), endedAt: Date.parse('2026-12-08T03:07:00') })
+  assert.match(text, /Início 08\/12, 03:00, fim 08\/12, 03:07\./)
+  assert.match(text, /antes destas houve mais 5\)/)
+  assert.ok(!text.includes('Usuário: fala 0\n') && text.includes(`resposta ${CALL_RECORD_LINES + 3}`))
+  const long = callRecord({ header: 'H', lines: Array.from({ length: 30 }, (_, n) => `Usuário: ${n} ${'x'.repeat(290)}`) })
+  assert.ok(long.length < CALL_RECORD_CHARS + 800, 'the total is bounded')
+})
+
+test('approval: when the chat stops to ask for an approval during a job of the call, the call is told, once, and it stays owed until the person answers', async () => {
+  const { mode, news } = await callWith()
+  mode.approvalAsked('s1', { id: 'a0', toolName: 'pwsh' })
+  await new Promise((resolve) => setTimeout(resolve, 2))
+  assert.deepEqual(news, [], 'no job of the call is running: the approval is the chat\'s own business')
+  await mode.handOver('voz-1', 'Rodar o relatório.')
+  mode.approvalAsked('s1', { id: 'a1', toolName: 'pwsh' })
+  mode.approvalAsked('s1', { id: 'a1', toolName: 'pwsh' })
+  await new Promise((resolve) => setTimeout(resolve, 2))
+  assert.equal(news.length, 1, 'once per request')
+  assert.match(news[0].text, /^Da sua conversa principal: o trabalho de voz #1 parou esperando uma aprovação do usuário na tela \(para usar pwsh\)\. Enquanto ele não aprovar ou recusar lá, o trabalho não anda\./)
+  assert.match(news[0].text, VOICE_RESULT_HEADER)
+  assert.match(mode.turnFor('voz-1'), /ainda não ouviu \(trabalho de voz #1\).*parou esperando uma aprovação dele na tela/)
+  mode.approvalDecided('s1', 'a1')
+  assert.doesNotMatch(mode.turnFor('voz-1'), /ainda não ouviu/, 'answered: nothing to tell any more')
+  assert.equal(mode.jobsOf('s1')[0].state, 'andamento', 'the job goes on and its result comes as always')
+})
+
+test('approval: the person who answers at once is not told anything', async () => {
+  const { shared } = fakeShared()
+  const news = []
+  const { mode, timers } = modeWith({ shared, config: VOICE_ON, openCopy: async () => 'voz-1', toChat: async () => 0, toVoice: async (_id, text) => void news.push(text), approvalGraceMs: 5000 })
+  await mode.start('s1')
+  await mode.handOver('voz-1', 'Rodar o relatório.')
+  const before = timers.pending.size
+  mode.approvalAsked('s1', { id: 'a1', toolName: 'pwsh' })
+  assert.equal(timers.pending.size, before + 1, 'waits a little first')
+  mode.approvalDecided('s1', 'a1')
+  assert.equal(timers.pending.size, before)
+  assert.deepEqual(news, [])
+  // Left unanswered, the notice goes out when the grace ends; ending the call drops one still waiting.
+  mode.approvalAsked('s1', { id: 'a2', toolName: 'write' })
+  const [graceId, grace] = [...timers.pending].find(([, timer]) => timer.ms === 5000)
+  timers.pending.delete(graceId)
+  grace.fn()
+  await new Promise((resolve) => setTimeout(resolve, 2))
+  assert.match(news[0], /para usar write/)
+  mode.approvalAsked('s1', { id: 'a3', toolName: 'write' })
+  await mode.stop('s1')
+  assert.ok(![...timers.pending.values()].some((timer) => timer.ms === 5000))
 })
 
 test('callLines: only the latest lines of the call, each cut', () => {
@@ -634,6 +730,8 @@ test('the bot record keeps the voice conversation of the call, and only as a sho
   const base = { id: 'b000000000001', name: 'Ana', createdAt: '2026-12-08T00:00:00.000Z' }
   assert.deepEqual(parseBot({ ...base, voiceMode: { since: '2026-12-08T03:00:00.000Z', lowered: false, conversa: 'voz-1' } }).voiceMode, { since: '2026-12-08T03:00:00.000Z', lowered: false, conversa: 'voz-1' })
   assert.deepEqual(parseBot({ ...base, voiceMode: { since: '2026-12-08T03:00:00.000Z', conversa: 42 } }).voiceMode, { since: '2026-12-08T03:00:00.000Z', lowered: false })
+  assert.deepEqual(parseBot({ ...base, voiceMode: { since: '2026-12-08T03:00:00.000Z', conversa: 'voz-1', base: 120 } }).voiceMode, { since: '2026-12-08T03:00:00.000Z', lowered: false, conversa: 'voz-1', base: 120 })
+  assert.equal(parseBot({ ...base, voiceMode: { since: '2026-12-08T03:00:00.000Z', conversa: 'voz-1', base: 'x' } }).voiceMode.base, undefined)
 })
 
 test('marksOf: each mark once, lower case, with the shape the speech cleaner uses', () => {

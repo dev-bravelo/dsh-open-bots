@@ -21,6 +21,7 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { deliveryFor, deliveryLines } from './delivery.js'
 import { liveAgent } from './live.js'
+import { OFFER_LIMIT, OUTSIDE_SOURCE, RECORD_HEADER } from './outside.js'
 import { VOICE_HEADER, textOf } from './said.js'
 import { botSelection } from './selection.js'
 import { FORMATS } from './voice-providers.js'
@@ -157,7 +158,7 @@ export const CONCLUSION_LABEL = 'Conclusão para a voz:'
  * events after `baseline` (the events the copy was born with are the chat's, which the chat already has). A
  * bot line goes without its delivery marks; each line is cut.
  */
-export function callLines(events = [], baseline = 0) {
+export function callLines(events = [], baseline = 0, limit = HANDOVER_LINES) {
   const lines = []
   for (const event of events.slice(baseline)) {
     const source = event?.data?.source ?? event?.data?.message?.source
@@ -167,7 +168,49 @@ export function callLines(events = [], baseline = 0) {
     if (!chars.length) continue
     lines.push(`${who}: ${chars.length > HANDOVER_LINE_CHARS ? `${chars.slice(0, HANDOVER_LINE_CHARS - 1).join('')}…` : chars.join('')}`)
   }
-  return lines.slice(-HANDOVER_LINES)
+  return limit > 0 ? lines.slice(-limit) : lines
+}
+
+/** How long an approval asked in the chat waits before the call is told about it. */
+export const APPROVAL_GRACE_MS = 5000
+/** How much of a call its record carries: the latest lines, within a total size. */
+export const CALL_RECORD_LINES = 40
+export const CALL_RECORD_CHARS = 6000
+const JOB_ENDS = { pronto: 'terminou', falhou: 'não terminou', andamento: 'ainda não tinha terminado quando a chamada acabou' }
+const clockOf = (ms) => new Date(ms).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+
+/**
+ * The record of a call that ended, for the bot's own chat (outside.js; second half of MT-100, 2026-12-08: a
+ * call that was only talk left nothing, and back to typing the bot did not know what was agreed by voice).
+ * lines: every line of the call (callLines with no limit). Returns '' when the person said nothing.
+ */
+export function callRecord({ header, lines = [], jobs = [], startedAt, endedAt }) {
+  if (!lines.some((line) => line.startsWith('Usuário: '))) return ''
+  const kept = []
+  let size = 0
+  for (const line of lines.slice(-CALL_RECORD_LINES).reverse()) {
+    if (size + line.length > CALL_RECORD_CHARS && kept.length) break
+    kept.unshift(line)
+    size += line.length
+  }
+  const older = lines.length - kept.length
+  const when = startedAt && endedAt ? ` Início ${clockOf(startedAt)}, fim ${clockOf(endedAt)}.` : ''
+  return [
+    header,
+    `Fluxo: chamada de voz entre você e o usuário, numa conversa de voz separada desta, que começou como cópia desta.${when}`,
+    ...(jobs.length ? [`Trabalhos que você mandou de lá para cá:\n${jobs.map((job) => `#${job.number}: ${cutAt(job.request, RESULT_REQUEST_CHARS)} (${JOB_ENDS[job.state] ?? job.state})`).join('\n')}`] : []),
+    `O que foi dito na chamada (as suas falas, sem as marcas de voz${older > 0 ? `; antes destas houve mais ${older}` : ''}):\n${kept.join('\n')}`,
+    'O que vocês combinaram por voz vale aqui: siga a partir daí quando o usuário voltar a escrever.',
+  ].join('\n\n')
+}
+
+/** What the voice conversation reads when the chat stops to ask the person for an approval on the screen. */
+export function waitingText({ jobs, tool = '' }) {
+  const many = jobs.length > 1
+  return [
+    `Da sua conversa principal: ${many ? 'os trabalhos de voz' : 'o trabalho de voz'} ${numbered(jobs)} ${many ? 'pararam' : 'parou'} esperando uma aprovação do usuário na tela${tool ? ` (para usar ${tool})` : ''}. Enquanto ele não aprovar ou recusar lá, o trabalho não anda.`,
+    'Diga isso a ele agora, numa frase, do seu jeito: que precisa que ele olhe a tela da conversa principal. Depois siga a conversa.',
+  ].join('\n\n')
 }
 
 /**
@@ -334,6 +377,10 @@ export function createVoiceMode({
    * enters the one running), which the screen's engine speaks. Without it, results stay written in the chat.
    */
   toVoice,
+  /** Reads a voice conversation's events (live, or from its stored log), for the record of the call: readCall(voiceId). */
+  readCall,
+  /** How long an approval asked in the chat may wait before the call is told (the person may answer at once). */
+  approvalGraceMs = APPROVAL_GRACE_MS,
   warn = () => {},
   fetchImpl = (...args) => fetch(...args),
   now = () => Date.now(),
@@ -389,7 +436,7 @@ export function createVoiceMode({
     }, idleMs)
     timer?.unref?.()
     // The call keeps what it had (its voice conversation, the jobs it handed over) when it is only renewed.
-    active.set(sessionId, { chatId: sessionId, jobs: [], news: [], baseline: 0, ...current, ...(copy ? { voiceId: copy.sessionId, baseline: copy.baseline ?? 0 } : {}), botId, timer })
+    active.set(sessionId, { chatId: sessionId, jobs: [], news: [], asked: new Map(), notified: new Set(), startedAt: now(), baseline: 0, ...current, ...(copy ? { voiceId: copy.sessionId, baseline: copy.baseline ?? 0 } : {}), botId, timer })
   }
 
   /**
@@ -434,7 +481,7 @@ export function createVoiceMode({
     if (!owed.length) return ''
     for (const news of owed) news.offered = true
     const tags = owed.flatMap((news) => news.numbers).map((number) => `#${number}`).join(', ')
-    return `Resultado que o usuário ainda não ouviu (trabalho de voz ${tags}): abra esta fala com ele, em uma frase, e depois siga. ${owed.map((news) => news.gist).join(' ')}`
+    return `Notícia da sua conversa principal que o usuário ainda não ouviu (trabalho de voz ${tags}): abra esta fala com ela, em uma frase, e depois siga. ${owed.map((news) => news.gist).join(' ')}`
   }
 
   /** Retires a voice conversation; a failure is warned and never keeps the mode from turning off. */
@@ -479,10 +526,60 @@ export function createVoiceMode({
       recent.delete(id)
       spoken.delete(id)
     }
+    for (const pending of current?.asked?.values() ?? []) clearTimer(pending)
     const bot = roster().bySession(sessionId) ?? (current && roster().get(current.botId))
-    if (current?.voiceId) await retire(current.voiceId, bot?.name)
+    if (current?.voiceId) {
+      // Before the copy goes: what was said in the call becomes a record for the chat.
+      if (bot) await recordCall(bot, { voiceId: current.voiceId, baseline: current.baseline, jobs: current.jobs, startedAt: current.startedAt })
+      await retire(current.voiceId, bot?.name)
+    }
     if (bot) await finish(bot)
     return { on: false }
+  }
+
+  /**
+   * The record of a call, for the bot's own chat: what was said and what was handed over (callRecord). Read
+   * from the voice conversation before it is retired. A call where the person said nothing leaves none, and a
+   * failure here is warned and never keeps the mode from turning off.
+   */
+  async function recordCall(bot, { voiceId, baseline, jobs = [], startedAt }) {
+    if (!readCall || !shared.outside?.add || !Number.isInteger(baseline) || baseline <= 0) return
+    try {
+      const lines = callLines(await readCall(voiceId), baseline, 0)
+      const texto = callRecord({ header: RECORD_HEADER, lines, jobs, startedAt, endedAt: now() })
+      if (!texto) return
+      await shared.outside.add({ bot: bot.id, fluxo: 'voz', chave: `voz:${voiceId}`, texto, dados: { falas: lines.length, trabalhos: jobs.length } })
+    } catch (error) {
+      warn(`a chamada de voz de ${bot.name} não ficou registrada na conversa dele: ${error?.message ?? error}`)
+    }
+  }
+  /** A voice conversation left by a call that never ended (the app closed): recorded, then retired. */
+  async function leftover(bot) {
+    const { conversa, base, since } = bot.voiceMode ?? {}
+    if (!conversa) return
+    await recordCall(bot, { voiceId: conversa, baseline: base, startedAt: Date.parse(since) || undefined })
+    await retire(conversa, bot.name)
+  }
+
+  /**
+   * The chat stopped to ask the person for an approval on the screen while a job of the call runs (seen in
+   * the proof of MT-99: nobody in a call looks at the screen, the job never ends and the call never hears of
+   * it). After a short grace (the person may be at the screen and answer at once) the call is told, once per
+   * request, as news that stays owed like a result.
+   */
+  async function tellWaiting(call, ask) {
+    call.asked.delete(ask.id)
+    call.notified.add(ask.id)
+    const running = call.jobs.filter((job) => job.state === 'andamento')
+    if (!running.length || active.get(call.chatId) !== call) return
+    const news = { numbers: running.map((job) => job.number), gist: 'A sua conversa principal parou esperando uma aprovação dele na tela.', told: false, delivered: false, offered: false, approval: ask.id }
+    call.news.push(news)
+    try {
+      await toVoice(call.voiceId, waitingText({ jobs: running, tool: ask.toolName }), roster().get(call.botId))
+      news.delivered = true
+    } catch (error) {
+      warn(`o aviso de aprovação pendente não chegou à chamada agora e vai na próxima fala: ${error?.message ?? error}`)
+    }
   }
 
   return {
@@ -549,6 +646,27 @@ export function createVoiceMode({
       const call = callOf(sessionId)
       if (call?.voiceId === sessionId) told(call, events, end)
     },
+    /** The chat asked the person for an approval ({ id, toolName }): the call is told after a short grace, if a job of it runs. */
+    approvalAsked(sessionId, ask = {}) {
+      const call = active.get(sessionId)
+      if (!call?.voiceId || !toVoice || !ask.id || call.asked.has(ask.id) || call.notified.has(ask.id)) return
+      if (!call.jobs.some((job) => job.state === 'andamento')) return
+      const tell = () => tellWaiting(call, ask).catch((error) => warn(`o aviso de aprovação pendente falhou: ${error?.message ?? error}`))
+      if (approvalGraceMs <= 0) return void (call.asked.set(ask.id, undefined), tell())
+      const timer = setTimer(tell, approvalGraceMs)
+      timer?.unref?.()
+      call.asked.set(ask.id, timer)
+    },
+    /** The person answered the approval: a notice not sent yet is dropped, and one already sent is no longer owed. */
+    approvalDecided(sessionId, id) {
+      const call = active.get(sessionId)
+      if (!call || !id) return
+      if (call.asked.has(id)) {
+        clearTimer(call.asked.get(id))
+        call.asked.delete(id)
+      }
+      for (const news of call.news) if (news.approval === id) news.told = true
+    },
     /** A reply of the bot in the conversation the call speaks in: counted and its marks kept, only while the mode is on. */
     heardReply(sessionId, text) {
       if (!callOf(sessionId) || !String(text ?? '').trim()) return
@@ -573,7 +691,7 @@ export function createVoiceMode({
       if (!active.has(sessionId)) {
         // A 0.0.8 mode that was left with the reasoning lowered goes back to normal before turning on; a voice
         // conversation left by a call that never ended (the app closed) is retired.
-        if (bot.voiceMode?.conversa) await retire(bot.voiceMode.conversa, bot.name)
+        await leftover(bot)
         if (bot.voiceMode?.lowered) await finish(bot)
         if (conversation && openCopy) {
           // Without the copy the call still works, in the chat itself, as before. The copy comes as its id,
@@ -584,7 +702,8 @@ export function createVoiceMode({
           copy = typeof made === 'string' ? { sessionId: made, baseline: 0 } : made?.sessionId ? made : undefined
           voiceId = copy?.sessionId
         }
-        await roster().setVoiceMode(bot.id, { since: new Date(now()).toISOString(), lowered: false, ...(voiceId ? { conversa: voiceId } : {}) })
+        // base: how many events the copy was born with, so a restart can still tell the call's lines apart.
+        await roster().setVoiceMode(bot.id, { since: new Date(now()).toISOString(), lowered: false, ...(voiceId ? { conversa: voiceId, ...(copy?.baseline > 0 ? { base: copy.baseline } : {}) } : {}) })
         // Only the replies spoken from now on count: a typed reply before the mode carries no marks.
         for (const id of [sessionId, voiceId]) {
           recent.delete(id)
@@ -636,7 +755,7 @@ export function createVoiceMode({
     async recover() {
       for (const bot of roster().list()) {
         if (!bot.voiceMode || active.has(bot.sessionId)) continue
-        if (bot.voiceMode.conversa) await retire(bot.voiceMode.conversa, bot.name)
+        await leftover(bot)
         await finish(bot).catch((error) => warn(`o modo voz de ${bot.name} não foi desfeito: ${error?.message ?? error}`))
       }
     },
@@ -675,7 +794,27 @@ export function apply(ctx, config, shared) {
       warn(`a conversa de voz de ${bot.name} ficou no nível de raciocínio da conversa dele: ${error?.message ?? error}`)
     }
     // What the copy was born with is the chat's own history: the call's lines are what comes after.
-    return { sessionId: voiceId, baseline: ctx.agents.get(voiceId)?.session?.snapshotEvents?.().length ?? 0 }
+    const baseline = ctx.agents.get(voiceId)?.session?.snapshotEvents?.().length ?? 0
+    seedCopy(bot, voiceId)
+    return { sessionId: voiceId, baseline }
+  }
+  /**
+   * What the chat is still owed goes to the copy too. A record enters the chat's history only at the person's
+   * next line there (outside.js), so a call made right after another, with nothing typed in between, would be
+   * born without the record of the first: the bot would not know what was said a minute ago. The records wait
+   * in the copy's inbox and enter its first turn; their delivery to the chat is not touched.
+   */
+  function seedCopy(bot, voiceId) {
+    try {
+      const agent = ctx.agents.get(voiceId)
+      const owed = shared.outside?.owedTo?.(bot.id, bot.sessionId) ?? []
+      if (!agent || typeof agent.inject !== 'function') return
+      for (const record of owed.slice(-OFFER_LIMIT)) {
+        agent.inject(createUserMessage({ content: [{ type: 'text', text: record.texto }], source: { kind: OUTSIDE_SOURCE, fluxo: record.fluxo } }))
+      }
+    } catch (error) {
+      warn(`a conversa de voz de ${bot.name} nasceu sem os registros que a conversa dele ainda não leu: ${error?.message ?? error}`)
+    }
   }
   /**
    * A job from the voice conversation enters the bot's chat as an agent message with no sender (its fixed
@@ -705,6 +844,12 @@ export function apply(ctx, config, shared) {
     if (agent.status === 'running') agent.steer(message)
     else agent.followup(message)
   }
+  /** A voice conversation's events: from the live conversation, else from its stored log (after a restart). */
+  const readCall = async (voiceId) => {
+    const live = ctx.agents.get(voiceId)?.session?.snapshotEvents?.()
+    if (live) return live
+    return (await Promise.resolve(shared.sessionLog?.read?.(voiceId)).catch(() => undefined))?.events ?? []
+  }
   /** Stopped and archived first, still as the bot (as a group conversation is retired), then let go. */
   const closeCopy = async (voiceId) => {
     const missed = shared.archive ? await shared.archive.sessions([voiceId]) : [voiceId]
@@ -725,6 +870,7 @@ export function apply(ctx, config, shared) {
       closeCopy,
       toChat,
       toVoice,
+      readCall,
       warn,
     })
     shared.voiceMode = mode
@@ -754,6 +900,10 @@ export function apply(ctx, config, shared) {
           } catch {}
           mode.turnEnded(agent.id, events, event).catch((error) => warn(`o fim de um turno não foi lido pelo modo voz: ${error?.message ?? error}`))
         }
+        // The chat stops to ask for an approval on the screen (dsh-user-approval: approval/asked and
+        // approval/decided, read in a stored log on 2026-12-08): the call must hear of it.
+        else if (event?.type === 'approval/asked') mode.approvalAsked(agent.id, { id: event.data?.id, toolName: event.data?.toolName })
+        else if (event?.type === 'approval/decided') mode.approvalDecided(agent.id, event.data?.id)
       })
       return () => {
         offSection()

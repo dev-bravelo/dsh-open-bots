@@ -352,6 +352,31 @@ The rest of the plan is weighed again against that, by one rule: only what he wo
   delete its own copies, is unknown.
 - *Outside the voice, still in the queue:* MT-103 (reading a group from the private chat).
 
+**Decided and done the same day (the user: "sim pode"): the two small ones, and the disk measured.**
+
+- *Disk (sizes only, no content read):* the five conversations born after 0.9.0 was installed were 0.13 to
+  0.55 MB each, in 262 MB of stored conversations with 477 GB free; his largest chat is about 15 MB. A copy
+  per call is not a cost that asks for cleaning now. Closed.
+- *The record of a call* (`voicemode.recordCall`, `callRecord`; `outside.add` with the flow `voz`): made when
+  the call ends, before the copy is retired, from the copy's own events after the ones it was born with (kept
+  as `base` in the bot's record, so a restart can still make it). On the screen, the same discreet line of a
+  record, "Registro da chamada de voz". A hole found by the review before any use: a record enters the chat's
+  history only at the person's next line there, so a second call right after the first was born without it;
+  the copy now gets what the chat is still owed (`seedCopy`).
+- *The approval notice* (`voicemode.approvalAsked`, on the chat's `approval/asked`): after 5 s with no answer
+  and a job of the call running, the call is told; the answer (`approval/decided`) drops a notice not sent yet
+  and clears one that was owed.
+- *Proof (isolated Harness, the user's plan, text only; `verification/2026-12-08-voz-registro-e-aprovacao/`,
+  two runs):* a call of talk only (nothing handed over); ending it made one record of four lines and opened no
+  turn in the chat; a second call right after had the record in its copy and answered from it; back to typing,
+  the record entered the history before the reply and the bot told what was agreed, and it did not come again
+  at the next question. A job whose command stopped at an approval: the call was told 6.1 and 6.6 s after the
+  request, and the bot asked the person to look at the screen.
+- *Not checked:* the line on the real screen; the record made at startup after the app closed on a call (unit
+  test only); a long call (the cap of 40 lines).
+- **With this the voice plan is closed** as far as real use asked. Left for when it is felt: the step-by-step
+  progress, the cut-in at the end of a sentence, MT-101. MT-103 follows, outside the voice.
+
 ## 5. Slices (each one ships in an isolated copy before the next)
 
 0. **Marks that the bot does not forget (built 2026-12-07, first by the user's priority; not installed).** The

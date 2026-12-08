@@ -110,8 +110,21 @@ to one bot, each bot keeps its own persona, voice and specialties, and what coun
   what was heard and what was not.
 - **Marks.** One speaker with a short, dedicated prompt makes marking far more reliable than a long general
   prompt; the per-piece director of `voice-mode.md` comes only if real use still shows a gap.
-- **Hand-over.** Entering voice, the talking role gets a short summary of the bot's chat (the reference app caps
-  its own at 1,000 characters; this plan fixes no number before the spike). Leaving, a short note of what was decided and done goes back to the bot's chat and memory.
+- **Shared context, both ways (proposal of 2026-12-08, decision P7 pending).** The two sessions are one bot and
+  must not drift apart.
+  - *At birth:* the voice conversation starts as a copy of the main session (`Session.fork` is in the runtime's
+    session type in 0.2.2-rc.1 *[observed]*; whether a plugin can fork and attach the screen's engine to the copy
+    is *[unproven]*), so it knows everything said and done until then. A long chat makes each voice turn read
+    more; the cost depends on the provider reusing the cached history, likely since the start is identical
+    *[unproven]*. Fallback: a short summary of the chat (the reference app caps its own at 1,000 characters).
+  - *During the call, both ways, on every turn:* the mechanism the plugin already uses to bring what happened
+    elsewhere into a bot's conversation (the group and work contexts, read at each turn *[observed]*). The voice
+    conversation reads what the main session is doing now: the job in progress, its current step, a result that
+    arrived. The main session reads what was said in voice since its own last turn: requests, decisions and
+    corrections, in a few lines. A heavy job thus reaches the main session with the conversation that asked for
+    it, not as a cold request.
+  - *At the end:* the main session has already read what was said, so no separate note is needed; what was
+    decided stays in its history and in memory, as today.
 - **Switch.** A setting (off by default) turns the voice conversation on, so today's mode stays available.
 
 ### 4.1 What stays conceptual (no hardcoding)
@@ -237,6 +250,8 @@ otherwise:
   Confirmed by the user on 2026-12-08: the session's model, at its lightest level (section 4.2).
 - **P6 (pending, 2026-12-08).** Where the heavy work runs: in the bot's main session, which the person sees
   (recommended), or in a separate work conversation or subagent opened by the plugin (section 4).
+- **P7 (pending, 2026-12-08).** Shared context: the voice conversation born as a copy of the main session
+  (recommended; a summary as the fallback), and both reading each other on every turn (section 4).
 ## 8. Risks
 
 - Two brains must not contradict each other: the talking role is the only speaker, and heavy answers arrive as

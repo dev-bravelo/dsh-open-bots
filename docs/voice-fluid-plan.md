@@ -92,10 +92,17 @@ persona, and to leave heavy work to the working role. The two roles are concepts
 to one bot, each bot keeps its own persona, voice and specialties, and what counts as heavy comes from them
 (see 4.1).
 
-- **Heavy work, official path.** The talking role hands the job over and keeps talking. The job runs as the
-  bot (persona, memory, tools, its normal model and level) in a work conversation, through the plugin's request
-  path, or in a subagent whose level is named explicitly. The answer returns once, with the ledger's recovery
-  after a restart.
+- **Heavy work, official path.** The talking role hands the job over and keeps talking. Recommended on
+  2026-12-08 (decision P6, pending): the job goes to the bot's **main session**, the chat the person sees, which
+  works as it does today: the session's model at the session's level (`xhigh` in the example of 4.2), with the
+  bot's persona, memory and tools, and it may start a subagent itself for long work. The answer comes back to the
+  voice conversation as news. Why the main session and not a hidden work conversation: the person sees the work
+  written in the chat he knows (the screen shows no older conversations and has no archive), the bot keeps one
+  thread of what it did, and nothing new is invented for the job. The voice section moves to the voice
+  conversation; the main session carries no voice rules. Kept as the alternative: a work conversation or a
+  subagent opened by the plugin (the main session takes one turn at a time, so two heavy jobs at once would
+  queue). *[unproven]*: posting the request into the main session while the voice conversation is on, and the
+  person typing in the chat at the same moment.
 - **News owed.** The plugin keeps the reference app's four facts for the voice conversation. A finished job the person
   has not heard about becomes a turn that must say the gist in a few words; a question about progress is
   answered with the concrete step.
@@ -228,6 +235,8 @@ otherwise:
 - **P4.** A model that cannot be turned down gets an optional fast-model setting, off by default.
 - **P5.** The voice conversation's level is `lightest` by default, with `same as the chat` as an option.
   Confirmed by the user on 2026-12-08: the session's model, at its lightest level (section 4.2).
+- **P6 (pending, 2026-12-08).** Where the heavy work runs: in the bot's main session, which the person sees
+  (recommended), or in a separate work conversation or subagent opened by the plugin (section 4).
 ## 8. Risks
 
 - Two brains must not contradict each other: the talking role is the only speaker, and heavy answers arrive as

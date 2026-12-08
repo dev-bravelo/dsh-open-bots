@@ -567,6 +567,47 @@ test('a model switch that fails on the conversation does not change the roster; 
 
 // Folder of a conversation (docs/bots-only.md, "Folder"): chosen by the person at the start of the
 // conversation, never moved afterwards, and never by a tool of the bot.
+test("a voice conversation is a copy of the chat: the bot's from birth, with all its tools, and never adopted as the bot's chat", async () => {
+  const { ctx, shared, agents, dispose } = await start()
+  tools.apply({ effect: (execute) => execute() }, {}, shared)
+  const leader = shared.roster.leader()
+  const before = structuredClone(leader)
+  // The Harness creates the copy's agent while the copy is still being made, as a root conversation with a
+  // history: exactly what the roster would adopt as the bot's newest chat ("bots only").
+  const made = []
+  const voiceId = await shared.roster.forkVoice(leader.id, async (sessionId) => {
+    made.push(sessionId)
+    const copy = fakeAgent('voz-1')
+    agents.set('voz-1', copy)
+    withLog(agents, 'voz-1', [personLine('oi')])
+    ctx.emit('agent/created', { agent: copy, source: 'create' })
+    await settle()
+    return 'voz-1'
+  })
+  assert.deepEqual(made, [leader.sessionId], 'the copy is of the current chat')
+  assert.equal(voiceId, 'voz-1')
+  assert.deepEqual(shared.roster.get(leader.id), before, "the bot's record is untouched: the chat stays its current conversation")
+  assert.equal(shared.roster.bySession('voz-1')?.id, leader.id)
+  assert.equal(shared.roster.isVoice('voz-1'), true)
+  assert.equal(shared.roster.isWork('voz-1'), false, 'it is the bot talking to the person, not a work conversation')
+  assert.equal(shared.scopes.has('voz-1'), true, 'persona, memory and tools are installed')
+  assert.ok(agents.get('voz-1').tools.includes('bot_memory_write'), 'all the tools of the chat, unlike a work conversation')
+  shared.roster.dropVoice('voz-1')
+  assert.equal(shared.roster.bySession('voz-1'), undefined)
+  assert.equal(shared.scopes.has('voz-1'), false)
+  // Outside a copy, a conversation born with a history is adopted, as before.
+  const other = fakeAgent('outra')
+  agents.set('outra', other)
+  withLog(agents, 'outra', [personLine('oi')])
+  ctx.emit('agent/created', { agent: other, source: 'create' })
+  await settle()
+  assert.equal(shared.roster.leader().sessionId, 'outra')
+  // A copy that fails leaves nothing behind and does not keep blocking adoptions.
+  await assert.rejects(shared.roster.forkVoice(leader.id, async () => { throw new Error('sem cópia') }), /sem cópia/)
+  await assert.rejects(shared.roster.forkVoice(leader.id, async (sessionId) => sessionId), /não devolveu uma conversa nova/)
+  dispose()
+})
+
 const personLine = (text) => ({ type: 'user/message', data: { message: { source: { kind: 'user' }, content: [{ type: 'text', text }] } } })
 const botLine = (text) => ({ type: 'user/message', data: { message: { source: { kind: 'agent-message' }, content: [{ type: 'text', text }] } } })
 /** Gives a fake conversation a log the roster can read. */

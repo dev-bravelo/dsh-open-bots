@@ -109,7 +109,11 @@ export function parseBot(raw) {
   // Voice mode turned on in the bot's conversation, with the time and whether the reasoning was
   // lowered; kept so the next open can undo it, if the app closed in the middle of the mode.
   const mode = bot.voiceMode
-  bot.voiceMode = mode && typeof mode === 'object' && typeof mode.since === 'string' ? { since: mode.since.slice(0, 40), lowered: mode.lowered === true } : null
+  // conversa: the voice conversation opened for this call (voice.conversation), so a restart can retire it.
+  bot.voiceMode =
+    mode && typeof mode === 'object' && typeof mode.since === 'string'
+      ? { since: mode.since.slice(0, 40), lowered: mode.lowered === true, ...(typeof mode.conversa === 'string' && mode.conversa ? { conversa: mode.conversa.slice(0, 80) } : {}) }
+      : null
   // Own permission mode, or null to follow the user's default. The name is checked against the
   // Harness modes at apply time, because the profile may change the list.
   bot.permission = typeof bot.permission === 'string' && bot.permission && bot.permission.length <= 60 ? bot.permission : null

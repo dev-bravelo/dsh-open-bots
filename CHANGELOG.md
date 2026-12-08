@@ -6,6 +6,33 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The voice conversation** (`voice.conversation: true`, off by default; MT-97 of the fluid voice plan). With
+  it, a call does not run in the bot's chat: when the mode turns on, the plugin makes a copy of the chat (the
+  Harness's session fork), which is the bot's own (persona, memory, tools) and knows the chat's history, puts
+  it at the lightest reasoning level the chat's model offers, and the screen speaks and listens in it; when the
+  mode turns off, the copy is retired. The chat keeps its model and level, carries no voice rule and receives
+  nothing of the call. The voice rules, the line of each turn and the marks are the copy's. If the copy cannot
+  be made, the call runs in the chat as before, with a warning. Proven in an isolated Harness with the user's
+  Claude plan (text only, the mode turned on through the plugin's route): the copy was not adopted as the bot's
+  chat, answered from the chat's history, recorded the change to `low` and answered a question in 1.4 s against
+  4.3 s of the chat at `xhigh`; the chat, typed in during the call, had no voice rule, no line and no mark;
+  turning off retired the copy and a new call opened another. **Not checked:** the screen's engine holding the
+  copy on the real screen with microphone and sound (unit tests only), and what the person sees of the call in
+  the chat (nothing yet: sharing the two is a later step of the plan).
+
+### Fixed
+
+- **The reasoning levels of a model are read from its own record.** The plugin read them from the Harness's
+  list of models, which carries none in any supported Harness (0.2.1 to 0.2.3): the levels are in the exact
+  route (`llm.resolveModelInfo`). So, until now: every level the plugin applied by itself was dropped as "not
+  offered" (a bot's model set with a level; a group conversation taking the level of the bot's chat, which then
+  ran at the model's default), and the voice conversation could not find the lightest level. Found by the proof
+  of the voice conversation, whose copy answered at the chat's level. Still open: `bot_models` and the model
+  list of the screen do not show the levels (they read the same list; resolving every model of every provider
+  at each listing needs a cheaper way).
+
 ## [0.8.0] - 2026-12-08
 
 What a bot did in a request between bots enters the history of its own conversation with the person, and shows

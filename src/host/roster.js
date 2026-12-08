@@ -121,10 +121,19 @@ export function apply(ctx, config, shared) {
    * persona, the memory and the tools are there from its first step; kept out of the bot's record.
    */
   const works = new Map()
-  /** The bot that owns a conversation: its current one, any earlier one (bots only, 2026-11-11) or a work conversation. */
+  /**
+   * Voice conversations: a copy of a bot's chat that the live voice mode opens for one call (voicemode.js,
+   * 2026-12-08). It runs as the bot with everything its chat has (unlike a work conversation, it is the bot
+   * talking to the person), and it never enters the bot's record: the chat stays the bot's current one.
+   */
+  const voices = new Map()
+  /** Copies being made now: a conversation born with a history meanwhile is the copy, never a chat to adopt. */
+  let voiceForks = 0
+  /** The bot that owns a conversation: its current one, any earlier one (bots only, 2026-11-11), a work or a voice one. */
   const ownerOf = (sessionId) => {
     if (!sessionId) return undefined
     if (works.has(sessionId)) return table().get(works.get(sessionId))
+    if (voices.has(sessionId)) return table().get(voices.get(sessionId))
     return all().find((bot) => bot.sessionId === sessionId || (bot.previousSessions ?? []).includes(sessionId))
   }
   /** Conversations the roster is creating itself: their creation is not an adoption. */
@@ -144,6 +153,8 @@ export function apply(ctx, config, shared) {
    */
   function adoptable(agent, source) {
     if (!domain || closed || !agent?.id || creating.has(agent.id) || ownerOf(agent.id)) return false
+    // The copy the voice mode is making (its id is only known when the copy is done): not a chat to adopt.
+    if (voiceForks > 0 && !isDraft(agent)) return false
     // A reopened conversation stays out, unless it is a blank draft: the Harness reopens the draft it
     // left at start, and the person's first message reaches it as a "resume" (dsh web, 2026-11-11).
     if (isResume(source) && !isDraft(agent)) return false
@@ -384,6 +395,31 @@ export function apply(ctx, config, shared) {
     },
     dropWork: (sessionId) => works.delete(sessionId),
     isWork: (sessionId) => works.has(sessionId),
+    /**
+     * A copy of the bot's current conversation for the live voice mode. `fork(sessionId)` makes it (the
+     * Harness's session fork) and returns the new id; the copy is the bot's from then on and is never adopted
+     * as its chat, also when its agent is created while the copy is still being made.
+     */
+    async forkVoice(botId, fork) {
+      const bot = table().get(botId)
+      if (!bot?.sessionId) throw new Error('O bot ainda não tem uma conversa para copiar.')
+      voiceForks++
+      try {
+        const sessionId = await fork(bot.sessionId)
+        if (!sessionId || sessionId === bot.sessionId) throw new Error('a cópia da conversa não devolveu uma conversa nova')
+        voices.set(sessionId, botId)
+        // Born while it was being copied: it gets the bot's persona, memory and tools now.
+        const agent = ctx.agents.get(sessionId)
+        if (agent) shared.scopes.attach(agent)
+        return sessionId
+      } finally {
+        voiceForks--
+      }
+    },
+    dropVoice: (sessionId) => {
+      if (voices.delete(sessionId)) shared.scopes.detach(sessionId)
+    },
+    isVoice: (sessionId) => voices.has(sessionId),
     /** The interface says which bot the person opened; new conversations go to it. */
     focus: (id) => {
       if (table().get(id)) currentBotId = id

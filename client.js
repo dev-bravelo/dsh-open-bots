@@ -3537,6 +3537,9 @@ registerProcessor('open-bots-mic', OpenBotsMic)
      * the bot's reasoning. The state (phase) is 'iniciando', 'ouvindo', 'pensando', 'falando', 'pausado',
      * 'erro' or 'parado'.
      */
+    /** How long the engine waits for the voice conversation to open on the screen before giving up. */
+    const HELD_READY_MS = 15_000
+
     function createLiveEngine({
       sessionId,
       sessions,
@@ -3669,7 +3672,14 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
         return body
       }
-      const conversation = () => sessions.scope(sessionId).get('conversation')
+      /**
+       * The conversation the call speaks and listens in: the bot's chat, or the voice conversation the Host
+       * part opened for this call (voice.conversation: a copy of the chat at the lightest reasoning level).
+       * That one is not on the screen, so the engine holds it while the call lasts.
+       */
+      let target = sessionId
+      let held = null
+      const conversation = () => sessions.scope(target).get('conversation')
       const idle = () => (state.muted ? 'pausado' : 'ouvindo')
 
       // ---- Speech: one connection for the whole conversation, one context per reply.
@@ -3914,7 +3924,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         waiting = true
         think()
         const content = [{ type: 'text', text }]
-        const session = sessions.binding(sessionId)?.session
+        const session = sessions.binding(target)?.session
         const enqueue = () => conversation().send(text)
         Promise.resolve()
           .then(() => (busy && typeof session?.prompt === 'function' ? session.prompt(content, 'steer') : enqueue()))
@@ -3986,6 +3996,12 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         waiting = false
         feedOff?.()
         feedOff = null
+        // The voice conversation is let go: the next call holds its own.
+        try {
+          held?.release()
+        } catch {}
+        held = null
+        target = sessionId
         silence()
         outbox = []
         for (const socket of [speech, listen]) {
@@ -4024,7 +4040,15 @@ registerProcessor('open-bots-mic', OpenBotsMic)
             if (!running) return
             set({ voice: info.voice.name })
             renewTimer = setRepeat(() => live('renew').catch(() => {}), info.renewMs || 60000)
-            const source = sessions.binding(sessionId).eventSource
+            if (info.conversa && info.conversa !== sessionId) {
+              // Held under the plugin's own label, and opened before the first word is sent to it.
+              held = sessions.retain(info.conversa, { source: 'openBotsVoice' })
+              // With a deadline: a conversation that never opens would leave the screen in "iniciando" forever.
+              await Promise.race([held.ready, new Promise((_, reject) => later(() => reject(new Error('A conversa de voz não abriu. Toque em "Tentar de novo".')), HELD_READY_MS))])
+              if (!running) return
+              target = info.conversa
+            }
+            const source = sessions.binding(target).eventSource
             feedOff = source.subscribe(() => onFeed(source.getSnapshot()))
             await Promise.all([openSpeech(), openListen(), openMic().catch((error) => Promise.reject(micError(error)))])
             // With the microphone open, the iPhone may unlock sound by itself: tries again before asking for the tap.

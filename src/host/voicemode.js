@@ -12,14 +12,22 @@
 //
 // The mode is marked in the bot's roster entry (voiceMode). The interface renews the mode every
 // minute; with no signal for IDLE_MS, it turns itself off, as when the interface disappears silently.
+//
+// With voice.conversation (off by default; 2026-12-08, plan docs/voice-fluid-plan.md), the call does not run
+// in the bot's chat: it runs in a copy of it, made when the mode turns on and retired when it turns off, at the
+// lightest reasoning level the chat's model offers. That is not the 0.0.8 mistake: the level is set on a new
+// conversation before its first turn, and the chat's own model and level are never touched.
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { deliveryFor, deliveryLines } from './delivery.js'
 import { textOf } from './said.js'
+import { botSelection } from './selection.js'
 import { FORMATS } from './voice-providers.js'
 import { bodyOf, detailOf, fetchWithin, voiceEntries } from './voice.js'
 
 export const name = 'voiceMode'
-export const inject = ['credentials']
+// sessionController: the copy of the chat for the voice conversation (fork, rename, cancel). agents: the
+// chat's model and level, read from the live conversation (selection.js).
+export const inject = ['credentials', 'sessionController', 'agents']
 
 /**
  * The mode's instructions go in the system prompt, at the end (after the persona suffix, 10200), and
@@ -150,6 +158,15 @@ export function createVoiceMode({
    * with no code changes.
    */
   delivery: deliverySettings = {},
+  /**
+   * The voice conversation (voice.conversation, off by default; plan docs/voice-fluid-plan.md, MT-97): the
+   * call runs in a copy of the bot's chat at the lightest reasoning level its model offers, so the first word
+   * does not wait on the chat's level, and the chat itself is left as it is. openCopy(bot) makes the copy and
+   * returns its id; closeCopy(id) retires it. Without them, or if the copy fails, the call runs in the chat.
+   */
+  conversation = false,
+  openCopy,
+  closeCopy = async () => {},
   warn = () => {},
   fetchImpl = (...args) => fetch(...args),
   now = () => Date.now(),
@@ -158,8 +175,19 @@ export function createVoiceMode({
   idleMs = IDLE_MS,
 }) {
   const live = entries.filter((entry) => entry.ttsModel && entry.liveSttModel && FORMATS[entry.format]?.live)
-  /** Conversations with the mode on: conversation id → { botId, timer }. */
+  /**
+   * Chats with the mode on: the bot's chat id → { botId, timer, voiceId }. voiceId is the voice conversation
+   * of this call, when there is one: the instructions, the line of each turn and the replies are its, and the
+   * chat carries no voice rule.
+   */
   const active = new Map()
+  /** The call a conversation speaks in: the chat itself, or the voice conversation of a chat. */
+  const callOf = (sessionId) => {
+    const own = active.get(sessionId)
+    if (own) return own.voiceId ? undefined : own
+    for (const call of active.values()) if (call.voiceId === sessionId) return call
+    return undefined
+  }
   /** The marks of the last replies spoken with the mode on, per conversation (oldest first, RECENT_REPLIES at most). */
   const recent = new Map()
   /** How many replies were spoken with the mode on, per conversation: it numbers the line of each turn. */
@@ -186,15 +214,21 @@ export function createVoiceMode({
     return entry ? deliveryFor(FORMATS[entry.format], entry.ttsModel) : null
   }
 
-  function arm(sessionId, botId) {
+  function arm(sessionId, botId, voiceId = active.get(sessionId)?.voiceId) {
     const current = active.get(sessionId)
     if (current) clearTimer(current.timer)
     const timer = setTimer(() => {
       stop(sessionId).catch((error) => warn(`o modo voz não se desligou sozinho: ${error?.message ?? error}`))
     }, idleMs)
     timer?.unref?.()
-    active.set(sessionId, { botId, timer })
+    active.set(sessionId, { botId, timer, ...(voiceId ? { voiceId } : {}) })
   }
+
+  /** Retires a voice conversation; a failure is warned and never keeps the mode from turning off. */
+  const retire = (voiceId, botName = 'um bot') =>
+    Promise.resolve()
+      .then(() => closeCopy(voiceId))
+      .catch((error) => warn(`a conversa de voz de ${botName} não foi encerrada: ${error?.message ?? error}`))
 
   /** Turns the bot's mode off: restores the reasoning if it was lowered and removes the roster mark. */
   async function finish(bot) {
@@ -228,9 +262,12 @@ export function createVoiceMode({
     if (current) clearTimer(current.timer)
     active.delete(sessionId)
     heard.delete(sessionId)
-    recent.delete(sessionId)
-    spoken.delete(sessionId)
+    for (const id of [sessionId, current?.voiceId]) {
+      recent.delete(id)
+      spoken.delete(id)
+    }
     const bot = roster().bySession(sessionId) ?? (current && roster().get(current.botId))
+    if (current?.voiceId) await retire(current.voiceId, bot?.name)
     if (bot) await finish(bot)
     return { on: false }
   }
@@ -238,22 +275,22 @@ export function createVoiceMode({
   return {
     /** Whether the mode is on in this conversation (for the instructions). */
     isOn: (sessionId) => active.has(sessionId),
-    /** The mode's instructions for this conversation, or empty with the mode off. */
+    /** The mode's instructions for the conversation the call speaks in, or empty: the mode off, or a chat whose call runs in a voice conversation. */
     contextFor(sessionId) {
-      const current = active.get(sessionId)
+      const current = callOf(sessionId)
       if (!current) return ''
       const settings = deliverySettings ?? {}
       return voicePrompt({ capability: capabilityOf(current), extra: settings.extra, intensity: settings.intensity })
     },
     /** The line of each turn (VOICE_TURN_CONTEXT): empty with the mode off or with a voice that takes no marks. */
     turnFor(sessionId) {
-      const current = active.get(sessionId)
+      const current = callOf(sessionId)
       if (!current || !capabilityOf(current)) return ''
       return turnLine(recent.get(sessionId) ?? [], (spoken.get(sessionId) ?? 0) + 1)
     },
-    /** A reply of the bot in this conversation: counted and its marks kept, only while the mode is on. */
+    /** A reply of the bot in the conversation the call speaks in: counted and its marks kept, only while the mode is on. */
     heardReply(sessionId, text) {
-      if (!active.has(sessionId) || !String(text ?? '').trim()) return
+      if (!callOf(sessionId) || !String(text ?? '').trim()) return
       const replies = [...(recent.get(sessionId) ?? []), marksOf(text)]
       recent.set(sessionId, replies.slice(-RECENT_REPLIES))
       spoken.set(sessionId, (spoken.get(sessionId) ?? 0) + 1)
@@ -270,18 +307,31 @@ export function createVoiceMode({
       const entry = entryOf(voice)
       if (!entry) throw new Error(`A voz de ${bot.name} é de um serviço que ainda não faz conversa ao vivo pelo plugin. Escolha uma voz da ElevenLabs nos ajustes do bot.`)
       if (entry.keyName && !(await keyOf(entry))) throw new Error(`Falta a chave ${entry.keyName} para a conversa por voz.`)
+      let voiceId = active.get(sessionId)?.voiceId
       if (!active.has(sessionId)) {
-        // A 0.0.8 mode that was left with the reasoning lowered goes back to normal before turning on.
+        // A 0.0.8 mode that was left with the reasoning lowered goes back to normal before turning on; a voice
+        // conversation left by a call that never ended (the app closed) is retired.
+        if (bot.voiceMode?.conversa) await retire(bot.voiceMode.conversa, bot.name)
         if (bot.voiceMode?.lowered) await finish(bot)
-        await roster().setVoiceMode(bot.id, { since: new Date(now()).toISOString(), lowered: false })
+        if (conversation && openCopy) {
+          // Without the copy the call still works, in the chat itself, as before.
+          voiceId = await Promise.resolve()
+            .then(() => openCopy(bot))
+            .catch((error) => void warn(`a conversa de voz de ${bot.name} não abriu, e a chamada segue na conversa dele: ${error?.message ?? error}`))
+        }
+        await roster().setVoiceMode(bot.id, { since: new Date(now()).toISOString(), lowered: false, ...(voiceId ? { conversa: voiceId } : {}) })
         // Only the replies spoken from now on count: a typed reply before the mode carries no marks.
-        recent.delete(sessionId)
-        spoken.delete(sessionId)
+        for (const id of [sessionId, voiceId]) {
+          recent.delete(id)
+          spoken.delete(id)
+        }
       }
       heard.set(sessionId, heardLanguage({ ...bot, voice }))
-      arm(sessionId, bot.id)
+      arm(sessionId, bot.id, voiceId)
       return {
         on: true,
+        // The conversation the screen speaks and listens in, when it is not the chat itself.
+        ...(voiceId ? { conversa: voiceId } : {}),
         provider: { id: entry.id, name: entry.name },
         voice: { id: voice.id, name: voice.name, speed: voice.speed },
         tags: Boolean(deliveryFor(FORMATS[entry.format], entry.ttsModel)),
@@ -320,7 +370,9 @@ export function createVoiceMode({
     /** At startup: a mode left on (the app closed midway) is turned off and undone. */
     async recover() {
       for (const bot of roster().list()) {
-        if (bot.voiceMode && !active.has(bot.sessionId)) await finish(bot).catch((error) => warn(`o modo voz de ${bot.name} não foi desfeito: ${error?.message ?? error}`))
+        if (!bot.voiceMode || active.has(bot.sessionId)) continue
+        if (bot.voiceMode.conversa) await retire(bot.voiceMode.conversa, bot.name)
+        await finish(bot).catch((error) => warn(`o modo voz de ${bot.name} não foi desfeito: ${error?.message ?? error}`))
       }
     },
     async dispose() {
@@ -341,8 +393,44 @@ export function apply(ctx, config, shared) {
   })
   const resolveKey = async (keyName) => (await ctx.credentials.resolve(credentialRef(keyName)))?.value || ''
   const warn = (message) => shared.warn?.(message)
+  /**
+   * The voice conversation of a call: a copy of the bot's chat (the Harness's session fork), the bot's own
+   * (roster.forkVoice), named after the bot, at the lightest reasoning level the chat's model offers. The
+   * name and the level are best effort: without them the copy still talks, at the chat's level.
+   */
+  const openCopy = async (bot) => {
+    const voiceId = await shared.roster.forkVoice(bot.id, async (sessionId) => (await ctx.sessionController.fork({ sessionId }))?.sessionId)
+    await Promise.resolve(ctx.sessionController.rename({ sessionId: voiceId, title: `${bot.name} · voz` })).catch(() => {})
+    try {
+      const chat = (await botSelection(ctx, shared, bot)) ?? shared.model?.defaultSelection?.()
+      const lightest = chat && shared.model ? (await shared.model.effortsOf(chat))[0] : undefined
+      // A model that declares no level, or already at its lightest, stays as the copy inherited it.
+      if (lightest && lightest !== chat.reasoningEffort) await shared.model.apply(voiceId, { provider: chat.provider, model: chat.model, reasoningEffort: lightest })
+    } catch (error) {
+      warn(`a conversa de voz de ${bot.name} ficou no nível de raciocínio da conversa dele: ${error?.message ?? error}`)
+    }
+    return voiceId
+  }
+  /** Stopped and archived first, still as the bot (as a group conversation is retired), then let go. */
+  const closeCopy = async (voiceId) => {
+    const missed = shared.archive ? await shared.archive.sessions([voiceId]) : [voiceId]
+    for (const sessionId of missed) await Promise.resolve(ctx.sessionController.cancel?.({ sessionId })).catch(() => {})
+    shared.roster?.dropVoice?.(voiceId)
+  }
   ctx.effect(() => {
-    const mode = createVoiceMode({ entries, resolveKey, shared, language: config.voice?.language ?? '', keyterms: config.voice?.keyterms ?? [], delivery: config.voice?.delivery ?? {}, warn })
+    const mode = createVoiceMode({
+      entries,
+      resolveKey,
+      shared,
+      language: config.voice?.language ?? '',
+      keyterms: config.voice?.keyterms ?? [],
+      delivery: config.voice?.delivery ?? {},
+      // Only the boolean true turns it on.
+      conversation: config.voice?.conversation === true,
+      openCopy,
+      closeCopy,
+      warn,
+    })
     shared.voiceMode = mode
     // The instructions go only in bot conversations, and only with the mode on (empty, the section disappears).
     // So does the line of each turn, which recalls the marks the bot used in its last spoken replies.

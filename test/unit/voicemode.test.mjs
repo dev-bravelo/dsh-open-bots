@@ -49,7 +49,7 @@ function fakeTimers() {
   }
 }
 
-function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shared, tokenStatus = 200 } = {}) {
+function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shared, tokenStatus = 200, openCopy, closeCopy } = {}) {
   const requests = []
   const timers = fakeTimers()
   const warnings = []
@@ -57,6 +57,9 @@ function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shar
     entries: voiceEntries(config),
     resolveKey: async (name) => keys[name] ?? '',
     shared,
+    conversation: config.voice?.conversation === true,
+    openCopy,
+    closeCopy,
     language: config.voice?.language ?? '',
     keyterms: config.voice?.keyterms ?? [],
     delivery: config.voice?.delivery ?? {},
@@ -305,6 +308,78 @@ test('the mode instructions go in the system prompt, at the end, and only in bot
   assert.equal(section.text(), '')
   assert.equal(turn.text(), '')
   for (const dispose of effects) await dispose()
+})
+
+const VOICE_ON = { voice: { conversation: true } }
+
+test('voice conversation: the call runs in a copy of the chat; the instructions, the line of each turn and the replies are the copy\'s, and the chat carries no voice rule', async () => {
+  const { shared, table } = fakeShared()
+  const opened = []
+  const closed = []
+  const { mode, timers } = modeWith({ shared, config: VOICE_ON, openCopy: async (bot) => (opened.push(bot.id), 'voz-1'), closeCopy: async (id) => void closed.push(id) })
+  const started = await mode.start('s1')
+  assert.equal(started.conversa, 'voz-1', 'the screen is told where to speak and listen')
+  assert.deepEqual(opened, ['b1'])
+  assert.equal(table.get('b1').voiceMode.conversa, 'voz-1', 'kept in the roster, so a restart can retire it')
+  assert.equal(mode.contextFor('s1'), '', 'the chat is not in voice mode: nothing changes in it')
+  assert.match(mode.contextFor('voz-1'), /^Você está numa conversa por voz, ao vivo\./)
+  assert.equal(mode.turnFor('s1'), '')
+  assert.match(mode.turnFor('voz-1'), /^Modo voz, fala 1:/)
+  mode.heardReply('s1', '[excited] Digitado no chat durante a chamada.')
+  mode.heardReply('voz-1', '[warm] Oi!')
+  assert.match(mode.turnFor('voz-1'), /^Modo voz, fala 2: .*foram \[warm\];/, 'only what was spoken in the call counts')
+  // The token, the renewal and turning off are asked by the chat's id, as before.
+  assert.deepEqual(mode.renew('s1'), { on: true })
+  await mode.token('s1', 'fala')
+  assert.equal((await mode.start('s1')).conversa, 'voz-1', 'turning on again in the same call keeps the same copy')
+  assert.deepEqual(opened, ['b1'])
+  await mode.stop('s1')
+  assert.deepEqual(closed, ['voz-1'], 'the copy is retired with the call')
+  assert.equal(mode.contextFor('voz-1'), '')
+  assert.equal(table.get('b1').voiceMode, null)
+  // Left idle, the mode turns itself off and retires the copy too.
+  await mode.start('s1')
+  timers.fire()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.deepEqual(closed, ['voz-1', 'voz-1'])
+})
+
+test('voice conversation: off by default; and when the copy cannot be made the call runs in the chat, as before, with a warning', async () => {
+  const off = fakeShared()
+  const never = modeWith({ shared: off.shared, openCopy: async () => assert.fail('the setting is off') })
+  const plain = await never.mode.start('s1')
+  assert.equal(plain.conversa, undefined)
+  assert.match(never.mode.contextFor('s1'), /^Você está numa conversa por voz/)
+  const { shared, table } = fakeShared()
+  const { mode, warnings } = modeWith({ shared, config: VOICE_ON, openCopy: async () => { throw new Error('fork indisponível') } })
+  const started = await mode.start('s1')
+  assert.equal(started.on, true)
+  assert.equal(started.conversa, undefined)
+  assert.match(mode.contextFor('s1'), /^Você está numa conversa por voz/, 'the chat itself is the call')
+  assert.equal(table.get('b1').voiceMode.conversa, undefined)
+  assert.match(warnings.join('\n'), /a conversa de voz de Ana não abriu, e a chamada segue na conversa dele: fork indisponível/)
+})
+
+test('voice conversation: a copy left by a call that never ended (the app closed) is retired at startup and before a new call', async () => {
+  const left = { since: '2026-12-08T03:00:00.000Z', lowered: false, conversa: 'voz-velha' }
+  const first = fakeShared({ voiceMode: left })
+  const closedAtStart = []
+  const recovering = modeWith({ shared: first.shared, config: VOICE_ON, closeCopy: async (id) => void closedAtStart.push(id) })
+  await recovering.mode.recover()
+  assert.deepEqual(closedAtStart, ['voz-velha'])
+  assert.equal(first.table.get('b1').voiceMode, null)
+  const second = fakeShared({ voiceMode: left })
+  const closed = []
+  const { mode, warnings } = modeWith({ shared: second.shared, config: VOICE_ON, openCopy: async () => 'voz-nova', closeCopy: async (id) => { closed.push(id); throw new Error('já arquivada') } })
+  assert.equal((await mode.start('s1')).conversa, 'voz-nova')
+  assert.deepEqual(closed, ['voz-velha'])
+  assert.match(warnings.join('\n'), /a conversa de voz de Ana não foi encerrada: já arquivada/, 'a retirement that fails never keeps the call from starting')
+})
+
+test('the bot record keeps the voice conversation of the call, and only as a short text', () => {
+  const base = { id: 'b000000000001', name: 'Ana', createdAt: '2026-12-08T00:00:00.000Z' }
+  assert.deepEqual(parseBot({ ...base, voiceMode: { since: '2026-12-08T03:00:00.000Z', lowered: false, conversa: 'voz-1' } }).voiceMode, { since: '2026-12-08T03:00:00.000Z', lowered: false, conversa: 'voz-1' })
+  assert.deepEqual(parseBot({ ...base, voiceMode: { since: '2026-12-08T03:00:00.000Z', conversa: 42 } }).voiceMode, { since: '2026-12-08T03:00:00.000Z', lowered: false })
 })
 
 test('marksOf: each mark once, lower case, with the shape the speech cleaner uses', () => {

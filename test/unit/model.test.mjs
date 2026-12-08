@@ -121,6 +121,34 @@ test('a reasoning level the model does not offer is dropped, never refused: the 
   h.dispose()
 })
 
+test("the levels come from the model's own record: the Harness's list of models does not carry them", async () => {
+  // As in the real Harness (0.2.1 to 0.2.3): listModels gives id, name and modalities; the reasoning levels
+  // are only in the exact route (resolveModelInfo). Real case, 2026-12-08: the list said a model with five
+  // levels had none, so the voice conversation could not find the lightest and every level was dropped.
+  const h = harness({ catalog: { assinatura: [{ id: 'sonnet', name: 'Sonnet', inputModalities: ['text', 'image'] }, { id: 'simples', name: 'Simples' }] } })
+  const asked = []
+  h.ctx.llm.resolveModelInfo = async (provider, model) => {
+    asked.push(`${provider}/${model}`)
+    if (model === 'quebrado') throw new Error('rota fora do ar')
+    return { provider, id: model, name: model, ...(model === 'sonnet' ? { reasoning: { efforts: ['low', 'medium', 'high', 'xhigh'].map((id) => ({ id, name: id })), defaultEffort: 'high' } } : {}) }
+  }
+  const service = createModelService(h.ctx)
+  assert.deepEqual(await service.effortsOf({ provider: 'assinatura', model: 'sonnet' }), ['low', 'medium', 'high', 'xhigh'], 'lightest first')
+  assert.deepEqual(await service.withSupportedEffort({ provider: 'assinatura', model: 'sonnet', reasoningEffort: 'low' }), { provider: 'assinatura', model: 'sonnet', reasoningEffort: 'low' }, 'an offered level is kept')
+  assert.deepEqual(await service.usable({ provider: 'assinatura', model: 'sonnet', reasoningEffort: 'max' }), { provider: 'assinatura', model: 'sonnet' }, 'one it does not offer is dropped')
+  assert.deepEqual(await service.effortsOf({ provider: 'assinatura', model: 'simples' }), [], 'its record says it has no level')
+  assert.deepEqual(await service.effortsOf({ provider: 'assinatura', model: 'fora-da-lista' }), [], 'not listed: not asked')
+  assert.deepEqual(asked, ['assinatura/sonnet', 'assinatura/simples'], 'one question per model while it is fresh')
+  h.dispose()
+  // A record that cannot be read falls back to the list entry, as before.
+  const old = harness()
+  old.ctx.llm.resolveModelInfo = async () => {
+    throw new Error('rota fora do ar')
+  }
+  assert.deepEqual(await createModelService(old.ctx).effortsOf({ provider: 'nvidia', model: 'vl' }), ['low', 'high'])
+  old.dispose()
+})
+
 test('bots "on default" with a pinned conversation follow the user default when it changes', async () => {
   const h = harness()
   const model = createModelService(h.ctx)

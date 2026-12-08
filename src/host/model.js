@@ -49,10 +49,35 @@ export function createModelService(ctx, warn = () => {}, { onPinned = () => {} }
     }
   }
 
+  /**
+   * The model's own record (its exact route), which is where the reasoning levels are. The list of a
+   * provider's models (listModels) does not carry them in any supported Harness (0.2.1 to 0.2.3: `reasoning`
+   * is a field of LlmResolvedModelInfo only). Found on 2026-12-08: the voice conversation could not find the
+   * lightest level, bot_models never showed one, and every level the plugin applied by itself was dropped as
+   * "not offered". Kept a minute per model.
+   */
+  const RESOLVED_MS = 60_000
+  const resolved = new Map()
+  async function reasoningOf({ provider, model }) {
+    if (typeof ctx.llm.resolveModelInfo !== 'function') return undefined
+    const key = `${provider}/${model}`
+    const known = resolved.get(key)
+    if (known && Date.now() - known.at < RESOLVED_MS) return known.reasoning
+    const reasoning = (await ctx.llm.resolveModelInfo(provider, model))?.reasoning
+    resolved.set(key, { at: Date.now(), reasoning })
+    if (resolved.size > 200) resolved.delete(resolved.keys().next().value)
+    return reasoning
+  }
+  /** The levels of a listed model (ids, lightest first): from its own record, else from the list entry. */
+  async function levelsOf(selection, entry) {
+    const reasoning = await reasoningOf(selection).catch(() => undefined)
+    return (reasoning?.efforts ?? entry?.reasoning?.efforts ?? []).map((effort) => effort.id)
+  }
+
   /** The reasoning levels the catalog says the model offers (ids), empty when it offers none or is not listed. */
   async function effortsOf(selection) {
     const entry = await catalogEntry(selection).catch(() => undefined)
-    return (entry?.reasoning?.efforts ?? []).map((effort) => effort.id)
+    return entry ? levelsOf(selection, entry) : []
   }
 
   /**
@@ -64,10 +89,10 @@ export function createModelService(ctx, warn = () => {}, { onPinned = () => {} }
   async function withSupportedEffort(selection) {
     if (!selection?.reasoningEffort) return selection
     const entry = await catalogEntry(selection).catch(() => undefined)
-    return entry ? keepOffered(selection, entry) : selection
+    return entry ? keepOffered(selection, await levelsOf(selection, entry)) : selection
   }
-  function keepOffered(selection, entry) {
-    if (!selection.reasoningEffort || (entry.reasoning?.efforts ?? []).some((effort) => effort.id === selection.reasoningEffort)) return selection
+  function keepOffered(selection, levels) {
+    if (!selection.reasoningEffort || levels.includes(selection.reasoningEffort)) return selection
     const { reasoningEffort: _dropped, ...rest } = selection
     return rest
   }
@@ -92,7 +117,7 @@ export function createModelService(ctx, warn = () => {}, { onPinned = () => {} }
     /** With one catalog lookup: undefined when the model is not in the catalog, else the selection keeping only a level the model offers. */
     usable: async (selection) => {
       const entry = await catalogEntry(selection)
-      return entry ? keepOffered(selection, entry) : undefined
+      return entry ? keepOffered(selection, await levelsOf(selection, entry)) : undefined
     },
     /**
      * The catalog for the UI to choose from: each provider with its models and whether they accept

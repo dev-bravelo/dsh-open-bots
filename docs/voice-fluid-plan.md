@@ -365,6 +365,7 @@ only at the user's request.
 | 100 | **Shared context, both ways.** The voice reads what the main session is doing (job, step, result); the main session reads what was said in voice since its last turn, and the call ends as a record of MT-96 | Proof: "where is it?" is answered with the real step; back to typing, the main session knows what was said |
 | 101 | **Models that cannot turn down.** The optional fast model for the voice (off by default), used only when the bot's model declares no low level | Tests, and the setting on the real screen (ultra-design first) |
 | 102 | **End-to-end proof with the real voice, version, package.** Then installation only at the user's request | The whole flow heard in the isolated copy; review; package checked against the folder |
+| 103 | **Reading a group from the private chat** (section 4.5): a tool of the bot's own chat that reads or searches a group it is in, when the person asks. After the voice, by the user's order of 2026-12-08 ("leave it in the sequence; first the fluid voice plan") | Proof: asked in private about something said in the group, the bot fetches it and answers; it does not speak in the group |
 
 **MT-95 done (2026-12-08): the five points passed, on the first run.** Isolated Harness, the user's plan
 (Sonnet 5.5), text only, through the Harness's own session routes (`session/fork`, `session/selectModel`,
@@ -407,6 +408,33 @@ runtime tests on three Harness versions; evidence in `verification/2026-12-08-re
   looked at the screen: only the short lines, no card of the Harness, no record text in the chat. The two
   points left unchecked above are closed by that.
 - *Still to do in MT-96:* the record of a group round.
+
+**MT-97 done in code (2026-12-08), behind `voice.conversation` (off by default); not installed.**
+
+- *What was built:* turning the mode on makes a copy of the bot's chat (`sessionController.fork`), registered
+  as the bot's own (`roster.forkVoice`; a third kind next to the chat and the work conversations, with all the
+  chat's tools), named "<bot> · voz", at the lightest level of the chat's model; the Host part tells the screen
+  the copy's id, and the screen's engine holds it (`sessions.retain`, under the plugin's own label) and speaks
+  and listens in it; turning off, the idle timer and a restart retire it (stopped, archived, let go). The voice
+  section, the line of each turn and the marks are keyed by the copy; the chat carries no voice rule.
+- *Two things the reading and the proof changed:* (1) the roster adopts any conversation born with a history as
+  the bot's newest chat ("bots only"), and a copy is exactly that: the roster now knows a copy is being made and
+  leaves it alone; (2) the copy answered at the chat's level: the plugin read the reasoning levels from the list
+  of models, where the Harness does not put them (they are in the model's own record, `resolveModelInfo`), a
+  defect older than this plan, fixed here (CHANGELOG, "Fixed"). Section 4.2's "[observed]" was true only of the
+  call Listen makes, which gets the model's record; it is true of the voice conversation now.
+- *Proof (isolated Harness, the user's plan, Sonnet 5.5, text only; `verification/2026-12-08-voz-conversa/`):*
+  nine points passed. The copy was not adopted (the bot's record still pointed to the chat); it knew the chat's
+  history; it carried the voice rules and the line of the turn and opened with a mark; its log shows the choice
+  `low` and the request at `low`, 1.4 s against 4.3 s of the chat at `xhigh` on the same question (one question:
+  a sign); the chat, typed in during the call, had no voice rule, no line and no mark, and got nothing of the
+  call; turning off retired the copy; a new call opened another.
+- *Not checked:* the engine on the real screen, with microphone and sound, holding the copy (unit tests cover
+  the engine with fakes); a long chat copied (the cost of the history on each voice turn); the copy showing in
+  the Harness's own list of sessions while the call lasts.
+- *What the person notices with the setting on, before the next MTs:* the call is light and knows the chat up
+  to the moment it started, but what is said in the call does not reach the chat, and the chat's work does not
+  reach the call. That is MT-98 to MT-100; until they are done the setting stays off by default.
 
 Still open, each for its MT: the screen's voice engine on the copy and the fork called by the plugin itself
 (97); the hand-over as a real tool, with the persona's own words (the text protocol of the gate named the

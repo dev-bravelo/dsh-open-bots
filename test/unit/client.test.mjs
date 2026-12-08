@@ -1468,20 +1468,27 @@ test('voice mode: emojis never reach the live voice, also when one opens a piece
  * stream: the browser plays MP3 as a stream (desktop); without it, as on the iPhone without
  * MediaSource, segment by segment.
  */
-function liveRig({ stream = true, play = async () => {} } = {}) {
+function liveRig({ stream = true, play = async () => {}, conversa } = {}) {
   const live = []
   const languages = []
   const sockets = []
   const audios = []
   const revoked = []
   const sent = []
+  /** Which conversation each call to the session services named, and what was held and let go. */
+  const used = []
+  const held = []
   let feed = () => {}
   let snapshot = null
   const conversation = { send: async (text) => void sent.push(['send', text]), cancel: () => void sent.push(['cancel']) }
   const session = { prompt: async (content, mode) => void sent.push([mode, content[0].text]) }
   const sessions = {
-    scope: () => ({ get: () => conversation }),
-    binding: () => ({ session, eventSource: { subscribe: (fn) => ((feed = fn), () => (feed = () => {})), getSnapshot: () => snapshot } }),
+    scope: (id) => (used.push(['scope', id]), { get: () => conversation }),
+    binding: (id) => (used.push(['binding', id]), { session, eventSource: { subscribe: (fn) => ((feed = fn), () => (feed = () => {})), getSnapshot: () => snapshot } }),
+    retain: (id, options) => {
+      held.push(['retain', id, options.source])
+      return { sessionId: id, ready: Promise.resolve(), release: () => void held.push(['release', id]) }
+    },
   }
   let micData = () => {}
   let micClosed = false
@@ -1495,7 +1502,7 @@ function liveRig({ stream = true, play = async () => {} } = {}) {
       const body = JSON.parse(init.body)
       live.push(body.action === 'token' ? `token:${body.kind}` : body.action)
       if (body.action === 'token') languages.push([body.kind, body.language])
-      if (body.action === 'start') return reply({ on: true, voice: { id: 'mf4', name: 'MF4', speed: 1.25 }, tags: true, renewMs: 60000 })
+      if (body.action === 'start') return reply({ on: true, voice: { id: 'mf4', name: 'MF4', speed: 1.25 }, tags: true, renewMs: 60000, ...(conversa ? { conversa } : {}) })
       if (body.action === 'token') return reply({ url: `wss://${body.kind}` })
       return reply({ on: body.action !== 'stop' })
     },
@@ -1535,8 +1542,34 @@ function liveRig({ stream = true, play = async () => {} } = {}) {
     socket.readyState = 1
     socket.onopen?.()
   }
-  return { engine, live, languages, sockets, audios, revoked, sent, chunk, open, wait, timers, advance: (ms) => void (clock += ms), mic: (data) => micData(data), micClosed: () => micClosed }
+  return { engine, live, languages, sockets, audios, revoked, sent, used, held, chunk, open, wait, timers, advance: (ms) => void (clock += ms), mic: (data) => micData(data), micClosed: () => micClosed }
 }
+
+test('voice mode: with a voice conversation, the engine holds it, speaks and listens in it and lets it go at the end; the Host part is still asked by the chat', async () => {
+  const rig = liveRig({ conversa: 'voz-1' })
+  await rig.engine.start()
+  assert.deepEqual(rig.held, [['retain', 'voz-1', 'openBotsVoice']], 'held under the plugin\'s own label')
+  assert.deepEqual(rig.used.filter(([kind]) => kind === 'binding'), [['binding', 'voz-1']], 'the replies are read from the voice conversation')
+  assert.deepEqual(rig.live.filter((action) => action === 'start' || action.startsWith('token')), ['start', 'token:fala', 'token:escuta'])
+  rig.engine.write('Oi, tudo bem?')
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.deepEqual(rig.sent, [['send', 'Oi, tudo bem?']])
+  assert.deepEqual(rig.used.at(-1), ['scope', 'voz-1'], 'what the person says goes to the voice conversation, not to the chat')
+  assert.ok(!rig.used.some(([, id]) => id === 's1'), 'the chat is never touched by the call')
+  await rig.engine.stop()
+  assert.deepEqual(rig.held.at(-1), ['release', 'voz-1'])
+  assert.equal(rig.live.at(-1), 'stop')
+})
+
+test('voice mode: without a voice conversation the engine works in the chat and holds nothing', async () => {
+  const rig = liveRig()
+  await rig.engine.start()
+  rig.engine.write('Oi')
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.deepEqual(rig.held, [])
+  assert.ok(rig.used.every(([, id]) => id === 's1'))
+  await rig.engine.stop()
+})
 const plainOf = (value) => JSON.parse(JSON.stringify(value))
 
 test('voice mode: turns on in the Host, opens speech and listening with a token; the streamed reply becomes speech by sentences, in one context', async () => {

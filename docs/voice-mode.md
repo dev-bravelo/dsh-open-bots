@@ -676,6 +676,15 @@ character lock of Listen, stays a proposal: it would delay the speech, and the l
 unnecessary in the proof. It comes back only if real use shows replies without marks. Rejected before: one
 instruction at the switch (tried until 0.0.10), a pass over the whole reply (kills the streaming) and a tool
 call `speak(delivery, text)` (changes the shape of the history).
+**The setting `voice.conversation`** (2026-12-08, off by default; only the boolean `true` turns it on). With
+it, the call runs in a **voice conversation**: a copy of the bot's chat made when the mode turns on (the
+Harness's session fork), the bot's own, at the lightest reasoning level the chat's model offers, retired when
+the mode turns off. This section's direction and the line of each turn then belong to the copy, and the chat
+carries no voice rule and keeps its model and level. It is not the 0.0.8 mistake (lowering the reasoning of a
+conversation in the middle of it): the level is set on a new conversation before its first turn. What it is
+for, what was proven and what is still missing before it is worth turning on: [`voice-fluid-plan.md`](voice-fluid-plan.md),
+MT-97.
+
 **The setting `voice.delivery`:**
 
 | Key | Effect |

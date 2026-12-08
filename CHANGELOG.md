@@ -6,6 +6,23 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-08
+
+The first three steps of the fluid voice plan (MT-97 to MT-99), behind `voice.conversation` (off by default):
+the call runs in a light copy of the bot's chat, the bot talks there and hands the work over to its chat, and
+the result comes back to the call by itself. And one fix that changes how things run with the setting off: the
+reasoning levels are read from where the Harness keeps them.
+- **Tests:** unit tests (510) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (519 in each).
+  Each step was proven in an isolated Harness with the user's Claude plan, text only; the screen's voice engine
+  with a real microphone and sound was not.
+- **Installed in the everyday Harness at the user's request, with the setting turned on in his profile**, for
+  him to hear it: the part of the screen is his to judge.
+- **What changes with the setting off:** a level the plugin applies by itself is no longer dropped, so a
+  group conversation now thinks at the level of the bot's chat (slower and dearer than the model's default it
+  was running at), and a bot's own model keeps its level.
+- **Back to 0.8.0:** install `.artifacts/dsh-open-bots-0.8.0.tgz` and delete the line `conversation: true`
+  of the plugin's `voice:` block in the profile.
+
 ### Added
 
 - **The voice conversation** (`voice.conversation: true`, off by default; MT-97 of the fluid voice plan). With

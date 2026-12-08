@@ -22,6 +22,10 @@ reasoning levels are read from where the Harness keeps them.
   was running at), and a bot's own model keeps its level.
 - **Back to 0.8.0:** install `.artifacts/dsh-open-bots-0.8.0.tgz` and delete the line `conversation: true`
   of the plugin's `voice:` block in the profile.
+- **In real use, right after the install (2026-12-08, 04:15):** the user made a call with the real voice and
+  found it "bem fluido". The first time the voice conversation ran with a real microphone and sound. Which
+  of the cases he went through (a job handed over, the result told, talking while it came) is not recorded:
+  the call was not read.
 
 ### Added
 

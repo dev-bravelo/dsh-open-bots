@@ -496,6 +496,11 @@ runtime tests on three Harness versions; evidence in `verification/2026-12-08-re
 - *What the proof did not show:* the screen's side (unit tests only: nothing was heard); whether the opening
   in the cut scene came from the line of the turn or from the message left in the history (both were there);
   a failure of the chat's turn in real use (unit tests); a result arriving in the middle of a voice turn.
+- *Installed as 0.9.0 on 2026-12-08 (04:09), at the user's request, with the setting turned on in his profile;
+  he made a call with the real voice and found it "bem fluido".* That is the first run of the voice
+  conversation with a real microphone and sound (the engine holding the copy, MT-97's open point). Which cases
+  he went through is not known (the call was not read), so the screen's rule for news while the person talks
+  stays as covered by unit tests only until he reports on it.
 - *Seen on the way, for MT-100:* in the test Harness a shell command stopped at a sandbox permission and the
   chat waited for an approval on the screen, which nobody in a call sees. The call must be able to say that
   the chat is waiting for the person (the state of the job, not only its result).

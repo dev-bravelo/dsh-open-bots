@@ -6,6 +6,26 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-08
+
+The record of a call is taken out, at the user's request after using 0.9.1 ("it was not good: it got slower
+and the feature is of no use; the way it was before was better"). With the fix of 0.9.2, which was never
+installed by itself.
+- **Tests:** unit tests (514) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3. Not proven again
+  in an isolated Harness: what is left was proven before (the call as in 0.9.0, the approval notice of 0.9.1,
+  the new conversation of 0.9.2), and `client.js` and `storage.js` are byte for byte the ones of 0.9.0.
+- **Stored data:** the records of calls that 0.9.1 left in `registros.json` stay in the file and are ignored:
+  not delivered to any conversation, not shown. What a conversation already received stays in its history.
+- **Back to 0.9.1:** install `.artifacts/dsh-open-bots-0.9.1.tgz`.
+
+### Removed
+
+- **The record of a call in the chat** (0.9.1): when a call ended, its lines became a record for the bot's own
+  chat, and a new call's copy got the records the chat had not read. Both are gone: a call leaves in the chat
+  only what it handed over, as in 0.9.0. Why it was slower was not measured; everything 0.9.1 added to the path
+  of a call is out. Kept from 0.9.1: the call hears when the chat stops for an approval on the screen (it does
+  nothing until that happens).
+
 ## [0.9.2] - 2026-12-08
 
 One fix, reported by the user with a screenshot minutes after 0.9.1: a new conversation of a bot opened with

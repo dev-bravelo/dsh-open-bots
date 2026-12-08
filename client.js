@@ -1995,38 +1995,13 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
       const state = useStore(store)
       const [open, setOpen] = React.useState(null)
       const { number } = turnOf(turn, seq)
-      const items = Number.isInteger(number) ? (state.records ?? []).filter((record) => record.sessao === sessionId && record.turno === number && (record.fluxo === 'pedido' || record.fluxo === 'voz')) : []
+      const items = Number.isInteger(number) ? (state.records ?? []).filter((record) => record.sessao === sessionId && record.turno === number && record.fluxo === 'pedido') : []
       if (!items.length) return null
       const botOf = (id) => (state.bots ?? []).find((bot) => bot.id === id)
       return h(
         'div',
         { className: 'dob-xchg', role: 'group', 'aria-label': 'O que este bot fez em outras conversas e passou a saber aqui' },
         items.map((record) => {
-          // A call by voice that ended (voicemode.js): what was said there entered this conversation's history.
-          if (record.fluxo === 'voz') {
-            const shown = open === record.id
-            const panelId = `dob-reg-${sessionId}-${record.id}`
-            const jobs = Number(record.trabalhos) || 0
-            return h(
-              'div',
-              { key: record.id, className: 'dob-xchg-item', 'data-state': 'respondida', 'data-registro': 'voz' },
-              h(
-                'button',
-                { type: 'button', className: 'dob-xchg-row', title: 'O que foi dito na chamada de voz entrou no histórico desta conversa: o bot sabe e pode contar', 'aria-expanded': shown, 'aria-controls': panelId, onClick: () => setOpen(shown ? null : record.id) },
-                h('span', { className: 'dob-xchg-text' }, 'Registro da chamada de voz'),
-                Number(record.falas) > 0 ? h('span', { className: 'dob-xchg-num' }, `${record.falas} ${Number(record.falas) === 1 ? 'fala' : 'falas'}`) : null,
-                h('span', { className: shown ? 'dob-xchg-chev dob-xchg-chev-open' : 'dob-xchg-chev', 'aria-hidden': true }, h(ChevronIcon)),
-              ),
-              shown
-                ? h(
-                    'div',
-                    { id: panelId, className: 'dob-xchg-panel' },
-                    h('p', { className: 'dob-xchg-body' }, 'A conversa por voz acontece numa cópia desta conversa. Quando a chamada termina, o que foi dito e combinado entra aqui no histórico, para o bot seguir a partir daí.'),
-                    jobs > 0 ? h('p', { className: 'dob-xchg-body' }, `${jobs} ${jobs === 1 ? 'trabalho foi mandado' : 'trabalhos foram mandados'} da chamada para cá.`) : null,
-                  )
-                : null,
-            )
-          }
           const other = botOf(record.lado === 'de' ? record.para : record.de)
           const name = other?.name ?? 'outro bot'
           const request = (state.requests ?? []).find((one) => one.numero === record.numero)

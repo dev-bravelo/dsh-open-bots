@@ -112,12 +112,7 @@ export function parseBot(raw) {
   // conversa: the voice conversation opened for this call (voice.conversation), so a restart can retire it.
   bot.voiceMode =
     mode && typeof mode === 'object' && typeof mode.since === 'string'
-      ? {
-          since: mode.since.slice(0, 40),
-          lowered: mode.lowered === true,
-          // base: how many events the voice conversation was born with (the chat's history), for the record of the call.
-          ...(typeof mode.conversa === 'string' && mode.conversa ? { conversa: mode.conversa.slice(0, 80), ...(Number.isInteger(mode.base) && mode.base > 0 ? { base: mode.base } : {}) } : {}),
-        }
+      ? { since: mode.since.slice(0, 40), lowered: mode.lowered === true, ...(typeof mode.conversa === 'string' && mode.conversa ? { conversa: mode.conversa.slice(0, 80) } : {}) }
       : null
   // Own permission mode, or null to follow the user's default. The name is checked against the
   // Harness modes at apply time, because the profile may change the list.

@@ -228,7 +228,7 @@ test('a new conversation of the bot starts clean: nothing born before its first 
   await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'entregue', texto: 'Registro entregue na conversa antiga' })
   bia.claimAll()
   await tick()
-  await outside.add({ bot: 'bia', fluxo: 'voz', chave: 'pendente', texto: 'Registro que a conversa antiga nem chegou a ler' })
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'pendente', texto: 'Registro que a conversa antiga nem chegou a ler' })
   bia.injected.splice(0)
   // The person opens a new conversation with the bot.
   bots[1].previousSessions.push('s-bia')
@@ -261,6 +261,20 @@ test('a new conversation of the bot starts clean: nothing born before its first 
   timeless.session = { snapshotEvents: () => [{ type: 'turn/start' }] }
   shared.scopes.attach(timeless)
   assert.deepEqual(timeless.injected.map((message) => message.content[0].text), ['Registro que a conversa antiga nem chegou a ler'])
+})
+
+test('a record of a flow the plugin no longer makes is neither delivered nor shown: 0.9.1 left records of voice calls in the file', async () => {
+  // The record of a call (0.9.1) was taken out in 0.9.3: the user found it slower and of no use.
+  const { shared, outside } = setup()
+  const bia = conversation('s-bia')
+  shared.scopes.attach(bia)
+  await outside.add({ bot: 'bia', fluxo: 'voz', chave: 'voz:antiga', texto: 'Registro de uma chamada, deixado pelo 0.9.1' })
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k1', texto: 'Registro de um pedido' })
+  assert.deepEqual(bia.injected.map((message) => message.content[0].text), ['Registro de um pedido'])
+  assert.deepEqual(outside.owedTo('bia', 's-bia').map((item) => item.fluxo), ['pedido'])
+  const delivered = JSON.stringify({ versao: 1, registros: [{ id: 'v1', bot: 'bia', fluxo: 'voz', chave: 'voz:x', em: '2026-12-08T13:30:00Z', texto: 'x', sessoes: ['s-bia'], turnos: { 's-bia': 1 }, dados: { falas: 44 } }] })
+  const old = createOutside(setup().shared, { root: 'pasta', files: { read: () => delivered, update: async () => ({}) } })
+  assert.deepEqual(old.board(), [], 'the line of a call that 0.9.1 showed is gone from the screen')
 })
 
 test('the screen shows a record only in the conversation that received it first: a file written up to 0.9.1 may hold a second delivery', () => {

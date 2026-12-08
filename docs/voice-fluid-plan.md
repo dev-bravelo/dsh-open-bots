@@ -374,6 +374,11 @@ The rest of the plan is weighed again against that, by one rule: only what he wo
   request, and the bot asked the person to look at the screen.
 - *Not checked:* the line on the real screen; the record made at startup after the app closed on a call (unit
   test only); a long call (the cap of 40 lines).
+- **Taken out the same day (0.9.3), by the user after using 0.9.1:** "it was not good: it got slower and the
+  feature is of no use; the way it was before was better". The record of a call and the seeding of the copy are
+  gone; a call leaves in the chat only what it handed over, as in 0.9.0. The proposal came from my reading of a
+  gap, not from something he had missed, and real use said no. The approval notice stays. Why it was slower
+  was not measured.
 - **With this the voice plan is closed** as far as real use asked. Left for when it is felt: the step-by-step
   progress, the cut-in at the end of a sentence, MT-101. MT-103 follows, outside the voice.
 

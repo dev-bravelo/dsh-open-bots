@@ -31,6 +31,11 @@ export const inject = []
 
 /** The source of a record in the log: not the person, not a bot's question (said.js skips it), not a context. */
 export const OUTSIDE_SOURCE = 'open-bots-registro'
+/**
+ * The flows that make records. A record of any other flow left in the file is neither delivered nor shown:
+ * 0.9.1 made records of voice calls ("voz"), taken out in 0.9.3, and the ones it left are still in the file.
+ */
+export const FLOWS = new Set(['pedido'])
 /** Records kept per bot, and for how long: also what keeps the same interaction from becoming two records. */
 export const KEEP_PER_BOT = 60
 export const KEEP_DAYS = 14
@@ -192,7 +197,7 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
   function owedTo(botId, sessionId) {
     const began = beganAt(sessionId)
     if (began === undefined) return []
-    return read().filter((item) => item.bot === botId && !item.sessoes?.length && !claimed.has(`${sessionId}:${item.id}`) && !(Date.parse(item.em) < began))
+    return read().filter((item) => item.bot === botId && FLOWS.has(item.fluxo) && !item.sessoes?.length && !claimed.has(`${sessionId}:${item.id}`) && !(Date.parse(item.em) < began))
   }
 
   /** Offers the conversation what it is owed and is not already waiting in its inbox, oldest first, up to the limit. */
@@ -304,6 +309,7 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
       // Only the conversation that received it first: a file written up to 0.9.1 may hold a second delivery, to
       // a newer conversation, which is not shown.
       return read().flatMap((item) => {
+        if (!FLOWS.has(item.fluxo)) return []
         const sessao = item.sessoes?.[0]
         const turno = sessao === undefined ? undefined : item.turnos?.[sessao]
         return Number.isInteger(turno) ? [{ id: item.id, bot: item.bot, fluxo: item.fluxo, em: item.em, ...(item.dados ?? {}), sessao, turno }] : []

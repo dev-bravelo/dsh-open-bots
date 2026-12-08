@@ -103,6 +103,22 @@ to one bot, each bot keeps its own persona, voice and specialties, and what coun
   subagent opened by the plugin (the main session takes one turn at a time, so two heavy jobs at once would
   queue). *[unproven]*: posting the request into the main session while the voice conversation is on, and the
   person typing in the chat at the same moment.
+- **Talk or hand over, and always free (the user's requirement, 2026-12-08).** No fixed phrase, no list:
+  - *Conversation or work:* plain conversation is answered by the voice itself. A request that needs tools,
+    files, research, long thought or what the main session is doing goes to the main session. The model reads
+    it against the bot's own persona, specialties and tools (4.1); nothing names what is heavy.
+  - *"I'm sending it" / "sent", always, in the persona's way:* the mode's rule "speak first, say in a short
+    sentence what you are going to do, before any tool" is already in the prompt, and the engine already speaks
+    that sentence at once, before the tool, even without punctuation *[observed]*. The hand-over is a tool of the
+    voice conversation, so the plugin knows it happened; if the model handed over without a word before it, the
+    tool's answer says the person has not heard about it yet, and the voice says so now (the reference app's
+    "receipt owed"). The words are the persona's; the plugin only checks that there were some.
+  - *Free at once:* the hand-over tool returns immediately, without waiting for the main session; the result
+    comes back by the mechanism below. The voice then keeps the conversation going: it picks up another subject
+    from the conversation or from what it knows of the person, in its own way, or gives the floor back; if the
+    person is already talking, it follows her.
+  - *Unproven:* that a model at its lightest level tells conversation from work reliably and hands over instead
+    of guessing (section 6, item 3).
 - **The result comes back at once (the user's requirement, 2026-12-08).** The voice asks, keeps the normal
   conversation going, and knows exactly when the main session delivered; the main session always answers the
   voice with its conclusion. Both by mechanism, never left to the model:

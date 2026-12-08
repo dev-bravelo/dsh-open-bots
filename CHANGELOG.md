@@ -10,7 +10,7 @@ All notable changes are listed here. The format follows
 
 One fix, reported by the user with a screenshot minutes after 0.9.1: a new conversation of a bot opened with
 old records.
-- **Tests:** unit tests (516) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3. Proven in an
+- **Tests:** unit tests (515) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (524 in each). Proven in an
   isolated Harness with the user's Claude plan, text only.
 - **Back to 0.9.1:** install `.artifacts/dsh-open-bots-0.9.1.tgz`.
 

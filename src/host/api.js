@@ -189,6 +189,8 @@ export function apply(ctx, config, shared) {
         : null,
       // Requests between bots, running and lately ended, so the screen shows the conversation between them.
       requests: shared.messages?.board?.() ?? [],
+      // What happened outside a bot's own conversation and entered its history, by conversation and turn (outside.js).
+      records: shared.outside?.board?.() ?? [],
       // Rooms of bots, for the column: name, members, the last message and who is taking a turn now.
       rooms: (shared.meeting?.rooms.list() ?? []).map((room) => {
         const live = shared.meeting.live(room.id)

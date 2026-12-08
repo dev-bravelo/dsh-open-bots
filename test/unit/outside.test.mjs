@@ -259,6 +259,25 @@ test('a request that ended: the bot that worked always gets a record; the bot th
   assert.equal(outside.owedTo('bia', 's-bia').length, 2, 'a request with no end is not a record')
 })
 
+test('the screen is told which turn of which conversation each record entered in, and nothing of a record still waiting', async () => {
+  const { shared, outside } = setup()
+  let bumps = 0
+  shared.pulse = { bump: () => bumps++ }
+  const bia = conversation('s-bia')
+  shared.scopes.attach(bia)
+  await outside.requestEnded(ITEM)
+  assert.deepEqual(outside.board(), [], 'waiting in the inbox: not on the screen yet')
+  bia.claimAll()
+  await tick()
+  const [line] = outside.board()
+  assert.deepEqual(
+    { bot: line.bot, fluxo: line.fluxo, numero: line.numero, de: line.de, para: line.para, lado: line.lado, estado: line.estado, trabalho: line.trabalho, sessao: line.sessao, turno: line.turno },
+    { bot: 'bia', fluxo: 'pedido', numero: 43, de: 'ana', para: 'bia', lado: 'para', estado: 'respondida', trabalho: 'w-1', sessao: 's-bia', turno: 1 },
+  )
+  assert.equal(line.texto, undefined, "the record's text is for the bot: it does not go to the screen")
+  assert.ok(bumps >= 1, 'the screen is told to read again')
+})
+
 test('a deleted bot takes its records with it', async () => {
   const { outside } = setup()
   await outside.requestEnded(ITEM)

@@ -119,9 +119,13 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
    */
   const claimed = new Set()
 
+  /** The file as last parsed: it is read at every offer and at every refresh of the screen, and rarely changes. */
+  let parsed = { text: undefined, records: [] }
   function read() {
     try {
-      return parse(store.read(file))
+      const text = store.read(file)
+      if (text !== parsed.text) parsed = { text, records: parse(text) }
+      return parsed.records
     } catch (error) {
       warn(`os registros do que aconteceu fora da conversa não puderam ser lidos agora: ${error?.message ?? error}`)
       return []
@@ -186,23 +190,28 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
     return offered
   }
 
-  async function delivered(messageId) {
+  /** The Harness took the record into a turn of the conversation: delivered there, in that turn (for the screen). */
+  async function delivered(messageId, turn) {
     const item = waiting.get(messageId)
     if (!item) return
     waiting.delete(messageId)
     claimed.add(`${item.sessionId}:${item.recordId}`)
     await save((records) => {
       const record = records.find((one) => one.id === item.recordId)
-      if (record && !record.sessoes?.includes(item.sessionId)) record.sessoes = [...(record.sessoes ?? []), item.sessionId]
+      if (record && !record.sessoes?.includes(item.sessionId)) {
+        record.sessoes = [...(record.sessoes ?? []), item.sessionId]
+        if (Number.isInteger(turn)) record.turnos = { ...(record.turnos ?? {}), [item.sessionId]: turn }
+      }
       return { records }
     }).catch((error) => warn(`a entrega de um registro de outra conversa não foi gravada: ${error?.message ?? error}`))
+    shared.pulse?.bump()
   }
 
   const stopScopes = shared.scopes.use((agent) => {
     live.set(agent.id, agent)
-    const offClaimed = agent.ctx.on?.('agent/inbox/claimed', ({ message }) => {
+    const offClaimed = agent.ctx.on?.('agent/inbox/claimed', ({ message, turn }) => {
       if (waiting.has(message?.id)) retries = 0
-      void delivered(message?.id)
+      void delivered(message?.id, turn)
     })
     // Offered again after a discard: once the Harness finished discarding (a stop clears the whole inbox), one
     // timer at a time, and a few times only. A conversation that discards whatever it gets (it is closing) would
@@ -238,11 +247,11 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
      * A record for a bot: { bot, fluxo, chave, texto, em? }. chave names the interaction and the side
      * ("pedido:43:para"): the same one never becomes two records. Returns true when it was born now.
      */
-    async add({ bot, fluxo, chave, texto, em }) {
+    async add({ bot, fluxo, chave, texto, em, dados }) {
       if (!bot || !chave || !String(texto ?? '').trim()) return false
       const born = await save((records) => {
         if (records.some((item) => item.bot === bot && item.chave === chave)) return { records, value: false }
-        records.push({ id: randomUUID(), bot, fluxo, chave, em: em ?? new Date(now()).toISOString(), texto: String(texto), sessoes: [] })
+        records.push({ id: randomUUID(), bot, fluxo, chave, em: em ?? new Date(now()).toISOString(), texto: String(texto), ...(dados ? { dados } : {}), sessoes: [] })
         return { records, value: true }
       })
       if (!born.value) return false
@@ -255,8 +264,16 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
     async requestEnded(item, { inside = false } = {}) {
       if (!item?.numero || !item.fim) return
       const nameOf = (id) => shared.roster?.get?.(id)?.name ?? 'um bot apagado'
-      if (shared.roster?.get?.(item.para)) await this.add({ bot: item.para, fluxo: 'pedido', chave: `pedido:${item.numero}:para`, em: item.fim, texto: requestRecord(item, 'para', nameOf) })
-      if (inside && shared.roster?.get?.(item.de)) await this.add({ bot: item.de, fluxo: 'pedido', chave: `pedido:${item.numero}:de`, em: item.fim, texto: requestRecord(item, 'de', nameOf) })
+      const dados = (lado) => ({ numero: item.numero, de: item.de, para: item.para, lado, estado: item.estado, trabalho: item.trabalho })
+      if (shared.roster?.get?.(item.para)) await this.add({ bot: item.para, fluxo: 'pedido', chave: `pedido:${item.numero}:para`, em: item.fim, texto: requestRecord(item, 'para', nameOf), dados: dados('para') })
+      if (inside && shared.roster?.get?.(item.de)) await this.add({ bot: item.de, fluxo: 'pedido', chave: `pedido:${item.numero}:de`, em: item.fim, texto: requestRecord(item, 'de', nameOf), dados: dados('de') })
+    },
+    /**
+     * For the screen: each record that entered a conversation, with the turn it entered in, so the chat shows
+     * one discreet line at the end of that turn (the text itself stays in the history, not on the screen).
+     */
+    board() {
+      return read().flatMap((item) => Object.entries(item.turnos ?? {}).map(([sessao, turno]) => ({ id: item.id, bot: item.bot, fluxo: item.fluxo, em: item.em, ...(item.dados ?? {}), sessao, turno })))
     },
     /** A deleted bot: its records leave. */
     async forgetBot(botId) {

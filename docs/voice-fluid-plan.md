@@ -311,9 +311,17 @@ runtime tests on three Harness versions; evidence in `verification/2026-12-08-re
   conversation; at the person's next line there the record entered the history before the reply, with the
   source `open-bots-registro`; Bia told what she had been asked, by whom, through which flow and what she
   answered; a second line brought no new record and she still knew; deleting the bots removed their records.
-- *Not checked:* how the real screen shows the record in the bot's chat (both captures opened the other bot's
-  conversation); the freeze on repeated discards, added after the proof, is covered by the unit tests only.
-- *Still to do in MT-96:* the record of a group round, and the screen.
+- *The screen (the user, 2026-12-08: "only a strip like a card, as already happens; the point that matters is
+  the session receiving it to talk to the user"):* the plugin keeps the turn each record entered in
+  (`agent/inbox/claimed` gives it) and the chat draws one discreet line at the end of that turn (`RecordLine`),
+  the same shape as the line of a request between bots; the record's text is not sent to the screen. Built and
+  covered by the unit tests (491), **not seen on the real screen**: in five scripted runs the behavior passed
+  every time, but the capture never held the bot's conversation open (the last run opened it and the view was
+  back on the other bot when the picture was taken).
+- *Not checked besides the screen:* what the Harness itself draws for the injected message; whether the turn
+  number of `agent/inbox/claimed` is the one the chat uses to place the line.
+- *Still to do in MT-96:* see the strip on the real screen (by hand or with the browser tools, not by blind
+  script), then the record of a group round.
 
 Still open, each for its MT: the screen's voice engine on the copy and the fork called by the plugin itself
 (97); the hand-over as a real tool, with the persona's own words (the text protocol of the gate named the

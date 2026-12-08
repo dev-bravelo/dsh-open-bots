@@ -172,6 +172,7 @@ test('apply registers the icon, the panel, the bots column, the header badge and
       ['conversation.session.header.actions', 'dsh-open-bots-pedido', 'ExchangeChip'],
       ['conversation.session.header.actions', 'dsh-open-bots-grupo', 'GroupChip'],
       ['conversation.chat.turnTail', 'dsh-open-bots-conversa-entre-bots', 'ExchangeLine'],
+      ['conversation.chat.turnTail', 'dsh-open-bots-registro-de-fora', 'RecordLine'],
       ['tool.call.toolview', 'bot_send', 'BotSendRow'],
       ['conversation.input.left', 'dsh-open-bots-pasta', 'FolderControl'],
       ['conversation.chat.assistant-actions', 'dsh-open-bots-ouvir', 'ListenAction'],

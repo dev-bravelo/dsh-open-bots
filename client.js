@@ -119,6 +119,7 @@ window.__ModuleLoader__.load({
         notices: [],
         /** Requests between bots, running and lately ended (messages.js board). */
         requests: [],
+        records: [],
         /** Rooms of bots, for the column (meeting.js). */
         rooms: [],
         /** Notices born in the screen itself, such as a rejected name. */
@@ -171,6 +172,7 @@ window.__ModuleLoader__.load({
                 modules: body.modules ?? [],
                 notices: body.notices ?? [],
                 requests: Array.isArray(body.requests) ? body.requests : [],
+                records: Array.isArray(body.records) ? body.records : [],
                 rooms: Array.isArray(body.rooms) ? body.rooms : [],
                 online: true,
                 loaded: true,
@@ -1971,6 +1973,60 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
                   request.resposta ? h('p', { className: 'dob-xchg-body' }, request.resposta) : null,
                   live ? h('p', { className: 'dob-xchg-body dob-xchg-wait' }, `${name} ainda está trabalhando; a resposta chega nesta conversa.`) : null,
                   request.trabalho && openSession ? h('button', { type: 'button', className: 'dob-xchg-open', onClick: () => openSession(request.trabalho) }, `Abrir a conversa de trabalho de ${name}`) : null,
+                )
+              : null,
+          )
+        }),
+      )
+    }
+
+    /** The words of one record of a request between bots, as the person reads it in the bot's own conversation. */
+    function recordText(record, name) {
+      if (record.lado === 'de') return `Registro do pedido a ${name}`
+      return `Registro do pedido de ${name}`
+    }
+
+    /**
+     * What happened outside this conversation and entered its history in this turn (outside.js; official slot
+     * conversation.chat.turnTail): one discreet line per record, the same shape as the line of a request, with
+     * the request and the answer when opened. The record's own text is for the bot and stays in the history.
+     */
+    function RecordLine({ store, openSession, sessionId, turn, seq }) {
+      const state = useStore(store)
+      const [open, setOpen] = React.useState(null)
+      const { number } = turnOf(turn, seq)
+      const items = Number.isInteger(number) ? (state.records ?? []).filter((record) => record.sessao === sessionId && record.turno === number && record.fluxo === 'pedido') : []
+      if (!items.length) return null
+      const botOf = (id) => (state.bots ?? []).find((bot) => bot.id === id)
+      return h(
+        'div',
+        { className: 'dob-xchg', role: 'group', 'aria-label': 'O que este bot fez em outras conversas e passou a saber aqui' },
+        items.map((record) => {
+          const other = botOf(record.lado === 'de' ? record.para : record.de)
+          const name = other?.name ?? 'outro bot'
+          const request = (state.requests ?? []).find((one) => one.numero === record.numero)
+          const shown = open === record.id
+          const panelId = `dob-reg-${sessionId}-${record.id}`
+          return h(
+            'div',
+            { key: record.id, className: 'dob-xchg-item', 'data-state': record.estado ?? 'respondida', 'data-registro': record.fluxo },
+            h(
+              'button',
+              { type: 'button', className: 'dob-xchg-row', title: 'O que este bot fez em outra conversa entrou no histórico desta: ele sabe e pode contar', 'aria-expanded': shown, 'aria-controls': panelId, onClick: () => setOpen(shown ? null : record.id) },
+              other ? h(Avatar, { bot: other, size: 18 }) : null,
+              h('span', { className: 'dob-xchg-text' }, recordText(record, name)),
+              h('span', { className: 'dob-xchg-num' }, `#${record.numero}`),
+              h('span', { className: shown ? 'dob-xchg-chev dob-xchg-chev-open' : 'dob-xchg-chev', 'aria-hidden': true }, h(ChevronIcon)),
+            ),
+            shown
+              ? h(
+                  'div',
+                  { id: panelId, className: 'dob-xchg-panel' },
+                  h('p', { className: 'dob-xchg-label' }, 'Pedido'),
+                  h('p', { className: 'dob-xchg-body' }, request?.mensagem || request?.pedido || 'O pedido já saiu da lista recente; o bot tem o registro no histórico.'),
+                  request?.resposta ? h('p', { className: 'dob-xchg-label' }, request.estado === 'respondida' ? 'Resposta' : 'Motivo') : null,
+                  request?.resposta ? h('p', { className: 'dob-xchg-body' }, request.resposta) : null,
+                  record.trabalho && openSession ? h('button', { type: 'button', className: 'dob-xchg-open', onClick: () => openSession(record.trabalho) }, 'Abrir a conversa de trabalho') : null,
                 )
               : null,
           )
@@ -5509,6 +5565,13 @@ html:not([data-fullscreen]) .dob-viewer{top:var(--dsh-frame-top-clearance,0px)}
         ctx.slots.register(
           { name: 'conversation.chat.turnTail', id: 'dsh-open-bots-conversa-entre-bots', order: 40, inject: (sessionId) => ({ store, sessionId, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
           ExchangeLine,
+        ),
+      )
+      // What the bot did in other conversations and came to know here, at the end of the turn it entered in.
+      ctx.slots.inject('conversation.chat.turnTail', () =>
+        ctx.slots.register(
+          { name: 'conversation.chat.turnTail', id: 'dsh-open-bots-registro-de-fora', order: 41, inject: (sessionId) => ({ store, sessionId, openSession: (id) => ctx.uiWorkspace.openSession(id) }) },
+          RecordLine,
         ),
       )
       // The bot_send call among the turn's steps, in words (keyed: replaces the generic row for this tool only).

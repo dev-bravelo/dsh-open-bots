@@ -18,9 +18,14 @@ All notable changes are listed here. The format follows
   takes it into a turn, at most 8 per turn; a new chat of the bot gets the recent ones once; the work ended in
   the last day becomes records at start. Proven in an isolated Harness (the user's Claude plan): the record was
   born at the end of the request, opened no turn, entered the history before the reply to the person's next
-  line, and the bot told what it had done and for whom, also at a second line with no new record. **Not
-  checked:** how the real screen shows the record in the chat (two captures opened the wrong conversation);
-  groups and the voice call do not make records yet.
+  line, and the bot told what it had done and for whom, also at a second line with no new record. Groups and
+  the voice call do not make records yet.
+- **On the screen, the record is one discreet line at the end of the turn it entered in** (`RecordLine`, slot
+  `conversation.chat.turnTail`), the same shape as the line of a request: the other bot's photo, "Registro do
+  pedido de Ana", the number, and the request and the answer when opened. The record's own text is for the bot
+  and is not sent to the screen. **Not seen on the real screen yet:** five scripted captures in the isolated
+  Harness did not hold the bot's conversation open at the moment of the capture; to be seen before any install,
+  together with what the Harness itself draws for the injected message.
 
 ### Changed
 

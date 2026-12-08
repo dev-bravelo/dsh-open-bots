@@ -592,6 +592,7 @@ export function apply(ctx, config, shared) {
         // never stops the deletion halfway.
         try {
           shared.messages?.forgetBot?.(bot.id)
+          Promise.resolve(shared.outside?.forgetBot?.(bot.id)).catch((error) => warn(`os registros de outras conversas de ${bot.name} não foram apagados: ${error?.message ?? error}`))
         } catch (error) {
           warn(`os pedidos de ${bot.name} não foram interrompidos: ${error?.message ?? error}`)
         }

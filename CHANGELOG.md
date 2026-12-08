@@ -6,6 +6,27 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **What a bot did in a request between bots enters its own conversation's history** (`outside.js`,
+  `registros.json`; MT-96 of the fluid voice plan, the user's requirement of 2026-12-08). When a request ends,
+  the bot that worked gets a record in its own conversation with the person, and so does the bot that asked
+  when it asked from inside a work or group conversation: a text headed by the flow it came from (the request's
+  number, from whom to whom, when, how it ended), with the request and the answer cut at 1,500 characters each.
+  It opens no turn: it is read with the person's next line and stays in the history. Before, the bot had only
+  a reminder at each turn, cut at 900 characters and gone after 24 hours. A record is kept until the Harness
+  takes it into a turn, at most 8 per turn; a new chat of the bot gets the recent ones once; the work ended in
+  the last day becomes records at start. Proven in an isolated Harness (the user's Claude plan): the record was
+  born at the end of the request, opened no turn, entered the history before the reply to the person's next
+  line, and the bot told what it had done and for whom, also at a second line with no new record. **Not
+  checked:** how the real screen shows the record in the chat (two captures opened the wrong conversation);
+  groups and the voice call do not make records yet.
+
+### Changed
+
+- The context `open-bots:trabalho` keeps only the requests running now; the ended work it listed is the record
+  above (the old list stays as the fallback while the records module is not up).
+
 ## [0.7.1] - 2026-12-07
 
 Live voice mode: a short delivery direction from the ElevenLabs v4 guide, and a line on every voice turn so the

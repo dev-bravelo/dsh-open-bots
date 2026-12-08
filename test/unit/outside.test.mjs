@@ -1,0 +1,320 @@
+// What happened outside a bot's own conversation enters that conversation's history as a record (2026-12-08).
+// Real case: asked by the person about what it had settled with another bot, the bot could not tell; all it had
+// was a context cut short and gone after a day.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createMessages } from '../../src/host/messages.js'
+import { DISCARD_RETRIES, KEEP_DAYS, OFFER_LIMIT, OUTSIDE_SOURCE, PART_LIMIT, RECENT_LIMIT, RECORD_HEADER, createOutside, requestRecord } from '../../src/host/outside.js'
+import { lastAsker, personSaid } from '../../src/host/said.js'
+import { createScopes } from '../../src/host/scopes.js'
+
+const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** A fake open conversation: keeps what is injected and lets the test play the Harness's inbox events. */
+function conversation(id) {
+  const listeners = new Map()
+  const agent = {
+    id,
+    injected: [],
+    ctx: {
+      on(name, listener) {
+        listeners.set(name, listener)
+        return () => listeners.delete(name)
+      },
+    },
+    inject: (message) => void agent.injected.push(message),
+    /** The Harness took the waiting messages into a turn. */
+    claimAll() {
+      for (const message of agent.injected.splice(0)) listeners.get('agent/inbox/claimed')?.({ agent, message, turn: 1 })
+    },
+    /** The Harness threw the waiting messages away (a stop clears the inbox). */
+    discardAll() {
+      for (const message of agent.injected.splice(0)) listeners.get('agent/inbox/discarded')?.({ agent, message })
+    },
+    /** A turn of this conversation ended. */
+    endTurn: () => listeners.get('session/event')?.({ id }, { type: 'turn/end' }),
+    listening: () => listeners.size,
+  }
+  return agent
+}
+
+function setup({ time = { now: Date.parse('2026-12-08T12:00:00Z') } } = {}) {
+  const bots = [
+    { id: 'ana', name: 'Ana', sessionId: 's-ana' },
+    { id: 'bia', name: 'Bia', sessionId: 's-bia', previousSessions: ['s-bia-antiga'] },
+  ]
+  const works = new Map([['w-1', 'bia']])
+  const warnings = []
+  const shared = {
+    scopes: createScopes(),
+    warn: (message) => warnings.push(message),
+    roster: {
+      get: (id) => bots.find((bot) => bot.id === id),
+      bySession: (sessionId) => (works.has(sessionId) ? bots.find((bot) => bot.id === works.get(sessionId)) : bots.find((bot) => bot.sessionId === sessionId || bot.previousSessions?.includes(sessionId))),
+      isWork: (sessionId) => works.has(sessionId),
+    },
+  }
+  const outside = createOutside(shared, { now: () => time.now, retryMs: 1 })
+  return { shared, outside, bots, works, warnings, time }
+}
+
+const ITEM = {
+  numero: 43,
+  de: 'ana',
+  para: 'bia',
+  conversa: 's-ana',
+  trabalho: 'w-1',
+  pedido: 'Cor do botão?',
+  mensagem: 'OBJETIVO: escolher a cor do botão.\nCONTEXTO: logo azul.',
+  resposta: 'Azul, porque combina com o logo.',
+  estado: 'respondida',
+  inicio: '2026-12-08T11:50:00Z',
+  fim: '2026-12-08T11:55:00Z',
+}
+const names = (id) => ({ ana: 'Ana', bia: 'Bia' })[id] ?? 'um bot apagado'
+
+test('the record of a request is headed by its flow and carries the gist of both sides, for each side', () => {
+  const worker = requestRecord(ITEM, 'para', names)
+  assert.ok(worker.startsWith(RECORD_HEADER), 'it opens by saying it is a record and asks for nothing')
+  assert.match(worker, /Fluxo: pedido entre bots #43, de Ana para você, respondido por você numa conversa de trabalho separada desta\. Início .*, fim .*\. Desfecho: respondido\./)
+  assert.match(worker, /O que Ana pediu:\nOBJETIVO: escolher a cor do botão\.\nCONTEXTO: logo azul\./, 'the whole request, not its first line')
+  assert.match(worker, /O que você respondeu:\nAzul, porque combina com o logo\./)
+  const asker = requestRecord(ITEM, 'de', names)
+  assert.match(asker, /Fluxo: pedido entre bots #43, de você para Bia, feito de dentro de outra conversa sua/)
+  assert.match(asker, /O que Bia respondeu:\nAzul, porque combina com o logo\./)
+})
+
+test('a request that did not end well says so, and a long side is cut to the gist', () => {
+  const failed = requestRecord({ ...ITEM, estado: 'falhou', resposta: 'o modelo não respondeu' }, 'para', names)
+  assert.match(failed, /Desfecho: falhou\./)
+  assert.match(failed, /Não terminou: o modelo não respondeu/)
+  assert.doesNotMatch(failed, /O que você respondeu/)
+  const long = requestRecord({ ...ITEM, resposta: 'x'.repeat(PART_LIMIT + 500) }, 'para', names)
+  assert.ok(long.includes(`${'x'.repeat(PART_LIMIT - 1)}…`))
+  assert.ok(!long.includes('x'.repeat(PART_LIMIT)))
+})
+
+test('the record is not a line of the person nor a question from a bot: who asked for the turn does not change', () => {
+  const event = { type: 'user/message', data: { message: { content: [{ type: 'text', text: 'registro' }], source: { kind: OUTSIDE_SOURCE } } } }
+  assert.equal(personSaid(event), '')
+  assert.equal(personSaid(event, { bots: true }), '', 'the memory search does not search for a record')
+  const person = { type: 'user/message', data: { message: { content: [{ type: 'text', text: 'oi' }], source: { kind: 'user' } } } }
+  assert.deepEqual(lastAsker([person, event], {}), { by: 'person' })
+})
+
+test('a record enters the open own conversation of the bot without opening a turn, once, and is owed until the Harness claims it', async () => {
+  const { shared, outside } = setup()
+  const bia = conversation('s-bia')
+  shared.scopes.attach(bia)
+  assert.equal(await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'pedido:43:para', texto: 'Registro A' }), true)
+  assert.equal(bia.injected.length, 1, 'inject: no followup, no steer, so no turn is opened')
+  assert.equal(bia.injected[0].content[0].text, 'Registro A')
+  assert.equal(bia.injected[0].source.kind, OUTSIDE_SOURCE)
+  assert.equal(bia.injected[0].source.fluxo, 'pedido')
+  assert.equal(await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'pedido:43:para', texto: 'Registro A de novo' }), false, 'the same interaction never becomes two records')
+  assert.equal(bia.injected.length, 1)
+  assert.equal(outside.owedTo('bia', 's-bia').length, 1, 'waiting in the inbox is not delivered yet')
+  bia.claimAll()
+  await tick()
+  assert.equal(outside.owedTo('bia', 's-bia').length, 0)
+})
+
+test('a conversation that is not the bot\'s own current one gets nothing: a work one, an earlier chat', async () => {
+  const { shared, outside } = setup()
+  const work = conversation('w-1')
+  const earlier = conversation('s-bia-antiga')
+  shared.scopes.attach(work)
+  shared.scopes.attach(earlier)
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k1', texto: 'Registro' })
+  assert.equal(work.injected.length, 0)
+  assert.equal(earlier.injected.length, 0)
+  assert.equal(outside.owedTo('bia', 's-bia').length, 1, 'kept for the own conversation, which is closed now')
+})
+
+test('a record born while the conversation is closed is offered when it opens; reopening does not offer it twice', async () => {
+  const { shared, outside } = setup()
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k1', texto: 'Registro' })
+  const first = conversation('s-bia')
+  shared.scopes.attach(first)
+  assert.equal(first.injected.length, 1)
+  // The conversation closes with the record still waiting (never claimed): it is still owed.
+  shared.scopes.detach('s-bia')
+  assert.equal(first.listening(), 0, 'the listeners leave with the conversation')
+  const again = conversation('s-bia')
+  shared.scopes.attach(again)
+  assert.equal(again.injected.length, 1, 'offered again to the reopened conversation')
+  again.claimAll()
+  await tick()
+  shared.scopes.detach('s-bia')
+  const third = conversation('s-bia')
+  shared.scopes.attach(third)
+  assert.equal(third.injected.length, 0, 'delivered once to this conversation')
+})
+
+test('a record the Harness discarded from the inbox (a stop) is offered again', async () => {
+  const { shared, outside } = setup()
+  const bia = conversation('s-bia')
+  shared.scopes.attach(bia)
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k1', texto: 'Registro' })
+  bia.discardAll()
+  assert.equal(bia.injected.length, 0)
+  await tick()
+  assert.equal(bia.injected.length, 1, 'back in the inbox after the discard')
+  bia.claimAll()
+  await tick()
+  assert.equal(outside.owedTo('bia', 's-bia').length, 0)
+})
+
+test('a conversation that discards whatever it gets is not offered the same record forever; the next turn end offers it', async () => {
+  const { shared, outside } = setup()
+  const bia = conversation('s-bia')
+  shared.scopes.attach(bia)
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k1', texto: 'Registro' })
+  let offers = 1
+  for (let round = 0; round < DISCARD_RETRIES + 4; round++) {
+    bia.discardAll()
+    await tick(10)
+    offers += bia.injected.length
+  }
+  assert.equal(offers, 1 + DISCARD_RETRIES, 'a few tries in a row, then it stops')
+  assert.equal(bia.injected.length, 0)
+  bia.endTurn()
+  assert.equal(bia.injected.length, 1, 'still owed: it comes with the next turn end')
+})
+
+test('a bot left alone for long does not get everything in one turn: the limit waits in the inbox, the rest comes at the next turns, oldest first', async () => {
+  const { shared, outside, time } = setup()
+  for (let n = 1; n <= OFFER_LIMIT + 3; n++) {
+    time.now += 60_000
+    await outside.add({ bot: 'bia', fluxo: 'pedido', chave: `k${n}`, texto: `Registro ${n}` })
+  }
+  const bia = conversation('s-bia')
+  shared.scopes.attach(bia)
+  assert.deepEqual(bia.injected.map((message) => message.content[0].text), Array.from({ length: OFFER_LIMIT }, (_, i) => `Registro ${i + 1}`))
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'mais-um', texto: 'Registro novo' })
+  assert.equal(bia.injected.length, OFFER_LIMIT, 'the inbox is full: a new record waits its turn')
+  bia.claimAll()
+  await tick()
+  assert.equal(bia.injected.length, 0, 'claiming does not bring more into the same turn')
+  bia.endTurn()
+  assert.deepEqual(bia.injected.map((message) => message.content[0].text), ['Registro 9', 'Registro 10', 'Registro 11', 'Registro novo'])
+})
+
+test('a record claimed while its delivery is still being written is not brought again by the next record', async () => {
+  const { shared, outside } = setup()
+  const bia = conversation('s-bia')
+  shared.scopes.attach(bia)
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k1', texto: 'Registro 1' })
+  // Claimed, and at once (before the file is rewritten) another record is born.
+  bia.claimAll()
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k2', texto: 'Registro 2' })
+  assert.deepEqual(bia.injected.map((message) => message.content[0].text), ['Registro 2'])
+})
+
+test('records older than the keeping time leave the file, delivered or not', async () => {
+  const { outside, time } = setup()
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k1', texto: 'Registro 1' })
+  time.now += (KEEP_DAYS + 1) * 86_400_000
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'k2', texto: 'Registro 2' })
+  assert.deepEqual(outside.owedTo('bia', 's-bia').map((item) => item.texto), ['Registro 2'])
+})
+
+test('a new chat of the same bot gets the recent records once; an old one already delivered stays in the old history', async () => {
+  const { shared, outside, bots, time } = setup()
+  const bia = conversation('s-bia')
+  shared.scopes.attach(bia)
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'antigo', texto: 'Registro antigo', em: '2026-12-05T10:00:00Z' })
+  for (let n = 1; n <= RECENT_LIMIT + 2; n++) {
+    time.now += 60_000
+    await outside.add({ bot: 'bia', fluxo: 'pedido', chave: `k${n}`, texto: `Registro ${n}` })
+  }
+  bia.claimAll()
+  await tick()
+  // A record never delivered, however old, is still owed to whatever conversation is the bot's own.
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'velho-sem-entrega', texto: 'Registro velho sem entrega', em: '2026-12-01T10:00:00Z' })
+  bia.injected.splice(0)
+  bots[1].previousSessions.push('s-bia')
+  bots[1].sessionId = 's-bia-nova'
+  const fresh = conversation('s-bia-nova')
+  shared.scopes.attach(fresh)
+  const texts = fresh.injected.map((message) => message.content[0].text)
+  assert.ok(texts.includes('Registro velho sem entrega'))
+  assert.ok(!texts.includes('Registro antigo'), 'delivered days ago: it lives in the old history')
+  assert.equal(texts.filter((text) => /^Registro \d+$/.test(text)).length, RECENT_LIMIT, 'only the latest recent ones')
+  assert.ok(texts.includes(`Registro ${RECENT_LIMIT + 2}`))
+  assert.ok(!texts.includes('Registro 1'))
+})
+
+test('a request that ended: the bot that worked always gets a record; the bot that asked only when it asked from inside another conversation', async () => {
+  const { outside } = setup()
+  await outside.requestEnded(ITEM)
+  assert.equal(outside.owedTo('bia', 's-bia').length, 1)
+  assert.equal(outside.owedTo('ana', 's-ana').length, 0, 'asked in its conversation with the person: the answer is already there')
+  await outside.requestEnded({ ...ITEM, numero: 44 }, { inside: true })
+  assert.equal(outside.owedTo('ana', 's-ana').length, 1)
+  assert.match(outside.owedTo('ana', 's-ana')[0].texto, /pedido entre bots #44, de você para Bia/)
+  await outside.requestEnded({ ...ITEM, numero: 45, para: 'apagado' }, { inside: true })
+  assert.equal(outside.owedTo('bia', 's-bia').length, 2, 'nothing for a bot that no longer exists')
+  await outside.requestEnded({ numero: 46 })
+  assert.equal(outside.owedTo('bia', 's-bia').length, 2, 'a request with no end is not a record')
+})
+
+test('a deleted bot takes its records with it', async () => {
+  const { outside } = setup()
+  await outside.requestEnded(ITEM)
+  await outside.requestEnded({ ...ITEM, numero: 44 }, { inside: true })
+  await outside.forgetBot('bia')
+  assert.equal(outside.owedTo('bia', 's-bia').length, 0)
+  assert.equal(outside.owedTo('ana', 's-ana').length, 1)
+})
+
+test('with the records on, a request between bots that ends becomes a record and leaves the reminder of each turn', async () => {
+  const bots = [
+    { id: 'ana', name: 'Ana', sessionId: 's-ana', model: null },
+    { id: 'bia', name: 'Bia', sessionId: 's-bia', model: null },
+  ]
+  const works = new Map()
+  const agents = new Map()
+  const fake = (id) => ({ id, events: [], session: { snapshotEvents: () => [] }, followup() {}, steer() {} })
+  agents.set('s-ana', fake('s-ana'))
+  const shared = {
+    scopes: createScopes(),
+    warn: () => {},
+    roster: {
+      list: () => bots,
+      get: (id) => bots.find((bot) => bot.id === id),
+      bySession: (sessionId) => (works.has(sessionId) ? bots.find((bot) => bot.id === works.get(sessionId)) : bots.find((bot) => bot.sessionId === sessionId)),
+      addWork: (sessionId, botId) => works.set(sessionId, botId),
+      dropWork: (sessionId) => works.delete(sessionId),
+      isWork: (sessionId) => works.has(sessionId),
+    },
+    model: { defaultSelection: () => ({ provider: 'deepseek', model: 'chat' }) },
+    identity: { record: async () => {} },
+  }
+  const ctx = {
+    agents: { get: (id) => agents.get(id) },
+    sessionController: { async rename() {} },
+    subagents: {
+      async startActivation(spec) {
+        agents.set(spec.childId, fake(spec.childId))
+        return { childId: spec.childId, result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'Azul, porque combina com o logo.' }] }), dispose: async () => {} }
+      },
+    },
+  }
+  shared.outside = createOutside(shared)
+  const messages = createMessages(ctx, shared, { waitMs: 1000 })
+  await messages.send(bots[0], 'Bia', 'OBJETIVO: escolher a cor do botão.')
+  await tick(30)
+  const owed = shared.outside.owedTo('bia', 's-bia')
+  assert.equal(owed.length, 1)
+  assert.match(owed[0].texto, /pedido entre bots #1, de Ana para você/)
+  assert.match(owed[0].texto, /O que Ana pediu:\nOBJETIVO: escolher a cor do botão\./)
+  assert.match(owed[0].texto, /O que você respondeu:\nAzul, porque combina com o logo\./)
+  assert.equal(shared.outside.owedTo('ana', 's-ana').length, 0)
+  assert.equal(messages.workContextFor('bia'), '', 'the ended work is in the history now, not repeated at each turn')
+  // At start, the work ended in the last day is noted again: the same request never becomes two records.
+  messages.noteRecent()
+  await tick(30)
+  assert.equal(shared.outside.owedTo('bia', 's-bia').length, 1)
+  messages.dispose()
+})

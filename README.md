@@ -186,6 +186,7 @@ Everything stays in `<Harness home>/open-bots/` on the machine where the Harness
 | `bots/<id>/registro/` | the bot's facts, one file per topic |
 | `usuario/persona.md`, `usuario/registro/` | what every bot knows about you |
 | `bots/<id>/historico.jsonl` | identity changes, so they can be undone |
+| `registros.json` | what happened outside each bot's own conversation (a request between bots that ended), as records owed to that conversation or already delivered to it; 60 per bot, 14 days |
 | `pedidos.v2.json` | requests from one bot to another, running and lately ended, and the last request number (`pedidos.json`, the format up to 0.5.9, only follows the last number) |
 | `bots/<id>/fotos/` | the bot's photo, with earlier ones kept for undo |
 

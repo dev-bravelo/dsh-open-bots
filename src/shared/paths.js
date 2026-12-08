@@ -48,6 +48,8 @@ export const userRegistryPath = (root) => path.join(root, 'usuario', 'registro')
 export const requestsPath = (root) => path.join(root, 'pedidos.json')
 /** The requests ledger (ledger.js): running and ended requests between bots, changed under the file's lock. */
 export const requestsV2Path = (root) => path.join(root, 'pedidos.v2.json')
+/** The records of what happened outside each bot's own conversation, owed to it or already delivered (outside.js). */
+export const outsidePath = (root) => path.join(root, 'registros.json')
 /** Rooms of bots (rooms.js): one file per room, with its members, its thread and each member's reading point. */
 export const roomsDir = (root) => path.join(root, 'salas')
 export const roomPath = (root, roomId) => path.join(root, 'salas', `${roomId}.json`)

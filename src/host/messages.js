@@ -232,8 +232,23 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
       }
     }
     if (failure) warn(`o fim do pedido #${numero} (${estado}) não foi gravado no registro: ${failure?.message ?? failure}. Depois de um reinício, ele pode ser avisado de novo.`)
+    if (!failure && record) noteOutside(record)
     shared.pulse?.bump()
     return failure ? { numero, unsaved: true } : record
+  }
+
+  /**
+   * An ended request becomes a record in the own conversation of each bot it concerns (outside.js): the bot
+   * that did the work always; the bot that asked only when it asked from inside a work or group conversation,
+   * where the answer was read (asked in its conversation with the person, the answer is already there).
+   */
+  function noteOutside(item) {
+    const outside = shared.outside
+    if (!outside) return
+    const { pendentes, feitos } = readLedger()
+    const works = new Set([...pendentes, ...feitos].map((one) => one.trabalho))
+    const inside = works.has(item.conversa) || Boolean(shared.roster?.isWork?.(item.conversa))
+    Promise.resolve(outside.requestEnded(item, { inside })).catch((error) => warn(`o pedido #${item.numero} não virou registro na conversa dos bots: ${error?.message ?? error}`))
   }
 
   /** What whoever asked reads when the outcome arrives after the asking turn. */
@@ -661,6 +676,9 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         )
       if (running.length) parts.push(['Pedidos entre bots em andamento agora (o usuário os vê na tela):', ...running].join('\n'))
 
+      // Ended work is a record in the conversation's history now (outside.js, 2026-12-08); this reminder,
+      // which was cut short and gone after a day, stays only as the fallback while that module is not up.
+      if (shared.outside) return parts.join('\n\n')
       const items = feitos.filter((item) => item.para === botId && Date.parse(item.fim) >= horizon).slice(-RECENT_WORK_LIMIT)
       const lines = items.map((item) => {
         const asked = String(item.mensagem || item.pedido || '').trim()
@@ -673,6 +691,16 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
         parts.push(['Trabalho que você fez para outros bots, em conversas de trabalho separadas desta (o usuário vê esses pedidos na tela e pode perguntar; foi você quem fez):', ...lines].join('\n'))
       }
       return parts.join('\n\n')
+    },
+
+    /**
+     * The work ended in the last day becomes records (outside.js) if it is not one yet: at start, so the
+     * requests that ended before this version, or while the records could not be written, are not lost to
+     * the bot's own conversation. The same request never becomes two records.
+     */
+    noteRecent() {
+      const horizon = now() - RECENT_WORK_HOURS * 3_600_000
+      for (const item of readLedger().feitos) if (Date.parse(item.fim) >= horizon) noteOutside(item)
     },
 
     /** A deleted bot: the requests it made or was asked are interrupted, and the notices to it or from it leave. */
@@ -783,6 +811,7 @@ export function apply(ctx, config, shared) {
       return
     }
     messages.recover().catch((error) => shared.warn?.(`os pedidos entre bots de antes do reinício ficaram sem aviso: ${error?.message ?? error}`))
+    messages.noteRecent()
   }
   recoverWhenReady()
   ctx.effect(

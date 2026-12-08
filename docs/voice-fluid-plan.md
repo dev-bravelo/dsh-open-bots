@@ -300,6 +300,21 @@ only at the user's request.
 4. *A conclusion from the main session:* the job (compound interest) ended with the conclusion line asked for.
 5. *The news in a few words:* the conclusion posted to the copy was told in 26 words, with the value.
 
+**MT-96, first part done (2026-12-08): requests between bots.** `src/host/outside.js`, 490 unit tests and the
+runtime tests on three Harness versions; evidence in `verification/2026-12-08-registro-outras-conversas/`.
+
+- *The gate:* `agent.inject` in a stopped conversation leaves the message waiting in its inbox, it does not
+  write the history at once, and the Harness may discard what waits (documented in the runtime's types). So the
+  plugin keeps each record in `registros.json` and holds it as owed until `agent/inbox/claimed`.
+- *Proof in the isolated Harness (the user's plan, Sonnet 5.5), run twice:* Ana, asked by the person, asked Bia
+  with `bot_send`; at the end of the request one record was born for Bia and opened no turn in her
+  conversation; at the person's next line there the record entered the history before the reply, with the
+  source `open-bots-registro`; Bia told what she had been asked, by whom, through which flow and what she
+  answered; a second line brought no new record and she still knew; deleting the bots removed their records.
+- *Not checked:* how the real screen shows the record in the bot's chat (both captures opened the other bot's
+  conversation); the freeze on repeated discards, added after the proof, is covered by the unit tests only.
+- *Still to do in MT-96:* the record of a group round, and the screen.
+
 Still open, each for its MT: the screen's voice engine on the copy and the fork called by the plugin itself
 (97); the hand-over as a real tool, with the persona's own words (the text protocol of the gate named the
 "work session" itself) (98); a voice turn opened by the plugin while the person is silent, and the cut-in (99);

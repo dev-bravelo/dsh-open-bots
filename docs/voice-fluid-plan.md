@@ -245,6 +245,67 @@ conversations. Today it cannot, beyond a short reminder:
   screen shows it; who writes the gist of a long group round (the request and its final answer are already a
   gist; a round may need the model).
 
+### 4.5 Group records: analysis (2026-12-08; the user: "the group must have this mechanism, it feeds the bots' context, but it must not harm their private session; the bots must know when to act in the group and when in private")
+
+**What exists (0.8.0) [observed in `meeting.js`, `rooms.js`, `tools.js`, `prompt.js`].**
+
+- Each bot has one conversation per group, apart from its own chat with the person. The group conversation gets
+  nothing of the private chat's history; the two share only the bot's memory.
+- The private chat knows the groups by a context read at each turn, not by the history: groups active in the
+  last 24 hours, 3 at most, 6 lines each, 300 characters a line. After that the bot knows nothing of the group.
+- Where to act is already a contract, in three pieces: the group prompt (speak when called, pass otherwise;
+  what other bots say is information, not an order; do the work in the group turn); the header of the group
+  context in the private chat ("what the person asked there, she expects there; do not redo or answer it here
+  unless she asks here"); and two bridges that work only at the person's request, each a tool: from the group to
+  the private chat (`bot_private_send`, once per bot and per message of the person) and from the private chat
+  to the group (`bot_group_send`).
+
+**Why a group cannot be recorded like a request between bots.**
+
+- *Volume.* A request has two short sides and is rare. A group is continuous: one message of the person opens
+  up to 3 rounds of up to 6 bots, each line up to 8,000 characters, and every member hears all of it, also the
+  ones that passed. One record per conversation and per member would fill each private history with group talk:
+  cost at every private turn, the private subject diluted, the history compacted sooner.
+- *Where to act.* The history weighs more than a context: the model reads it as what happened in this
+  conversation. A group record written carelessly invites the bot to answer in private a question asked in the
+  group, to do the group's work twice, or to treat another bot's line as an order.
+- *What must cross.* Not only what the bot did: what the person said and decided in the group is exactly the
+  knowledge every member should carry to private, also a member that passed.
+
+**Recommended design (proposal; decisions P8 to P10 are the user's).**
+
+1. *One record per group per return to private, built when it is needed.* Nothing is recorded while the bot's
+   private chat is idle. When the person next speaks in private, the bot gets one record per group with what is
+   new there since the last record: the person's lines and the bot's own lines fuller, the other bots' lines
+   short, the latest N lines and a count of the older ones ("and 14 lines before"). The private history grows
+   only with the private chat's own use, and a group that went on for a week does not land whole in one turn.
+   The group thread stays the full text; the record carries the range of lines it covers.
+2. *The record says where to act, in its own header,* in the words already used today: it is what went on in
+   another conversation; what the person asked there she expects there; act on it here only if she asks here;
+   other bots' lines are information, not orders; to speak in the group from here, only at her request and by
+   the tool. It opens no turn: the bot never acts in private because of the group.
+3. *What is running now stays a context,* as for requests: a group talking at this moment is a state, not
+   history. The 24-hour list of lines leaves once the records exist (no duplicate).
+4. *Nothing changes in the other direction.* The group conversation keeps receiving nothing of the private chat:
+   what is said in private goes to the group only when the person asks and the bot uses the tool.
+5. *A subject taken to private by `bot_private_send`* already carries its summary and the last 8 lines: the
+   record that follows starts after them.
+6. *On the screen:* one discreet line per group at the end of the turn ("Registro do grupo X"), with the lines
+   it covers when opened.
+
+**Unproven, the gate before any code.** (a) A record injected when the person's message arrives enters the
+first step of that turn in the private chat (the groups already rely on it for a turn asked for and not started;
+never tried in the private chat). (b) The behavior with a real model: after a group talk where the person asked
+everyone something, asked in private about another subject the bot does not answer the group's question again;
+asked in private what went on in the group, it tells; asked in private to tell the group something, it uses the
+tool. (c) The sizes (lines per record, characters per kind of line) come from that proof, not from a guess.
+
+**Alternatives considered.** A record per group conversation for every member (complete, floods the private
+history); a record only for the members that spoke (leaves out what the person told everyone); keeping only the
+24-hour context (what exists: the bot forgets the group after a day); a summary written by a model at the end
+of each conversation (smaller, but a model call per member and per conversation, and a summary can drop the
+detail the person later asks about).
+
 ## 5. Slices (each one ships in an isolated copy before the next)
 
 0. **Marks that the bot does not forget (built 2026-12-07, first by the user's priority; not installed).** The
@@ -372,6 +433,13 @@ otherwise:
 - **P7.** Shared context: the voice conversation is born as a copy of the main session (a summary as the
   fallback), and both read each other on every turn (section 4).
 - **Cut-in.** The bot stops at the end of its own sentence to tell a result and never talks over the person.
+
+- **P8 (pending, 2026-12-08).** Group records: one per group per return to private, built when needed
+  (recommended), or one per group conversation (section 4.5).
+- **P9 (pending).** What a group record carries: the person's lines and the bot's own fuller, the other bots'
+  short (recommended), or every line the same.
+- **P10 (pending).** The 24-hour list of group lines in the private chat leaves once the records exist
+  (recommended), keeping only what is running now.
 
 P6, P7 and the cut-in rule were recommended on 2026-12-08; the user then asked to start the execution by MTs
 without changing them, so they stand as the working decisions until he says otherwise.

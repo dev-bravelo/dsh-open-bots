@@ -6,6 +6,25 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-08
+
+One fix, reported by the user with a screenshot minutes after 0.9.1: a new conversation of a bot opened with
+old records.
+- **Tests:** unit tests (516) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3. Proven in an
+  isolated Harness with the user's Claude plan, text only.
+- **Back to 0.9.1:** install `.artifacts/dsh-open-bots-0.9.1.tgz`.
+
+### Fixed
+
+- **A new conversation of a bot starts clean.** Since 0.8.0 a new conversation got, once more, the records of
+  the last 24 hours (requests between bots, and since 0.9.1 the last call), as the reminder of each turn used
+  to: so every "new conversation" opened with old records in its history and their lines on the screen. That
+  was a decision of the design, and it was wrong: the person opens a new conversation to start over. Now a
+  record belongs to one conversation, the bot's own at the time: a conversation gets only what was born since
+  its first turn and no other conversation received. What a new conversation already got before this fix stays
+  in its history (it cannot be taken back), but the screen shows each record only in the conversation that
+  received it first, so the repeated lines are gone.
+
 ## [0.9.1] - 2026-12-08
 
 What real use of 0.9.0 asked for, and nothing else of the voice plan: the chat knows what was said in a call,

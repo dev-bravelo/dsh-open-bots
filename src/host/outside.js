@@ -14,8 +14,12 @@
 // A record is owed until the Harness says it entered a turn. inject() leaves a message waiting in the
 // conversation's inbox while the conversation is stopped, and the Harness may discard what waits there (a
 // stop, a conversation closed, a restart), so the plugin keeps every record in a file and offers it again:
-// when the conversation comes back, and when a waiting one was discarded. A conversation born after the
-// record (a new chat of the same bot) gets the recent ones once, as the old context did.
+// when the conversation comes back, and when a waiting one was discarded.
+//
+// A record belongs to one conversation: the bot's own at the time. A new conversation of the bot starts clean:
+// it gets nothing born before its first turn, and nothing another conversation already received. (Until
+// 0.9.1 a new conversation got the records of the last 24 hours once more, as the old reminder did; the user
+// called it a bug on 2026-12-08: every new conversation opened with old records, also on the screen.)
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { dataRoot, outsidePath } from '../shared/paths.js'
@@ -27,9 +31,6 @@ export const inject = []
 
 /** The source of a record in the log: not the person, not a bot's question (said.js skips it), not a context. */
 export const OUTSIDE_SOURCE = 'open-bots-registro'
-/** A conversation born after a record still gets it while it is this recent, and only the latest ones. */
-export const RECENT_HOURS = 24
-export const RECENT_LIMIT = 6
 /** Records kept per bot, and for how long: also what keeps the same interaction from becoming two records. */
 export const KEEP_PER_BOT = 60
 export const KEEP_DAYS = 14
@@ -159,12 +160,39 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
     return bot && bot.sessionId === sessionId ? bot : undefined
   }
 
-  /** What a conversation of the bot is owed: never delivered anywhere, or recent and not delivered here. */
+  /**
+   * When a conversation began: the time of its first turn (every log event carries `time`, in ms; the same
+   * in 0.2.1 to 0.2.3). undefined while it has had no turn: a blank conversation is owed nothing yet. 0 when
+   * it cannot be told (the conversation is not open here, or its log has no time): then nothing is held back.
+   */
+  function beganAt(sessionId) {
+    const session = live.get(sessionId)?.session
+    if (typeof session?.snapshotEvents !== 'function') return 0
+    let first
+    try {
+      first = session.snapshotEvents().find((event) => event?.type === 'turn/start')
+    } catch {
+      return 0
+    }
+    if (!first) return undefined
+    if (!Number.isFinite(first.time)) return 0
+    // The earliest ever seen is kept: a log that later shows only its recent part (a checkpoint) must not make
+    // the conversation look younger and hold back what was born in it.
+    const began = Math.min(first.time, seenBegin.get(sessionId) ?? Infinity)
+    seenBegin.set(sessionId, began)
+    if (seenBegin.size > 500) seenBegin.delete(seenBegin.keys().next().value)
+    return began
+  }
+  const seenBegin = new Map()
+
+  /**
+   * What a conversation of the bot is owed: what no conversation received yet and was born since this one
+   * began. A new conversation starts clean.
+   */
   function owedTo(botId, sessionId) {
-    const horizon = now() - RECENT_HOURS * 3_600_000
-    const mine = read().filter((item) => item.bot === botId)
-    const recent = new Set(mine.filter((item) => Date.parse(item.em) >= horizon).slice(-RECENT_LIMIT).map((item) => item.id))
-    return mine.filter((item) => !item.sessoes?.includes(sessionId) && !claimed.has(`${sessionId}:${item.id}`) && (!item.sessoes?.length || recent.has(item.id)))
+    const began = beganAt(sessionId)
+    if (began === undefined) return []
+    return read().filter((item) => item.bot === botId && !item.sessoes?.length && !claimed.has(`${sessionId}:${item.id}`) && !(Date.parse(item.em) < began))
   }
 
   /** Offers the conversation what it is owed and is not already waiting in its inbox, oldest first, up to the limit. */
@@ -273,7 +301,13 @@ export function createOutside(shared, { root, files = createFiles(), now = () =>
      * one discreet line at the end of that turn (the text itself stays in the history, not on the screen).
      */
     board() {
-      return read().flatMap((item) => Object.entries(item.turnos ?? {}).map(([sessao, turno]) => ({ id: item.id, bot: item.bot, fluxo: item.fluxo, em: item.em, ...(item.dados ?? {}), sessao, turno })))
+      // Only the conversation that received it first: a file written up to 0.9.1 may hold a second delivery, to
+      // a newer conversation, which is not shown.
+      return read().flatMap((item) => {
+        const sessao = item.sessoes?.[0]
+        const turno = sessao === undefined ? undefined : item.turnos?.[sessao]
+        return Number.isInteger(turno) ? [{ id: item.id, bot: item.bot, fluxo: item.fluxo, em: item.em, ...(item.dados ?? {}), sessao, turno }] : []
+      })
     },
     /** A deleted bot: its records leave. */
     async forgetBot(botId) {

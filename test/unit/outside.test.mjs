@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createMessages } from '../../src/host/messages.js'
-import { DISCARD_RETRIES, KEEP_DAYS, OFFER_LIMIT, OUTSIDE_SOURCE, PART_LIMIT, RECENT_LIMIT, RECORD_HEADER, createOutside, requestRecord } from '../../src/host/outside.js'
+import { DISCARD_RETRIES, KEEP_DAYS, OFFER_LIMIT, OUTSIDE_SOURCE, PART_LIMIT, RECORD_HEADER, createOutside, requestRecord } from '../../src/host/outside.js'
 import { lastAsker, personSaid } from '../../src/host/said.js'
 import { createScopes } from '../../src/host/scopes.js'
 
@@ -219,30 +219,56 @@ test('records older than the keeping time leave the file, delivered or not', asy
   assert.deepEqual(outside.owedTo('bia', 's-bia').map((item) => item.texto), ['Registro 2'])
 })
 
-test('a new chat of the same bot gets the recent records once; an old one already delivered stays in the old history', async () => {
+test('a new conversation of the bot starts clean: nothing born before its first turn, delivered elsewhere or not; what is born after enters it', async () => {
+  // Real case, 2026-12-08: until 0.9.1 a new conversation got the records of the last 24 hours once more, so
+  // every "new conversation" opened with old requests and the last call, also on the screen.
   const { shared, outside, bots, time } = setup()
   const bia = conversation('s-bia')
   shared.scopes.attach(bia)
-  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'antigo', texto: 'Registro antigo', em: '2026-12-05T10:00:00Z' })
-  for (let n = 1; n <= RECENT_LIMIT + 2; n++) {
-    time.now += 60_000
-    await outside.add({ bot: 'bia', fluxo: 'pedido', chave: `k${n}`, texto: `Registro ${n}` })
-  }
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'entregue', texto: 'Registro entregue na conversa antiga' })
   bia.claimAll()
   await tick()
-  // A record never delivered, however old, is still owed to whatever conversation is the bot's own.
-  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'velho-sem-entrega', texto: 'Registro velho sem entrega', em: '2026-12-01T10:00:00Z' })
+  await outside.add({ bot: 'bia', fluxo: 'voz', chave: 'pendente', texto: 'Registro que a conversa antiga nem chegou a ler' })
   bia.injected.splice(0)
+  // The person opens a new conversation with the bot.
   bots[1].previousSessions.push('s-bia')
   bots[1].sessionId = 's-bia-nova'
   const fresh = conversation('s-bia-nova')
+  const events = []
+  fresh.session = { snapshotEvents: () => events }
   shared.scopes.attach(fresh)
-  const texts = fresh.injected.map((message) => message.content[0].text)
-  assert.ok(texts.includes('Registro velho sem entrega'))
-  assert.ok(!texts.includes('Registro antigo'), 'delivered days ago: it lives in the old history')
-  assert.equal(texts.filter((text) => /^Registro \d+$/.test(text)).length, RECENT_LIMIT, 'only the latest recent ones')
-  assert.ok(texts.includes(`Registro ${RECENT_LIMIT + 2}`))
-  assert.ok(!texts.includes('Registro 1'))
+  assert.deepEqual(fresh.injected, [], 'blank: nothing waits for its first turn')
+  time.now += 60_000
+  events.push({ type: 'turn/start', time: time.now })
+  fresh.endTurn()
+  assert.deepEqual(fresh.injected, [], 'nothing born before it began')
+  assert.deepEqual(outside.owedTo('bia', 's-bia-nova'), [])
+  time.now += 60_000
+  await outside.add({ bot: 'bia', fluxo: 'pedido', chave: 'novo', texto: 'Registro nascido nesta conversa' })
+  assert.deepEqual(fresh.injected.map((message) => message.content[0].text), ['Registro nascido nesta conversa'])
+  fresh.claimAll()
+  await tick()
+  // One conversation per record: a third conversation gets none of them.
+  bots[1].sessionId = 's-bia-terceira'
+  const third = conversation('s-bia-terceira')
+  third.session = { snapshotEvents: () => [{ type: 'turn/start', time: time.now + 1 }] }
+  shared.scopes.attach(third)
+  third.endTurn()
+  assert.deepEqual(third.injected, [])
+  // A log with no time on its events holds nothing back (it cannot tell), but still never repeats a delivery.
+  bots[1].sessionId = 's-bia-sem-hora'
+  const timeless = conversation('s-bia-sem-hora')
+  timeless.session = { snapshotEvents: () => [{ type: 'turn/start' }] }
+  shared.scopes.attach(timeless)
+  assert.deepEqual(timeless.injected.map((message) => message.content[0].text), ['Registro que a conversa antiga nem chegou a ler'])
+})
+
+test('the screen shows a record only in the conversation that received it first: a file written up to 0.9.1 may hold a second delivery', () => {
+  const legacy = JSON.stringify({ versao: 1, registros: [{ id: 'r1', bot: 'bia', fluxo: 'pedido', chave: 'pedido:42:para', em: '2026-12-08T11:00:00Z', texto: 'x', sessoes: ['s-velha', 's-nova'], turnos: { 's-velha': 4, 's-nova': 1 }, dados: { numero: 42 } }] })
+  const { shared } = setup()
+  const outside = createOutside(shared, { root: 'pasta', files: { read: () => legacy, update: async () => ({}) } })
+  assert.deepEqual(outside.board().map((line) => [line.sessao, line.turno, line.numero]), [['s-velha', 4, 42]])
+  assert.deepEqual(outside.owedTo('bia', 's-bia'), [], 'and it is owed to no conversation')
 })
 
 test('a request that ended: the bot that worked always gets a record; the bot that asked only when it asked from inside another conversation', async () => {

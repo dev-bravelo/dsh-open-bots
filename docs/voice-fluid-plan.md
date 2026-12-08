@@ -103,9 +103,24 @@ to one bot, each bot keeps its own persona, voice and specialties, and what coun
   subagent opened by the plugin (the main session takes one turn at a time, so two heavy jobs at once would
   queue). *[unproven]*: posting the request into the main session while the voice conversation is on, and the
   person typing in the chat at the same moment.
-- **News owed.** The plugin keeps the reference app's four facts for the voice conversation. A finished job the person
-  has not heard about becomes a turn that must say the gist in a few words; a question about progress is
-  answered with the concrete step.
+- **The result comes back at once (the user's requirement, 2026-12-08).** The voice asks, keeps the normal
+  conversation going, and knows exactly when the main session delivered; the main session always answers the
+  voice with its conclusion. Both by mechanism, never left to the model:
+  - *Knowing when:* the plugin watches the main session's own events; the end of the turn that took the job is
+    the signal, the way the request path already reads the last reply of a work conversation *[observed]*.
+  - *Always a conclusion:* the request carries "end with the conclusion for the voice", and the plugin takes the
+    main session's last reply of that turn as the conclusion. A turn that fails still returns an outcome (the
+    failure, said plainly), the rule of 0.6.0 that every request gets its outcome *[observed in messages.js]*.
+  - *Telling it at once:* the plugin opens a turn in the voice conversation with the conclusion, the way the
+    engine already speaks a turn the Harness opens *[observed]*; the voice says the gist in a few words (verdict
+    first, one key fact, an offer to go deeper) and the whole result stays written in the main session.
+  - *When to cut in (proposal, to confirm):* if the bot is speaking about something else, it stops at the end of
+    the current sentence and tells the news; if the person is speaking, it waits for her to finish and opens the
+    next reply with the news. It never talks over the person. Several results arrive one at a time, in order.
+  - *Unproven:* stopping the bot's own speech at the end of a sentence (today an interruption cuts at once and a
+    new turn waits behind the one playing), and a voice turn opened by the plugin while the person is silent
+    (one of the three long-work flows marked unproven since 2026-11-01).
+  A question about progress is answered with the concrete step the voice reads from the main session.
 - **Interruption.** The plugin knows which pieces were spoken (the engine keeps them). The next turn carries
   what was heard and what was not.
 - **Marks.** One speaker with a short, dedicated prompt makes marking far more reliable than a long general

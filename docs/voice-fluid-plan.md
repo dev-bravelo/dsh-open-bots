@@ -123,7 +123,31 @@ The design is an architecture, not a cast of characters (directive of 2026-12-07
   interruption, one short line when work is queued) are taken as ideas; no text is copied and no wording is
   fixed in the plugin.
 
-### 4.2 Scope, and long conversations (question of 2026-12-07)
+### 4.2 How the light level is chosen for any model (question of 2026-12-08)
+
+No catalogue of models: the plugin reads what each model already declares about itself.
+
+- **Where the levels come from.** Every model in the Harness arrives with the list of reasoning levels it
+  accepts, declared by whoever registers it (a route in the profile, or a plugin such as the subscription one,
+  which declares `reasoningEfforts` per model). The runtime exposes it as `model.reasoning.efforts`, in order,
+  the lightest first *[observed]*. The voice conversation takes `efforts[0]`, the runtime's documented "least
+  effort" pattern, already used by the second pass of "Listen" (`listen.js`, `reasoningEffort:
+  model.reasoning.efforts[0].id`) *[observed]*. No model name is written in the plugin.
+- **The three cases.**
+  1. *The model declares a low level* (for example, levels from `low` to `max`): the voice uses the lowest, by
+     itself.
+  2. *The model declares only high levels* (for example, only `xhigh` and `max`): the voice uses the lowest of
+     them, and stays heavy.
+  3. *The model declares no level* (some open models): nothing to lower; it runs at its own pace.
+- **For cases 2 and 3: an optional fast model for the voice** (decision P4), off by default and never picked
+  for the person. Chosen once in the settings (for example, a small fast model of the person's plan), it is used
+  for the voice conversation only when the bot's model cannot turn down; the heavy work stays on the bot's own
+  model.
+- **A new model** that arrives with its levels declared works with no change in the plugin.
+- **Unproven.** Whether the lightest level really shortens the first word on the person's models is measured in
+  slice 1, before anything is installed.
+
+### 4.3 Scope, and long conversations (question of 2026-12-07)
 
 - **Scope: the live voice mode only.** A typed session, "Listen" and everything outside the mode keep today's
   flow unchanged: same model, same level, same history. The voice conversation exists only while the mode is

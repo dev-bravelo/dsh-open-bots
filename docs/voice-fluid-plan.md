@@ -221,6 +221,30 @@ path, at the session's level.
   voice conversation's level, `lightest` (the default) or `same as the chat` (no lowering, the model's own
   pace), decision P5; (c) turning the mode off and typing, which is the normal flow.
 
+### 4.4 What happened outside enters the main session (the user's requirement, 2026-12-08)
+
+The person talks to a bot in its main session, and the bot must be able to tell her what went on in its other
+conversations. Today it cannot, beyond a short reminder:
+
+- *What exists (0.7.1) [observed in `messages.js` and `meeting.js`]:* a context read at each turn, never part of
+  the history. For requests between bots: what is running now, and the work the bot **did for others** in the
+  last 24 hours, the 6 latest, each request and answer cut at 900 characters. For groups: the 3 latest groups,
+  6 lines each, 300 characters a line, 24 hours. After that the bot knows nothing of it; a request the bot
+  **made** from inside a work or group conversation never reaches its main session at all.
+- *What is wanted:* when an interaction outside ends, its record goes **into the main session's history**,
+  clearly headed by the flow it came from (request #N from or to whom; group and round; later, a voice call),
+  with the gist: what was asked, what was concluded, what is pending, and where the whole text is. Not the
+  whole text, and not a chat bubble the person has to read. The bot can then answer the person about it days
+  later, and say where it came from.
+- *One mechanism for every flow.* The same record serves requests between bots, groups and the voice
+  conversation (section 4, shared context): the voice call's hand-over back to the main session is one more
+  record. The reminder of finished work leaves once the record is in the history (no duplicate); what is
+  running now stays as context, because it changes.
+- *Unproven, the gate of MT-96:* a record put into an idle session (`agent.inject` with a source that is not
+  the person, as the groups already do during a round) staying in the history without opening a turn; how the
+  screen shows it; who writes the gist of a long group round (the request and its final answer are already a
+  gist; a round may need the model).
+
 ## 5. Slices (each one ships in an isolated copy before the next)
 
 0. **Marks that the bot does not forget (built 2026-12-07, first by the user's priority; not installed).** The
@@ -243,6 +267,43 @@ path, at the session's level.
    "thinking" cue after a few seconds.
 5. **Prove the three long-work flows** still *[unproven]* since 2026-11-01 (speak before a tool; a finished
    job wakes the voice; speaking while a tool runs steers without killing it), and decide the one-word stop.
+
+### 5.1 Execution by MTs (started 2026-12-08, at the user's request)
+
+The numbering continues the project's (the last was MT-94). Each MT ends with the tests green, the code review
+of what changed shown to the user, and its own commit. Nothing goes to the everyday Harness before MT-102, and
+only at the user's request.
+
+| MT | What | Done when |
+|---|---|---|
+| 95 | **Gate, no product code.** In an isolated Harness with the user's plan model: a copy of the main session knows its history; the lightest level applies to the copy and answers faster; a request posted to the main session ends with a conclusion; the conclusion posted to the copy is told in a few words; the light model tells conversation from work | Each point passes or the design changes before any code |
+| 96 | **What happened outside enters the main session (the user's requirement, 2026-12-08; section 4.4).** At the end of an interaction that ran outside the bot's main session (a request between bots, asked or answered; a group round), a record enters the main session's history, headed by the flow it came from, with the gist and not the whole text; it opens no turn. The 24 h reminder of finished work leaves; what is running now stays as context. Gate first: a record put into an idle session stays in the history without opening a turn, and how the screen shows it | Proof: after a request between bots and a group round, asked days later in the main session, the bot tells what happened and from which flow |
+| 97 | **The voice conversation is born and is spoken.** Setting `voice.conversation` (off by default); on turning the mode on, a copy of the bot's session, the bot's own (persona, memory), at the lightest level; the screen's engine speaks and listens on it; the direction and the line of each turn move to it; turning off retires it | Proof in the isolated copy: the voice talks on the copy and the main session is not touched |
+| 98 | **Talk or hand over.** The hand-over tool of the voice conversation: returns at once, posts the request to the main session with the conversation that asked for it; "receipt owed" when nothing was said before it | Proof: conversation is answered by the voice; work reaches the main session; the person always hears it was sent |
+| 99 | **The result comes back at once.** The plugin sees the main session's turn end, takes the conclusion (a failure is an outcome too) and opens a voice turn with it; cut-in at the end of the bot's sentence, never over the person; several results in order | Proof: the news is told right after the job ends, in the three cases (bot speaking, person speaking, silence) |
+| 100 | **Shared context, both ways.** The voice reads what the main session is doing (job, step, result); the main session reads what was said in voice since its last turn, and the call ends as a record of MT-96 | Proof: "where is it?" is answered with the real step; back to typing, the main session knows what was said |
+| 101 | **Models that cannot turn down.** The optional fast model for the voice (off by default), used only when the bot's model declares no low level | Tests, and the setting on the real screen (ultra-design first) |
+| 102 | **End-to-end proof with the real voice, version, package.** Then installation only at the user's request | The whole flow heard in the isolated copy; review; package checked against the folder |
+
+**MT-95 done (2026-12-08): the five points passed, on the first run.** Isolated Harness, the user's plan
+(Sonnet 5.5), text only, through the Harness's own session routes (`session/fork`, `session/selectModel`,
+`session/prompt`); evidence in `verification/2026-12-08-portao-voz/` (local).
+
+1. *The copy knows the history:* a copy of the main session (36 events, 41 in the copy) answered with the
+   word said only in the main session.
+2. *The lightest level applies to the copy:* the main session at `xhigh`, the copy at `low`, both accepted. A
+   one-word answer took about 1.4 s in both; a question that asks for a little thought took about 1.4 s in the
+   copy and 5 s in the main session (two questions only: a sign, not a measure).
+3. *Conversation or work:* 6 of 6 right at `low` (three plain lines answered by the voice itself, three jobs
+   handed over, no tool used); in the 3 hand-overs it said it was sending before the hand-over line and then
+   picked up another subject. The turns of the copy wrote nothing into the main session.
+4. *A conclusion from the main session:* the job (compound interest) ended with the conclusion line asked for.
+5. *The news in a few words:* the conclusion posted to the copy was told in 26 words, with the value.
+
+Still open, each for its MT: the screen's voice engine on the copy and the fork called by the plugin itself
+(97); the hand-over as a real tool, with the persona's own words (the text protocol of the gate named the
+"work session" itself) (98); a voice turn opened by the plugin while the person is silent, and the cut-in (99);
+the cost of a long history on each voice turn (97).
 
 **What was tried on 2026-12-07 and undone.** A first slice of counters (marks per reply, first-sound time,
 interruptions, written to a file) was built and then removed the same night: it measured, but changed nothing
@@ -279,10 +340,14 @@ otherwise:
 - **P4.** A model that cannot be turned down gets an optional fast-model setting, off by default.
 - **P5.** The voice conversation's level is `lightest` by default, with `same as the chat` as an option.
   Confirmed by the user on 2026-12-08: the session's model, at its lightest level (section 4.2).
-- **P6 (pending, 2026-12-08).** Where the heavy work runs: in the bot's main session, which the person sees
-  (recommended), or in a separate work conversation or subagent opened by the plugin (section 4).
-- **P7 (pending, 2026-12-08).** Shared context: the voice conversation born as a copy of the main session
-  (recommended; a summary as the fallback), and both reading each other on every turn (section 4).
+- **P6.** The heavy work runs in the bot's main session, which the person sees; a separate work conversation
+  or subagent opened by the plugin stays as the alternative (section 4).
+- **P7.** Shared context: the voice conversation is born as a copy of the main session (a summary as the
+  fallback), and both read each other on every turn (section 4).
+- **Cut-in.** The bot stops at the end of its own sentence to tell a result and never talks over the person.
+
+P6, P7 and the cut-in rule were recommended on 2026-12-08; the user then asked to start the execution by MTs
+without changing them, so they stand as the working decisions until he says otherwise.
 ## 8. Risks
 
 - Two brains must not contradict each other: the talking role is the only speaker, and heavy answers arrive as

@@ -6,6 +6,16 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-08
+
+What real use of 0.9.0 asked for, and nothing else of the voice plan: the chat knows what was said in a call,
+and a call hears when the chat stops for an approval. Only with `voice.conversation` on.
+- **Tests:** unit tests (514) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (523 in each).
+  Proven in an isolated Harness with the user's Claude plan, text only, two runs.
+- **Stored data:** a bot's record may keep `voiceMode.base` while a call is on; `registros.json` gets records
+  with the flow `voz`. Both are ignored by 0.9.0.
+- **Back to 0.9.0:** install `.artifacts/dsh-open-bots-0.9.0.tgz`.
+
 ### Added
 
 - **The chat knows what was said in the call** (voice conversation; the second half of MT-100). When a call

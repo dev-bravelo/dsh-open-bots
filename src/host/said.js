@@ -48,7 +48,9 @@ export function lastAsker(events, roster) {
     // person asked for it, by voice.
     if (source.kind === 'agent-message' && !source.senderSessionId) {
       const text = textOf(event.data?.message ?? event.data)
-      if (PRIVATE_HEADER.test(text) || VOICE_HEADER.test(text)) return { by: 'person' }
+      // And for the result the plugin brings back to the voice conversation (voicemode.turnEnded): the turn
+      // it opens there is still the person's, who asked for the job.
+      if (PRIVATE_HEADER.test(text) || VOICE_HEADER.test(text) || VOICE_RESULT_HEADER.test(text)) return { by: 'person' }
     }
   }
 }
@@ -57,6 +59,8 @@ export function lastAsker(events, roster) {
 export const PRIVATE_HEADER = /^Do grupo ".*?": a pedido do usuário, /
 /** The fixed start of a job handed over from the bot's voice conversation to its chat (voicemode.handOver). */
 export const VOICE_HEADER = /^Da sua conversa por voz: a pedido do usuário, /
+/** The fixed start of the result of such a job, brought from the chat to the voice conversation (voicemode.resultText). */
+export const VOICE_RESULT_HEADER = /^Da sua conversa principal: /
 
 /** Is the session a roster bot's, in its current conversation or an earlier one? */
 export function isBotSession(roster, sessionId) {

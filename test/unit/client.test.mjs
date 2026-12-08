@@ -1561,6 +1561,84 @@ test('voice mode: with a voice conversation, the engine holds it, speaks and lis
   assert.equal(rig.live.at(-1), 'stop')
 })
 
+/** Time passes for every clock but the longest wait of a piece of news (which would let it play early). */
+const waitButNews = (rig) => {
+  for (const [id, timer] of [...rig.timers]) {
+    if (timer.ms === 8000) continue
+    rig.timers.delete(id)
+    timer.fn()
+  }
+}
+const heardBy = (socket, kind, text) => socket.onmessage({ data: JSON.stringify({ message_type: kind, text }) })
+const audioFor = (socket, context, text = 'som') => socket.onmessage({ data: JSON.stringify({ audio: b64(text), context_id: context }) })
+
+test('voice conversation: news that arrives while the person talks waits for them and plays ahead of the answer, not cut by their line; left waiting, it plays anyway', async () => {
+  const rig = liveRig({ conversa: 'voz-1' })
+  await rig.engine.start()
+  const [speech, listen] = rig.sockets
+  rig.open(speech)
+  const before = rig.audios[0].played
+  heardBy(listen, 'partial_transcript', 'eu queria')
+  // A turn nobody asked for by voice: the result the plugin brought from the bot's chat.
+  rig.chunk('n1', { type: 'text-delta', index: 0, text: 'Aquilo da planilha ficou pronto. ' })
+  rig.engine.onFeed({ change: { kind: 'settle-assistant', attemptId: 'n1' } })
+  audioFor(speech, 'r1')
+  assert.equal(rig.audios[0].played, before, 'it gathers its audio and does not talk over the person')
+  heardBy(listen, 'committed_transcript', 'eu queria saber as horas')
+  waitButNews(rig)
+  await tick()
+  assert.deepEqual(rig.sent, [['send', 'eu queria saber as horas']], 'the person\'s line goes out and the turn of the news is not cancelled')
+  assert.equal(rig.audios[0].played, before + 1, 'the news plays as soon as they stop')
+  assert.ok(!speech.sent.some((message) => message.close_context && message.context_id === 'r1'))
+  // A caption that never closes does not hold the news forever.
+  const stuck = liveRig({ conversa: 'voz-1' })
+  await stuck.engine.start()
+  const [speech2, listen2] = stuck.sockets
+  stuck.open(speech2)
+  heardBy(listen2, 'partial_transcript', 'hmm então')
+  stuck.chunk('n1', { type: 'text-delta', index: 0, text: 'Ficou pronto. ' })
+  audioFor(speech2, 'r1')
+  const held = stuck.audios[0].played
+  stuck.wait()
+  assert.equal(stuck.audios[0].played, held + 1)
+})
+
+test('voice conversation: when the person cuts the bot, news they have not heard is kept for after their line and its turn is not cancelled; the stop button stops everything', async () => {
+  const scene = async () => {
+    const rig = liveRig({ conversa: 'voz-1' })
+    await rig.engine.start()
+    const [speech, listen] = rig.sockets
+    rig.open(speech)
+    heardBy(listen, 'committed_transcript', 'Conta uma coisa.')
+    waitButNews(rig)
+    await tick()
+    rig.chunk('a1', { type: 'text-delta', index: 0, text: 'Primeira parte. ' })
+    audioFor(speech, 'r1', 'um')
+    rig.audios[0].onplaying()
+    // The result comes in while the bot is still speaking its answer: it waits behind it.
+    rig.chunk('n1', { type: 'text-delta', index: 0, text: 'Aquilo ficou pronto. ' })
+    audioFor(speech, 'r2', 'dois')
+    return { rig, speech, listen, played: rig.audios[0].played }
+  }
+  const { rig, speech, listen, played } = await scene()
+  heardBy(listen, 'partial_transcript', 'espera aí')
+  assert.equal(rig.audios[0].paused, true, 'the answer stops at once')
+  assert.ok(speech.sent.some((message) => message.close_context && message.context_id === 'r1'))
+  assert.ok(!speech.sent.some((message) => message.close_context && message.context_id === 'r2'), 'the news is kept')
+  assert.deepEqual(rig.sent, [['send', 'Conta uma coisa.']], 'the turn writing the news is not cancelled')
+  assert.equal(rig.audios[0].played, played, 'and it stays quiet while the person talks')
+  heardBy(listen, 'committed_transcript', 'espera aí, deixa pra lá')
+  waitButNews(rig)
+  await tick()
+  assert.deepEqual(rig.sent, [['send', 'Conta uma coisa.'], ['send', 'espera aí, deixa pra lá']])
+  assert.equal(rig.audios[0].played, played + 1, 'the news plays after their line')
+  // The stop button means stop: nothing is kept.
+  const other = await scene()
+  other.rig.engine.interrupt()
+  assert.ok(other.speech.sent.some((message) => message.close_context && message.context_id === 'r2'))
+  assert.deepEqual(other.rig.sent.at(-1), ['cancel'])
+})
+
 test('voice mode: without a voice conversation the engine works in the chat and holds nothing', async () => {
   const rig = liveRig()
   await rig.engine.start()

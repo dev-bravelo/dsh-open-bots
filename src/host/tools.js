@@ -621,6 +621,91 @@ export const WORK_TOOLS = new Set([
   'bot_voice',
 ])
 
+/**
+ * The bot_* tools a voice conversation does not get: asking another bot waits for its answer, which is work
+ * for the chat (the bot hands it over and asks from there).
+ */
+export const VOICE_LEFT_OUT = new Set(['bot_private_send', 'bot_send'])
+/** The Harness's reserved transport name, which a restriction may not name (dsh-tools). */
+const RESERVED_TOOL = 'run_code'
+
+/**
+ * A voice conversation keeps none of the Harness's own tools (files, commands, search, subagents, skills,
+ * MCP): only the bot's own (memory, identity, and the hand-over to its chat). Found by the proof of MT-99,
+ * 2026-12-08: with the rule only written in the prompt, the light model handed the work over in one run
+ * (2 of 2) and did it by itself in the call in the next (3 of 3, writing a file and trying commands). So the
+ * rule is a mechanism, in two layers (dsh-tools, the same in 0.2.1 to 0.2.3):
+ * - `tools.guard`: any tool that is not one of `keep` is refused when called, and the refusal tells the bot to
+ *   hand the job over. This is the layer that holds: it does not depend on where a tool was registered.
+ * - `tools.restrict`: what can be hidden from the conversation is hidden, so the model does not even try. Only
+ *   tools inherited from outside the conversation can be (the first attempt, with the global list alone, hid
+ *   nothing: the Harness's tools were not in it); a name that cannot be hidden is left to the guard. Tried again
+ *   when the tools change (an MCP server that connects later).
+ * Returns the disposer.
+ */
+export function withoutWorkTools(ctx, agent, { keep = new Set(), warn = () => {} } = {}) {
+  const service = agent?.ctx?.tools
+  const undo = []
+  if (typeof service?.guard === 'function') {
+    try {
+      undo.push(
+        service.guard((execution) =>
+          keep.has(execution?.name)
+            ? undefined
+            : `Nesta chamada de voz você só conversa: "${execution?.name}" é trabalho e não roda aqui. Mande o pedido para a sua conversa principal com bot_main_send (antes, diga ao usuário numa frase que está mandando) e siga a conversa.`,
+        ),
+      )
+    } catch (error) {
+      warn(`a conversa de voz ficou sem a guarda das ferramentas de trabalho, e o bot pode trabalhar nela em vez de repassar: ${error?.message ?? error}`)
+    }
+  } else warn('este Harness não tem a guarda de ferramentas: na conversa de voz o bot pode trabalhar em vez de repassar')
+  if (typeof service?.restrict === 'function' && typeof service.definitions === 'function') {
+    const hidden = new Map()
+    const refused = new Set()
+    // Hiding a tool may itself announce a change: a call made meanwhile waits for the one running, which then
+    // looks again (else the same name would be hidden twice, and one of the two never shown again).
+    let busy = false
+    let again = false
+    const hide = () => {
+      if (busy) return void (again = true)
+      busy = true
+      try {
+        do {
+          again = false
+          hideOnce()
+        } while (again)
+      } finally {
+        busy = false
+      }
+    }
+    const hideOnce = () => {
+      let names = []
+      try {
+        // What this conversation sees, and the global list: either may know a name the other does not.
+        names = [...service.definitions(agent), ...(ctx?.tools?.definitions?.() ?? [])].map((tool) => tool?.name)
+      } catch {
+        return
+      }
+      for (const name of new Set(names)) {
+        if (!name || name === RESERVED_TOOL || keep.has(name) || hidden.has(name) || refused.has(name)) continue
+        try {
+          hidden.set(name, service.restrict({ deny: [name] }))
+        } catch {
+          // Registered in the conversation itself: it cannot be hidden, and the guard refuses it.
+          refused.add(name)
+        }
+      }
+    }
+    hide()
+    const off = ctx?.on?.('tools/change', hide)
+    undo.push(() => {
+      if (typeof off === 'function') off()
+      for (const lift of hidden.values()) lift()
+    })
+  }
+  return () => undo.forEach((dispose) => dispose())
+}
+
 export function apply(ctx, _config, shared) {
   const tools = [
     botCreate(shared),
@@ -655,13 +740,17 @@ export function apply(ctx, _config, shared) {
         } catch {
           group = false
         }
-        // A voice conversation is the bot talking to the person, with the tools of its chat, plus the one that
-        // hands a job over to that chat (bot_main_send), which makes sense only there.
+        // A voice conversation is the bot talking to the person: its own tools (but asking another bot, which
+        // waits), plus the one that hands a job over to its chat (bot_main_send), which makes sense only
+        // there; and none of the Harness's work tools (withoutWorkTools), so the work cannot be done in the call.
         const voice = !work && Boolean(shared.roster?.isVoice?.(agent.id))
         const own = work
           ? tools.filter((tool) => WORK_TOOLS.has(tool.name) || (group && tool.name === 'bot_private_send'))
-          : tools.filter((tool) => tool.name !== 'bot_private_send' && (voice || tool.name !== 'bot_main_send'))
+          : voice
+            ? tools.filter((tool) => !VOICE_LEFT_OUT.has(tool.name))
+            : tools.filter((tool) => tool.name !== 'bot_private_send' && tool.name !== 'bot_main_send')
         const undo = own.map((tool) => agent.ctx.tools.register(tool))
+        if (voice) undo.push(withoutWorkTools(ctx, agent, { keep: new Set(own.map((tool) => tool.name)), warn: (message) => shared.warn?.(message) }))
         return () => undo.forEach((dispose) => dispose())
       }),
     'dsh-open-bots: ferramentas dos bots',

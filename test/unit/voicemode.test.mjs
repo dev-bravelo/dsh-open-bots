@@ -6,9 +6,9 @@ import { createModelService } from '../../src/host/model.js'
 import { parseBot } from '../../src/host/storage.js'
 import { voiceEntries } from '../../src/host/voice.js'
 import { DELIVERY } from '../../src/host/delivery.js'
-import { VOICE_HEADER, lastAsker } from '../../src/host/said.js'
-import { botMainSend, spokeThisTurn } from '../../src/host/tools.js'
-import { HANDOVER_LIMIT, HANDOVER_LINES, RECENT_MARKS, RECENT_REPLIES, callLines, createVoiceMode, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
+import { VOICE_HEADER, VOICE_RESULT_HEADER, lastAsker } from '../../src/host/said.js'
+import { botMainSend, spokeThisTurn, withoutWorkTools } from '../../src/host/tools.js'
+import { HANDOVER_LIMIT, HANDOVER_LINES, RECENT_MARKS, RECENT_REPLIES, callLines, conclusionsOf, createVoiceMode, finishedJobs, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
 
 const TAGS = DELIVERY['audio-tags']
 
@@ -51,7 +51,7 @@ function fakeTimers() {
   }
 }
 
-function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shared, tokenStatus = 200, openCopy, closeCopy, toChat } = {}) {
+function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shared, tokenStatus = 200, openCopy, closeCopy, toChat, toVoice } = {}) {
   const requests = []
   const timers = fakeTimers()
   const warnings = []
@@ -63,6 +63,7 @@ function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shar
     openCopy,
     closeCopy,
     toChat,
+    toVoice,
     language: config.voice?.language ?? '',
     keyterms: config.voice?.keyterms ?? [],
     delivery: config.voice?.delivery ?? {},
@@ -456,6 +457,108 @@ test('hand-over: a job the chat did not get is not counted, and the bot is told 
   assert.doesNotMatch(bare.mode.contextFor('voz-2'), /bot_main_send/)
 })
 
+const relayed = (text) => personLine(text, { kind: 'agent-message', form: 'relay' })
+const turnEnd = (kind = 'completed', error) => ({ type: 'turn/end', data: { reason: { kind, ...(error ? { error: { message: error } } : {}) } } })
+/** A call in a voice conversation, with what went to the chat and what came back to the call. */
+async function callWith({ mark = 0, toVoice } = {}) {
+  const { shared } = fakeShared()
+  const toChatTexts = []
+  const news = []
+  const rig = modeWith({
+    shared,
+    config: VOICE_ON,
+    openCopy: async () => 'voz-1',
+    toChat: async (_bot, text) => (toChatTexts.push(text), mark),
+    toVoice: toVoice ?? (async (voiceId, text, bot) => void news.push({ voiceId, text, bot: bot.id })),
+  })
+  await rig.mode.start('s1')
+  return { ...rig, toChatTexts, news }
+}
+
+test('result: when the chat turn that answered the job ends, its conclusion goes to the call at once; the news is owed until a voice turn ends well', async () => {
+  const { mode, toChatTexts, news } = await callWith({ mark: 3 })
+  await mode.handOver('voz-1', 'Somar os gastos de novembro.')
+  const chat = [personLine('conversa antiga'), botLine('resposta antiga'), turnEnd(), relayed(toChatTexts[0])]
+  // The job came in after the last step of a turn: that turn's end is not the job's.
+  await mode.turnEnded('s1', chat, turnEnd())
+  assert.deepEqual(news, [])
+  assert.equal(mode.turnFor('voz-1').includes('ainda não ouviu'), false)
+  chat.push(botLine('Abri a planilha e somei.\n\nConclusão para a voz: Deu mil e duzentos reais, e o maior gasto foi o mercado.\n\nDetalhes: linha a linha…'), turnEnd())
+  await mode.turnEnded('s1', chat, chat.at(-1))
+  assert.equal(news.length, 1)
+  assert.deepEqual([news[0].voiceId, news[0].bot], ['voz-1', 'b1'])
+  assert.match(news[0].text, VOICE_RESULT_HEADER)
+  assert.match(news[0].text, /^Da sua conversa principal: o trabalho de voz #1 terminou\./)
+  assert.match(news[0].text, /O que você tinha mandado para lá:\n#1: Somar os gastos de novembro\./)
+  assert.match(news[0].text, /A conclusão, como você a escreveu lá:\nDeu mil e duzentos reais, e o maior gasto foi o mercado\.\n\nConte agora ao usuário/)
+  assert.doesNotMatch(news[0].text, /Detalhes|linha a linha/, 'only the conclusion: the whole result stays written in the chat')
+  assert.deepEqual(lastAsker([relayed(news[0].text)], {}), { by: 'person' })
+  assert.deepEqual(mode.jobsOf('s1').map((job) => [job.number, job.state, job.outcome]), [[1, 'pronto', 'Deu mil e duzentos reais, e o maior gasto foi o mercado.']])
+  await mode.turnEnded('s1', chat, chat.at(-1))
+  assert.equal(news.length, 1, 'told once')
+  // Until the call tells it, the line of each turn carries it.
+  assert.match(mode.turnFor('voz-1'), /Resultado que o usuário ainda não ouviu \(trabalho de voz #1\): abra esta fala com ele, em uma frase, e depois siga\. Deu mil e duzentos reais/)
+  const voice = [{ type: 'turn/start' }, relayed(news[0].text), botLine('[bright] Ah, aquilo da')]
+  await mode.turnEnded('voz-1', [...voice, turnEnd('aborted')], turnEnd('aborted'))
+  assert.match(mode.turnFor('voz-1'), /ainda não ouviu/, 'cut by the person: still owed')
+  await mode.turnEnded('voz-1', [{ type: 'turn/start' }, relayed('x'), turnEnd()], turnEnd())
+  assert.match(mode.turnFor('voz-1'), /ainda não ouviu/, 'a turn with no word said tells nothing')
+  await mode.turnEnded('voz-1', [...voice, turnEnd()], turnEnd())
+  assert.doesNotMatch(mode.turnFor('voz-1'), /ainda não ouviu/)
+  assert.equal(mode.turnFor('s1'), '', 'the chat carries nothing of this')
+})
+
+test('result: several jobs answered in one turn come back together and in order; a failure is an outcome too; a chat that wrote no conclusion gives the end of its reply', async () => {
+  const { mode, toChatTexts, news } = await callWith()
+  await mode.handOver('voz-1', 'Primeiro trabalho.')
+  await mode.handOver('voz-1', 'Segundo trabalho.')
+  const chat = [relayed(toChatTexts[0]), relayed(toChatTexts[1]), botLine('Feito.\n\nConclusão para a voz: O primeiro ficou pronto.'), botLine('Feito também.\n\nConclusão para a voz: O segundo ficou pronto.'), turnEnd()]
+  await mode.turnEnded('s1', chat, chat.at(-1))
+  assert.equal(news.length, 1, 'one piece of news')
+  assert.match(news[0].text, /os trabalhos de voz #1 e #2 terminaram\./)
+  assert.match(news[0].text, /As conclusões, como você as escreveu lá, em ordem:\nO primeiro ficou pronto\.\nO segundo ficou pronto\./)
+  await mode.handOver('voz-1', 'Terceiro trabalho.')
+  chat.push(relayed(toChatTexts[2]), turnEnd('error', 'limite de uso atingido'))
+  await mode.turnEnded('s1', chat, chat.at(-1))
+  assert.match(news[1].text, /^Da sua conversa principal: o trabalho de voz #3 não terminou: deu erro \(limite de uso atingido\)\./)
+  assert.match(news[1].text, /sem inventar resultado, e pergunte se ele quer que você tente de novo/)
+  assert.equal(mode.jobsOf('s1')[2].state, 'falhou')
+  await mode.handOver('voz-1', 'Quarto trabalho.')
+  chat.push(relayed(toChatTexts[3]), botLine('Somei e deu mil.'), turnEnd())
+  await mode.turnEnded('s1', chat, chat.at(-1))
+  assert.match(news[2].text, /Você não escreveu a conclusão lá; este é o fim da sua resposta:\nSomei e deu mil\./)
+  await mode.handOver('voz-1', 'Quinto trabalho.')
+  chat.push(relayed(toChatTexts[4]), turnEnd('aborted'))
+  await mode.turnEnded('s1', chat, chat.at(-1))
+  assert.match(news[3].text, /o trabalho de voz #5 não terminou: foi parado antes de terminar\./)
+})
+
+test('result: a job of an earlier call with the same number is not this one; a line typed by the person is not a job; a result that does not reach the call goes in the next line', async () => {
+  const old = 'Da sua conversa por voz: a pedido do usuário, você trouxe um trabalho de lá para cá (trabalho de voz #1). Antigo.'
+  const { mode, news } = await callWith({ mark: 3 })
+  await mode.handOver('voz-1', 'Trabalho novo.')
+  await mode.turnEnded('s1', [relayed(old), botLine('Conclusão para a voz: resultado antigo.'), turnEnd(), personLine(old), botLine('ok'), turnEnd()], turnEnd())
+  assert.deepEqual(news, [], 'before the mark, or typed by the person')
+  assert.equal(finishedJobs([personLine(old), botLine('ok')], [{ number: 1, mark: 0 }], turnEnd()), null)
+  assert.deepEqual(conclusionsOf(['Nada aqui.', 'A.\n\nConclusão para a voz:  Uma.\n\nresto', `Conclusão para a voz: ${'x'.repeat(900)}`]).map((text) => text.length), [4, 600])
+  const failing = await callWith({ toVoice: async () => { throw new Error('conversa fechada') } })
+  await failing.mode.handOver('voz-1', 'Somar.')
+  const chat = [relayed(failing.toChatTexts[0]), botLine('Conclusão para a voz: Deu mil.'), turnEnd()]
+  await failing.mode.turnEnded('s1', chat, chat.at(-1))
+  assert.match(failing.warnings.join('\n'), /o resultado do trabalho de voz não chegou à chamada agora e vai na próxima fala: conversa fechada/)
+  assert.match(failing.mode.turnFor('voz-1'), /Resultado que o usuário ainda não ouviu \(trabalho de voz #1\).* Deu mil\./, 'the line of the turn carries the result itself')
+  await failing.mode.turnEnded('voz-1', [{ type: 'turn/start' }, personLine('e aí?'), botLine('[bright] Ah, deu mil!'), turnEnd()], turnEnd())
+  assert.doesNotMatch(failing.mode.turnFor('voz-1'), /ainda não ouviu/)
+  // With no way back to the call, the jobs are still closed and nothing is owed.
+  const { shared } = fakeShared()
+  const bare = modeWith({ shared, config: VOICE_ON, openCopy: async () => 'voz-2', toChat: async () => 0 })
+  await bare.mode.start('s1')
+  await bare.mode.handOver('voz-2', 'Somar.')
+  await bare.mode.turnEnded('s1', chat, chat.at(-1))
+  assert.equal(bare.mode.jobsOf('s1')[0].state, 'pronto')
+  assert.doesNotMatch(bare.mode.turnFor('voz-2'), /ainda não ouviu/)
+})
+
 test('callLines: only the latest lines of the call, each cut', () => {
   const events = Array.from({ length: HANDOVER_LINES + 3 }, (_, n) => personLine(`fala ${n + 1}`))
   const lines = callLines(events)
@@ -480,6 +583,51 @@ test('bot_main_send: returns at once with the job\'s number; a hand-over with no
   assert.match(await tool.execute({ pedido: 'Somar os gastos.' }, exec(silent)), /O usuário ainda não ouviu que você mandou: diga agora, numa frase curta e do seu jeito\./)
   assert.deepEqual(calls[0], ['voz-1', 'Somar os gastos.', 3])
   await assert.rejects(botMainSend({}).execute({ pedido: 'x' }, exec([])), /conversa por voz está indisponível/)
+})
+
+test("a voice conversation keeps none of the Harness's work tools: the global ones are denied, again when the list changes, and given back at the end", () => {
+  // As in the real Harness (found on 2026-12-08): the conversation sees tools the global list does not have,
+  // and one registered in the conversation itself cannot be hidden.
+  let seen = ['write', 'pwsh', 'run_code', 'bot_main_send', 'bot_memory_write', 'local']
+  const listeners = []
+  const ctx = { tools: { definitions: () => [{ name: 'web_search' }] }, on: (event, fn) => (listeners.push([event, fn]), () => listeners.splice(0)) }
+  const log = []
+  let guard
+  const agent = {
+    ctx: {
+      tools: {
+        definitions: (scope) => (assert.equal(scope, agent), seen.map((name) => ({ name }))),
+        restrict: ({ deny }) => {
+          if (deny[0] === 'local') throw new Error('scope-local')
+          log.push(`hide ${deny.join(',')}`)
+          // The real service announces a change when a restriction goes in: no name is hidden twice for it.
+          listeners[0]?.[1]()
+          return () => void log.push(`show ${deny.join(',')}`)
+        },
+        guard: (fn) => ((guard = fn), () => void log.push('guard off')),
+      },
+    },
+  }
+  const keep = new Set(['bot_main_send', 'bot_memory_write'])
+  const undo = withoutWorkTools(ctx, agent, { keep })
+  assert.deepEqual(log, ['hide write', 'hide pwsh', 'hide web_search'], "one by one: the bot's own, the reserved name and what cannot be hidden are left")
+  // The guard is the layer that holds: whatever is not the bot's own is refused, with what to do instead.
+  assert.equal(guard({ name: 'bot_main_send' }), undefined)
+  assert.equal(guard({ name: 'bot_memory_write' }), undefined)
+  for (const name of ['write', 'local', 'mcp__agenda__criar']) assert.match(guard({ name }), new RegExp(`"${name}" é trabalho e não roda aqui\\. Mande o pedido para a sua conversa principal com bot_main_send`))
+  assert.equal(listeners[0][0], 'tools/change')
+  listeners[0][1]()
+  assert.equal(log.length, 3, 'nothing new: nothing done, and what failed is not tried again')
+  seen = [...seen, 'mcp__agenda__criar']
+  listeners[0][1]()
+  assert.equal(log.at(-1), 'hide mcp__agenda__criar', 'a tool that comes later is hidden too')
+  undo()
+  assert.deepEqual(log.slice(4).sort(), ['guard off', 'show mcp__agenda__criar', 'show pwsh', 'show web_search', 'show write'])
+  assert.equal(listeners.length, 0)
+  // A Harness without the pieces: the conversation still works, and the missing guard is told.
+  const warnings = []
+  assert.equal(typeof withoutWorkTools({}, { ctx: { tools: {} } }, { warn: (message) => warnings.push(message) }), 'function')
+  assert.match(warnings[0], /não tem a guarda de ferramentas/)
 })
 
 test('the bot record keeps the voice conversation of the call, and only as a short text', () => {

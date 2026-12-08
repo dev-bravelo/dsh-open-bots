@@ -2476,6 +2476,10 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
           if (finished && !chunks.length) return onEnded()
           begin()
         },
+        /** Held again, if it has not played yet: news that waits for the person to stop talking. */
+        hold() {
+          if (!started) held = true
+        },
         finish() {
           finished = true
           // With no piece there is nothing to play: it ends at once (or when released).
@@ -2570,6 +2574,9 @@ textarea.dob-input{height:auto;min-height:64px;padding:8px 10px;resize:vertical}
         release() {
           held = false
           next()
+        },
+        hold() {
+          if (!started) held = true
         },
         finish() {
           finished = true
@@ -3539,6 +3546,8 @@ registerProcessor('open-bots-mic', OpenBotsMic)
      */
     /** How long the engine waits for the voice conversation to open on the screen before giving up. */
     const HELD_READY_MS = 15_000
+    /** The longest a piece of news waits for the person to stop talking before it plays anyway. */
+    const NEWS_WAIT_MS = 8000
 
     function createLiveEngine({
       sessionId,
@@ -3745,9 +3754,29 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         if (reply === target) reply = null
         quietAt = now()
         silentAt.set(target.context, quietAt)
-        if (queue.length) queue[0].player.release()
-        else if (waiting) think()
+        if (queue.length) {
+          // News that waits for the person stays held while they talk: the end of their speech releases it.
+          if (queue[0].waitsPerson && personTalking()) return set({ phase: idle() })
+          queue[0].waitsPerson = false
+          queue[0].player.release()
+        } else if (waiting) think()
         else set({ phase: idle() })
+      }
+
+      /**
+       * News and the person (plan MT-99; only in a voice conversation, where results come back from the bot's
+       * chat by themselves). A reply nobody asked for by voice never talks over the person: it gathers its
+       * audio while they talk and plays when they stop; and when the person cuts the bot, news they have not
+       * heard yet is kept for after their line instead of being thrown away with the rest.
+       */
+      const polite = () => target !== sessionId
+      const personTalking = () => Boolean(heard || state.caption)
+      /** The person stopped talking: the news that waited for them plays (ahead of the answer to what they said). */
+      function releaseHeld() {
+        const first = queue[0]
+        const waited = Boolean(first?.waitsPerson)
+        for (const item of queue) item.waitsPerson = false
+        if (waited) first.player.release()
       }
 
       function startReply(attemptId) {
@@ -3755,6 +3784,9 @@ registerProcessor('open-bots-mic', OpenBotsMic)
         const context = `r${replies}`
         // fromUser: reply to a user utterance; the others are turns opened by the Harness.
         const current = { attemptId, context, sent: 0, finals: 0, settled: false, fromUser: waiting, splitter: createSplitter({ tags: info.tags }) }
+        // News that arrives while the person talks waits for them, but never forever (a caption that never closes).
+        current.waitsPerson = polite() && !waiting && personTalking()
+        if (current.waitsPerson) later(() => current.waitsPerson && queue.includes(current) && releaseHeld(), NEWS_WAIT_MS)
         // Streaming where the browser plays MP3 through MediaSource; otherwise segment by segment (older iPhone).
         current.player = (canStream() ? createMp3Stream : createMp3Clips)({
           audio: speakerOf(),
@@ -3765,7 +3797,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
           revoke,
           speed: info.voice.speed,
           // With another reply playing, this one gathers the audio and waits its turn.
-          held: queue.length > 0,
+          held: queue.length > 0 || current.waitsPerson,
           onPlaying: () => set({ phase: 'falando', blocked: false }),
           onEnded: () => done(current),
           onError: () => done(current),
@@ -3795,8 +3827,11 @@ registerProcessor('open-bots-mic', OpenBotsMic)
       }
 
       /** Stops the speech: the queue's replies are silenced, and audio that still arrives for them is ignored. */
-      function silence() {
+      function silence({ keepNews = false } = {}) {
+        // Kept: news the person has not heard a word of. It waits, held, for the end of their line.
+        const kept = keepNews ? queue.filter((item) => !item.fromUser && !item.player.started) : []
         for (const item of queue.splice(0)) {
+          if (kept.includes(item)) continue
           dropped.add(item.context)
           dropped.add(item.attemptId)
           silentAt.set(item.context, now())
@@ -3804,18 +3839,31 @@ registerProcessor('open-bots-mic', OpenBotsMic)
           revoke(item.player.src)
           sendSpeech({ close_context: true, context_id: item.context })
         }
-        reply = null
+        for (const item of kept) {
+          item.waitsPerson = true
+          item.player.hold()
+          queue.push(item)
+          // Never forever: a line of the person that never closes does not keep the news.
+          later(() => item.waitsPerson && queue.includes(item) && releaseHeld(), NEWS_WAIT_MS)
+        }
+        if (!kept.includes(reply)) reply = null
         quietAt = now()
         if (state.blocked) set({ blocked: false })
       }
 
-      /** Interrupt: the voice stops at once and the bot's turn is cancelled (same as the official stop button). */
-      function bargeIn() {
+      /**
+       * Interrupt: the voice stops at once and the bot's turn is cancelled (same as the official stop button).
+       * In a voice conversation, news not heard yet is kept (see releaseHeld), and the turn is not cancelled
+       * while what it is writing is that news; `all` (the stop button) stops everything, as always.
+       */
+      function bargeIn({ all = false } = {}) {
         if (!queue.length) return
-        silence()
-        try {
-          conversation().cancel()
-        } catch {}
+        silence({ keepNews: polite() && !all })
+        if (!reply) {
+          try {
+            conversation().cancel()
+          } catch {}
+        }
         set({ phase: idle() })
       }
 
@@ -3887,6 +3935,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
             // long, but it ends: if the new segment never closes, the previous one goes out anyway.
             if (text && heard) holdHeard(HOLD_MS)
             set({ caption: [heard, text].filter(Boolean).join(' ') })
+            if (!personTalking()) releaseHeld()
             // Only interrupts the reply to a user utterance: a result that arrived on its own keeps speaking.
             if (queue.some((item) => item.fromUser) && state.phase === 'falando' && text.split(/\s+/).filter(Boolean).length >= BARGE_WORDS) bargeIn()
           } else if (message.message_type === 'committed_transcript') {
@@ -3901,11 +3950,17 @@ registerProcessor('open-bots-mic', OpenBotsMic)
             const short = state.phase === 'falando' && !heard && text.split(/\s+/).filter(Boolean).length < BARGE_WORDS
             if (text && (short || echo(text))) {
               if (heard) holdHeard(JOIN_MS)
-              else set({ caption: '' })
+              else {
+                set({ caption: '' })
+                releaseHeld()
+              }
               return
             }
             heard = [heard, text].filter(Boolean).join(' ')
-            if (!heard) return
+            if (!heard) {
+              if (!personTalking()) releaseHeld()
+              return
+            }
             set({ caption: heard })
             holdHeard(JOIN_MS)
           }
@@ -3919,7 +3974,8 @@ registerProcessor('open-bots-mic', OpenBotsMic)
 
       /** What the user said goes to the conversation: with the bot working silently, it enters the turn (steer). */
       function userSaid(text) {
-        if (queue.length) bargeIn()
+        // News that only waited for the person to finish is not cut by their line: it plays now, ahead of the answer.
+        if (queue.some((item) => !item.waitsPerson)) bargeIn()
         const busy = waiting
         waiting = true
         think()
@@ -3930,6 +3986,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
           .then(() => (busy && typeof session?.prompt === 'function' ? session.prompt(content, 'steer') : enqueue()))
           .catch(() => (busy ? enqueue() : Promise.reject(new Error('A mensagem não foi enviada.'))))
           .catch(fail)
+        releaseHeld()
       }
 
       /** The microphone error in simple words. */
@@ -4083,7 +4140,7 @@ registerProcessor('open-bots-mic', OpenBotsMic)
           return true
         },
         /** Stops the bot's speech (same as speaking over it). */
-        interrupt: () => bargeIn(),
+        interrupt: () => bargeIn({ all: true }),
         /** The sound the browser refused plays now: called on the person's tap on the screen button. */
         unblock() {
           set({ blocked: false })

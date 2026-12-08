@@ -459,6 +459,47 @@ runtime tests on three Harness versions; evidence in `verification/2026-12-08-re
   offered to "look at tomorrow's agenda", which would be a job; an offer is fine, doing it in the call is not.
 - *Not yet:* the conclusion coming back to the call (MT-99). Until then it stays written in the chat.
 
+**MT-99 done in code (2026-12-08), behind the same setting; not installed. It also closed a hole of MT-98.**
+
+- *The hole (found by the first run of this proof):* the same model that handed over 2 of 2 jobs in the proof
+  of MT-98 did 3 of 3 by itself in the call here (it wrote the file and tried the commands with the tools of
+  the chat, which the copy had). A rule written in the prompt is not a mechanism. Now the voice conversation
+  has no work tools: the Harness's own tools are hidden from it (`tools.restrict`) and any call to one is
+  refused with what to do instead (`tools.guard`); it keeps the bot's own tools, except asking another bot.
+  With that, 3 of 3 were handed over in each of the two following runs, and the voice's request to the model
+  listed only the bot's tools. (The first attempt hid nothing: the Harness's tools are not in the global list
+  of tools, only in the conversation's own view. Read in the stored request, then fixed.)
+- *What was built, the plugin's side:* at each turn end of the chat during a call, the jobs whose message
+  entered the chat and were answered are over (`finishedJobs`); their outcome (the paragraph after "Conclusão
+  para a voz:", the end of the reply without one, or the failure in plain words) goes to the voice conversation
+  as one message (`resultText`, fixed start `VOICE_RESULT_HEADER`), in the turn running there or opening one.
+  The result is "owed" until a turn of the voice conversation ends well after it; while owed, the line of each
+  turn carries it, so a result whose turn was cut, or that could not be delivered, opens the next reply.
+- *What was built, the screen's side (only in a voice conversation; the ordinary mode is as before):* a reply
+  nobody asked for by voice does not start while the person is talking (their caption is open): it gathers its
+  audio and plays when they stop, ahead of the answer to what they said, 8 s at most. When the person cuts the
+  bot, a result they have not heard a word of is kept instead of dropped, and its turn is not cancelled. The
+  stop button stops everything.
+- *The cut-in rule, as built:* silence, the result is spoken at once; the person talking, it waits for them
+  and opens the next reply; the bot talking, it waits for the end of the reply being spoken (one to three
+  sentences by the mode's rule), **not** the end of the sentence as section 4 proposed: the audio of a reply is
+  one stream, and cutting it at a sentence needs the provider's timing marks. Left for when it is felt.
+- *Proof (isolated Harness, the user's plan, Sonnet 5.5 at `low` in the call, text only;
+  `verification/2026-12-08-voz-resultado/`), three scenes, the last complete run:* **silence**: the job was
+  handed over, nobody said anything, the result reached the call in the same second the chat's turn ended and
+  the bot had told it 1.4 s later ("Ah, aquilo do mercado ficou pronto!..."), with no tool. **Another
+  subject**: a longer job (a 300-word story) handed over, the person asked about cats and was answered in
+  2.1 s, and the result came in after, with a bridge ("Falando em coisa boa, o conto ficou pronto!"). **Cut**:
+  the turn that told the news was stopped as it started (ended `aborted`); the person's next line, on another
+  subject, was answered opening with the result ("Ah, os planetas ficaram prontos! ... oito linhas"), then the
+  answer.
+- *What the proof did not show:* the screen's side (unit tests only: nothing was heard); whether the opening
+  in the cut scene came from the line of the turn or from the message left in the history (both were there);
+  a failure of the chat's turn in real use (unit tests); a result arriving in the middle of a voice turn.
+- *Seen on the way, for MT-100:* in the test Harness a shell command stopped at a sandbox permission and the
+  chat waited for an approval on the screen, which nobody in a call sees. The call must be able to say that
+  the chat is waiting for the person (the state of the job, not only its result).
+
 Still open, each for its MT: the screen's voice engine on the copy and the fork called by the plugin itself
 (97); the hand-over as a real tool, with the persona's own words (the text protocol of the gate named the
 "work session" itself) (98); a voice turn opened by the plugin while the person is silent, and the cut-in (99);

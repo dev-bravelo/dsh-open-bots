@@ -33,8 +33,27 @@ All notable changes are listed here. The format follows
   plan (text only): five lines, three of conversation answered in the call (1.6 to 2.1 s) and two of work
   handed over (3.6 and 4.6 s for the voice's turn, both announced before the tool, both followed by another
   subject); the chat got the two jobs, did the work with its tools (a file written) and ended each with its
-  conclusion. **Still missing (MT-99):** the conclusion does not come back to the call yet; it stays written in
-  the chat.
+  conclusion.
+- **The voice conversation has no work tools** (found by the proof of MT-99). With the rule only written in the
+  prompt, the same model that handed over 2 of 2 jobs in one run did 3 of 3 by itself in the call in the next
+  (it wrote the file and tried the commands). Now it cannot: the Harness's own tools (files, commands, search,
+  subagents, skills, MCP) are hidden from a voice conversation (`tools.restrict`, one name at a time) and any
+  call to one is refused with what to do instead (`tools.guard`); it keeps the bot's own tools, except asking
+  another bot, which waits for an answer and is work for the chat. The first attempt hid nothing, because the
+  Harness's tools are not in the global list of tools; the conversation's own view is what lists them.
+- **The result comes back to the call at once** (MT-99). The plugin watches the chat: when the turn that
+  answered a handed-over job ends, it takes the paragraph after "Conclusão para a voz:" (the end of the reply
+  when there is none; the failure, in plain words, when the turn failed or was stopped) and opens a turn with
+  it in the voice conversation, which the screen speaks. Several jobs answered in one turn come back together,
+  in order. Until a turn of the voice conversation ends well after it, the result is owed: the line of each
+  turn carries it ("abra esta fala com ele"), so a result whose turn the person cut, or that could not be
+  delivered, is told in the next reply. On the screen, in a voice conversation only: a reply nobody asked for
+  by voice waits while the person is talking (8 s at most) and plays when they stop, ahead of the answer to
+  what they said; when the person cuts the bot, a result they have not heard a word of is kept for after
+  their line instead of being dropped, and its turn is not cancelled; the stop button still stops everything.
+  The ordinary voice mode (no voice conversation) behaves as before. **Limits:** with the bot speaking, the
+  result waits for the end of the reply being spoken, not the end of the sentence (replies in a call are one
+  to three sentences); the screen part is covered by unit tests only, not heard yet.
 
 ### Fixed
 

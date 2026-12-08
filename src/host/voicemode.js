@@ -21,7 +21,7 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { deliveryFor, deliveryLines } from './delivery.js'
 import { liveAgent } from './live.js'
-import { textOf } from './said.js'
+import { VOICE_HEADER, textOf } from './said.js'
 import { botSelection } from './selection.js'
 import { FORMATS } from './voice-providers.js'
 import { bodyOf, detailOf, fetchWithin, voiceEntries } from './voice.js'
@@ -183,6 +183,102 @@ export function handOverText({ number, request, lines = [] }) {
   ].join('\n\n')
 }
 
+/** How much of a conclusion, of a request and of a failure goes back to the voice conversation. */
+export const RESULT_CHARS = 600
+export const RESULT_REQUEST_CHARS = 200
+const cutAt = (value, limit) => {
+  const chars = Array.from(String(value ?? '').replace(/\s+/g, ' ').trim())
+  return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : chars.join('')
+}
+const said = (event) => (event?.type === 'assistant/message' ? textOf(event.data?.message).trim() : '')
+
+/** The conclusions written in these replies: each paragraph that follows the label, in order. */
+export function conclusionsOf(texts = []) {
+  const found = []
+  for (const text of texts) {
+    for (const part of String(text ?? '').split(CONCLUSION_LABEL).slice(1)) {
+      const paragraph = cutAt(part.trim().split(/\n\s*\n/)[0], RESULT_CHARS)
+      if (paragraph) found.push(paragraph)
+    }
+  }
+  return found
+}
+
+/**
+ * What a turn end of the chat means for the jobs still running (MT-99): a job is over when its message entered
+ * the chat (after `job.mark`, the chat's size when it was handed over) and the chat answered after it, or
+ * when the turn failed (a failure is an outcome too: dsh-agent-loop turn/end reason, as meeting.js reads it).
+ * A job whose message came in after the turn's last step is answered in one more turn, and waits for it.
+ * Returns null with none over; else the jobs, the failure in plain words ('' when it ended well), the
+ * conclusions written after the first of them and the last reply (for a chat that wrote no conclusion).
+ */
+export function finishedJobs(events = [], jobs = [], end) {
+  const kind = end?.data?.reason?.kind
+  const failure =
+    kind === 'error'
+      ? `deu erro (${cutAt(end.data.reason.error?.message ?? 'erro do modelo', RESULT_REQUEST_CHARS)})`
+      : kind === 'aborted'
+        ? 'foi parado antes de terminar'
+        : kind && kind !== 'completed' && kind !== 'max-tokens'
+          ? `terminou como ${kind}`
+          : ''
+  const over = []
+  let first = Infinity
+  for (const job of jobs) {
+    const tag = `(trabalho de voz #${job.number})`
+    const at = events.findIndex((event, index) => {
+      if (index < (job.mark ?? 0) || event?.type !== 'user/message') return false
+      const source = event.data?.source ?? event.data?.message?.source
+      if (source?.kind !== 'agent-message' || source.senderSessionId) return false
+      const text = textOf(event.data?.message ?? event.data)
+      return VOICE_HEADER.test(text) && text.includes(tag)
+    })
+    if (at < 0) continue
+    if (!failure && !events.slice(at + 1).some((event) => said(event))) continue
+    over.push(job)
+    first = Math.min(first, at)
+  }
+  if (!over.length) return null
+  const texts = events.slice(first + 1).map(said).filter(Boolean)
+  return { jobs: over, failure, conclusions: conclusionsOf(texts), last: texts.at(-1) ?? '' }
+}
+
+/** "#1", "#1 e #2", "#1, #2 e #3". */
+const numbered = (jobs) => {
+  const tags = jobs.map((job) => `#${job.number}`)
+  return tags.length > 1 ? `${tags.slice(0, -1).join(', ')} e ${tags.at(-1)}` : tags[0]
+}
+
+/** The gist of an outcome, on one line: for the line of each turn while the result was not told. */
+export function gistOf({ failure = '', conclusions = [], last = '' }) {
+  const result = conclusions.length ? conclusions.join(' ') : cutAt(last, RESULT_CHARS)
+  return cutAt([failure ? `Não terminou: ${failure}.` : '', result].filter(Boolean).join(' '), RESULT_CHARS)
+}
+
+/**
+ * What the voice conversation reads when jobs it handed over are over. The fixed start is what said.js reads
+ * (VOICE_RESULT_HEADER). No words are given to the bot: it tells the result its own way.
+ */
+export function resultText({ jobs, failure = '', conclusions = [], last = '' }) {
+  const many = jobs.length > 1
+  const head = failure
+    ? `Da sua conversa principal: ${many ? 'os trabalhos de voz' : 'o trabalho de voz'} ${numbered(jobs)} ${many ? 'não terminaram' : 'não terminou'}: ${failure}.`
+    : `Da sua conversa principal: ${many ? 'os trabalhos de voz' : 'o trabalho de voz'} ${numbered(jobs)} ${many ? 'terminaram' : 'terminou'}.`
+  const result = conclusions.length
+    ? `${conclusions.length > 1 ? 'As conclusões, como você as escreveu lá, em ordem' : 'A conclusão, como você a escreveu lá'}:\n${conclusions.join('\n')}`
+    : last
+      ? `Você não escreveu a conclusão lá; este é o fim da sua resposta:\n${cutAt(last, RESULT_CHARS)}`
+      : ''
+  return [
+    head,
+    `O que você tinha mandado para lá:\n${jobs.map((job) => `#${job.number}: ${cutAt(job.request, RESULT_REQUEST_CHARS)}`).join('\n')}`,
+    ...(result ? [result] : []),
+    failure
+      ? 'Conte isso agora ao usuário, numa frase, do seu jeito, sem inventar resultado, e pergunte se ele quer que você tente de novo. Se a conversa estava em outro assunto, faça uma ponte curta e depois volte a ele.'
+      : 'Conte agora ao usuário, em uma ou duas frases, do seu jeito: o veredito primeiro e o fato que importa; se couber, ofereça detalhar. O resultado completo está escrito na conversa principal. Se a conversa estava em outro assunto, faça uma ponte curta e depois volte a ele.',
+  ].join('\n\n')
+}
+
 /**
  * The address of a direct connection from the interface to the provider, with a single-use token:
  * 'fala' (speech) or 'escuta' (listening). output: 'pcm' (voice mode) or 'mp3' ("Listen" as a stream).
@@ -233,6 +329,11 @@ export function createVoiceMode({
    * enters the one running) and returns as soon as the chat has it, never waiting for the work.
    */
   toChat,
+  /**
+   * Delivers a result to the voice conversation: toVoice(voiceId, text, bot). It opens a turn there (or
+   * enters the one running), which the screen's engine speaks. Without it, results stay written in the chat.
+   */
+  toVoice,
   warn = () => {},
   fetchImpl = (...args) => fetch(...args),
   now = () => Date.now(),
@@ -288,7 +389,52 @@ export function createVoiceMode({
     }, idleMs)
     timer?.unref?.()
     // The call keeps what it had (its voice conversation, the jobs it handed over) when it is only renewed.
-    active.set(sessionId, { chatId: sessionId, jobs: [], baseline: 0, ...current, ...(copy ? { voiceId: copy.sessionId, baseline: copy.baseline ?? 0 } : {}), botId, timer })
+    active.set(sessionId, { chatId: sessionId, jobs: [], news: [], baseline: 0, ...current, ...(copy ? { voiceId: copy.sessionId, baseline: copy.baseline ?? 0 } : {}), botId, timer })
+  }
+
+  /**
+   * A turn of the chat ended (MT-99): the jobs of the call that were answered there are over, and their
+   * outcome goes to the voice conversation at once, as one piece of news. The news is kept as "not told"
+   * until a turn of the voice conversation ends well after it (see told): a delivery that fails, or a turn
+   * the person cut, leaves it owed, and the line of each turn carries it until it is told.
+   */
+  async function bring(call, events, end) {
+    const running = call.jobs.filter((job) => job.state === 'andamento')
+    const over = running.length ? finishedJobs(events, running, end) : null
+    if (!over) return
+    const gist = gistOf(over)
+    for (const job of over.jobs) {
+      job.state = over.failure ? 'falhou' : 'pronto'
+      job.endedAt = new Date(now()).toISOString()
+      job.outcome = gist
+    }
+    if (!toVoice) return
+    const news = { numbers: over.jobs.map((job) => job.number), gist, told: false, delivered: false, offered: false }
+    call.news.push(news)
+    try {
+      await toVoice(call.voiceId, resultText(over), roster().get(call.botId))
+      news.delivered = true
+    } catch (error) {
+      warn(`o resultado do trabalho de voz não chegou à chamada agora e vai na próxima fala: ${error?.message ?? error}`)
+    }
+  }
+
+  /** A turn of the voice conversation ended: the news it had in hand is told, unless the turn was cut or failed. */
+  function told(call, events, end) {
+    const kind = end?.data?.reason?.kind
+    if (kind && kind !== 'completed' && kind !== 'max-tokens') return
+    const start = events.findLastIndex((event) => event?.type === 'turn/start')
+    if (!events.slice(start + 1).some((event) => said(event))) return
+    for (const news of call.news) if (news.delivered || news.offered) news.told = true
+  }
+
+  /** The line of each turn while a result was not told: the bot opens its next reply with it. */
+  function owedLine(call) {
+    const owed = call.news.filter((news) => !news.told)
+    if (!owed.length) return ''
+    for (const news of owed) news.offered = true
+    const tags = owed.flatMap((news) => news.numbers).map((number) => `#${number}`).join(', ')
+    return `Resultado que o usuário ainda não ouviu (trabalho de voz ${tags}): abra esta fala com ele, em uma frase, e depois siga. ${owed.map((news) => news.gist).join(' ')}`
   }
 
   /** Retires a voice conversation; a failure is warned and never keeps the mode from turning off. */
@@ -370,7 +516,9 @@ export function createVoiceMode({
       const job = { number, request: text, at: new Date(now()).toISOString(), state: 'andamento' }
       call.jobs.push(job)
       try {
-        await toChat(bot, handOverText({ number, request: text, lines: callLines(events, call.baseline) }), voiceSessionId)
+        // toChat tells how big the chat was when the job went in: its message is looked for after that.
+        const mark = await toChat(bot, handOverText({ number, request: text, lines: callLines(events, call.baseline) }), voiceSessionId)
+        job.mark = Number.isInteger(mark) ? mark : 0
       } catch (error) {
         call.jobs.splice(call.jobs.indexOf(job), 1)
         throw new Error(`O trabalho não chegou à sua conversa principal: ${error?.message ?? error}. Diga isso ao usuário e tente de novo, ou responda aqui o que souber.`)
@@ -385,8 +533,21 @@ export function createVoiceMode({
     /** The line of each turn (VOICE_TURN_CONTEXT): empty with the mode off or with a voice that takes no marks. */
     turnFor(sessionId) {
       const current = callOf(sessionId)
-      if (!current || !capabilityOf(current)) return ''
-      return turnLine(recent.get(sessionId) ?? [], (spoken.get(sessionId) ?? 0) + 1)
+      if (!current) return ''
+      const marks = capabilityOf(current) ? turnLine(recent.get(sessionId) ?? [], (spoken.get(sessionId) ?? 0) + 1) : ''
+      // A result not told yet goes with it, with or without marks (only a voice conversation has any).
+      return [marks, owedLine(current)].filter(Boolean).join(' ')
+    },
+    /**
+     * A turn ended in a conversation (its events, and the turn/end event itself). In the chat of a call that
+     * runs in a voice conversation, the jobs answered there are over and their outcome goes to the call; in
+     * the voice conversation, the news it had in hand is told.
+     */
+    async turnEnded(sessionId, events = [], end) {
+      const own = active.get(sessionId)
+      if (own?.voiceId) return bring(own, events, end)
+      const call = callOf(sessionId)
+      if (call?.voiceId === sessionId) told(call, events, end)
     },
     /** A reply of the bot in the conversation the call speaks in: counted and its marks kept, only while the mode is on. */
     heardReply(sessionId, text) {
@@ -523,6 +684,24 @@ export function apply(ctx, config, shared) {
   const toChat = async (bot, text) => {
     const message = createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'agent-message', form: 'relay' } })
     const agent = await liveAgent(ctx, bot)
+    const mark = agent.session?.snapshotEvents?.().length ?? 0
+    if (agent.status === 'running') agent.steer(message)
+    else agent.followup(message)
+    return mark
+  }
+  /**
+   * A result enters the voice conversation the same way: in the turn running there, or opening one, which the
+   * screen's engine speaks as a turn nobody asked for by voice. A stopped conversation is reopened by a rename
+   * to the name it already has (live.js).
+   */
+  const toVoice = async (voiceId, text, bot) => {
+    const message = createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'agent-message', form: 'relay' } })
+    let agent = ctx.agents.get(voiceId)
+    if (!agent) {
+      await ctx.sessionController.rename({ sessionId: voiceId, title: `${bot?.name ?? 'Bot'} · voz` })
+      agent = ctx.agents.get(voiceId)
+    }
+    if (!agent) throw new Error('a conversa de voz não está aberta')
     if (agent.status === 'running') agent.steer(message)
     else agent.followup(message)
   }
@@ -545,6 +724,7 @@ export function apply(ctx, config, shared) {
       openCopy,
       closeCopy,
       toChat,
+      toVoice,
       warn,
     })
     shared.voiceMode = mode
@@ -564,8 +744,16 @@ export function apply(ctx, config, shared) {
         text: () => mode.turnFor(agent.id),
       })
       const offReply = agent.ctx.on?.('session/event', (session, event) => {
-        if (event?.type !== 'assistant/message' || session?.id !== agent.id) return
-        mode.heardReply(agent.id, textOf(event.data?.message))
+        if (session?.id !== agent.id) return
+        if (event?.type === 'assistant/message') mode.heardReply(agent.id, textOf(event.data?.message))
+        // The end of a turn, in the chat or in the voice conversation of a call: results go to the call.
+        else if (event?.type === 'turn/end' && (mode.isOn(agent.id) || shared.roster?.isVoice?.(agent.id))) {
+          let events = []
+          try {
+            events = agent.session?.snapshotEvents?.() ?? []
+          } catch {}
+          mode.turnEnded(agent.id, events, event).catch((error) => warn(`o fim de um turno não foi lido pelo modo voz: ${error?.message ?? error}`))
+        }
       })
       return () => {
         offSection()

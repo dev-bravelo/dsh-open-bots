@@ -14,6 +14,7 @@
 // minute; with no signal for IDLE_MS, it turns itself off, as when the interface disappears silently.
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { deliveryFor, deliveryLines } from './delivery.js'
+import { textOf } from './said.js'
 import { FORMATS } from './voice-providers.js'
 import { bodyOf, detailOf, fetchWithin, voiceEntries } from './voice.js'
 
@@ -29,6 +30,48 @@ export const inject = ['credentials']
  */
 export const VOICE_SECTION = 'open-bots:modo-voz'
 export const VOICE_SECTION_ORDER = 10300
+
+/**
+ * The line of each turn in the live mode, with the turn's dynamic contexts (after the memory, the work and the
+ * groups, 300 to 320): the direction above lives in the fixed part of the system prompt, far from the last
+ * words in a long conversation, and the model forgets the marks; this line comes next to what the person just
+ * said and carries the marks the bot really used in its last replies, so it neither forgets them nor repeats
+ * the same ones (2026-12-07). Empty with the mode off or with a voice that takes no marks.
+ *
+ * The Harness appends the dynamic contexts after the last message only when they change
+ * (RuntimeContextProjection.project in dsh-agent-loop, read in 0.2.2-rc.1): a fixed line goes in once and is
+ * buried by the history, which is how the rule sent as a context in 0.0.10 lost force. The number of the
+ * spoken reply makes the line new on every voice turn, so it always comes right after the person's words.
+ */
+export const VOICE_TURN_CONTEXT = 'open-bots:modo-voz-turno'
+export const VOICE_TURN_CONTEXT_ORDER = 330
+/** Replies whose marks the line recalls, and the most marks it names. */
+export const RECENT_REPLIES = 3
+export const RECENT_MARKS = 6
+/** A delivery mark in a reply: the same shape the speech cleaner uses (speech.js). */
+const MARK = /\[[a-z][a-z' ,-]{0,60}\]/gi
+
+/** The marks of a reply, lower case, each once, in the order they appear. */
+export function marksOf(text) {
+  return [...new Set((String(text ?? '').match(MARK) ?? []).map((mark) => mark.toLowerCase().replace(/\s+/g, ' ')))]
+}
+
+/** "a", "a e b", "a, b e c". */
+const listed = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} e ${items.at(-1)}`)
+
+/**
+ * The line of the turn. replies: the marks of each of the last replies spoken with the mode on (oldest first),
+ * or an empty list before the first reply; next: the number of the reply about to be spoken (1 for the first).
+ */
+export function turnLine(replies = [], next = 1) {
+  const base = `Modo voz, fala ${next}: esta resposta será falada. Abra com a entrega que ela pede.`
+  if (!replies.length) return base
+  // Each mark once, at its newest use: a mark repeated in the last reply is the sign of a tic, and must not be
+  // the one cut by the limit.
+  const marks = [...new Set(replies.flat().reverse())].reverse().slice(-RECENT_MARKS)
+  if (!marks.length) return `${base} Suas últimas falas saíram sem marca.`
+  return `${base} Suas últimas marcas foram ${listed(marks)}; se o momento mudou, a voz muda também.`
+}
 
 /** Language code the provider accepts ("pt", "por"); "pt-BR" becomes "pt", and anything else becomes empty. */
 export function languageCode(value) {
@@ -50,13 +93,15 @@ export const TOKEN_TIMEOUT_MS = 15_000
  * and carried ten fixed tags: the model answered with one tag, two at most, and no breath, pause or anger.
  */
 export function voicePrompt({ capability = null, extra = {}, intensity = 'natural' } = {}) {
+  const delivery = deliveryLines({ capability, extra, intensity })
   return [
     'Você está numa conversa por voz, ao vivo. Tudo o que você escrever será falado em voz alta pela sua voz.',
     '- Fale como numa conversa: frases curtas, de uma a três por vez, e devolva a palavra. Se o assunto pedir mais, pergunte se a pessoa quer que você continue.',
     '- Nada de Markdown, listas, títulos, tabelas, links, emojis ou código. Se algo precisar ficar escrito, diga em uma frase que deixou na conversa e fale só o resumo.',
     '- Escreva números, datas, horas, valores, siglas e símbolos como se fala: "vinte e três reais", "três e meia da tarde".',
-    ...deliveryLines({ capability, extra, intensity }),
-    '- Use reticências e travessões para pausas, e MAIÚSCULAS só para uma ênfase rara.',
+    ...delivery,
+    // The delivery direction already says what punctuation does; a voice with no marks still needs it.
+    ...(delivery.length ? [] : ['- Use reticências e travessões para pausas, e MAIÚSCULAS só para uma ênfase rara.']),
     '- Fale primeiro, sempre. Antes de qualquer ferramenta, diga numa frase curta o que vai fazer, nomeando a tarefa ("vou abrir a sua agenda de amanhã"). Não comece com um "ok, entendi" vazio e não diga que está chamando ferramenta.',
     '- Trabalho que leva mais que alguns segundos vai para segundo plano: um subagente, ou um comando com run_in_background. Diga que começou, siga a conversa com uma pergunta ou sugestão útil e não fique conferindo o andamento: quando terminar, o resultado chega sozinho para você.',
     '- Em trabalho com vários passos, conte o passo concreto quando ele muda, numa frase ("achei a planilha... agora tô somando"), sem nomes de ferramentas, comandos ou caminhos. Não repita que ainda está trabalhando; se perguntarem, diga a etapa em que está, ou que ainda não mudou.',
@@ -115,6 +160,10 @@ export function createVoiceMode({
   const live = entries.filter((entry) => entry.ttsModel && entry.liveSttModel && FORMATS[entry.format]?.live)
   /** Conversations with the mode on: conversation id → { botId, timer }. */
   const active = new Map()
+  /** The marks of the last replies spoken with the mode on, per conversation (oldest first, RECENT_REPLIES at most). */
+  const recent = new Map()
+  /** How many replies were spoken with the mode on, per conversation: it numbers the line of each turn. */
+  const spoken = new Map()
   const roster = () => {
     if (!shared.roster) throw new Error('O cadastro de bots está indisponível agora. Tente de novo em instantes.')
     return shared.roster
@@ -126,6 +175,16 @@ export function createVoiceMode({
     return bot
   }
   const entryOf = (voice) => live.find((entry) => entry.id === voice.provider)
+  /**
+   * What the bot's voice understands of delivery marks, or null: a voice with none, or voice.delivery.off
+   * (which removes only the direction; the mode's rules, speak first and briefly, stay).
+   */
+  const capabilityOf = (current) => {
+    if (deliverySettings?.off) return null
+    const voice = roster().get(current.botId)?.voice
+    const entry = voice && entryOf(voice)
+    return entry ? deliveryFor(FORMATS[entry.format], entry.ttsModel) : null
+  }
 
   function arm(sessionId, botId) {
     const current = active.get(sessionId)
@@ -169,6 +228,8 @@ export function createVoiceMode({
     if (current) clearTimer(current.timer)
     active.delete(sessionId)
     heard.delete(sessionId)
+    recent.delete(sessionId)
+    spoken.delete(sessionId)
     const bot = roster().bySession(sessionId) ?? (current && roster().get(current.botId))
     if (bot) await finish(bot)
     return { on: false }
@@ -182,14 +243,20 @@ export function createVoiceMode({
       const current = active.get(sessionId)
       if (!current) return ''
       const settings = deliverySettings ?? {}
-      const voice = roster().get(current.botId)?.voice
-      const entry = voice && entryOf(voice)
-      return voicePrompt({
-        // off removes only the delivery direction; the mode's rules (speak first, speak briefly) stay.
-        capability: entry && !settings.off ? deliveryFor(FORMATS[entry.format], entry.ttsModel) : null,
-        extra: settings.extra,
-        intensity: settings.intensity,
-      })
+      return voicePrompt({ capability: capabilityOf(current), extra: settings.extra, intensity: settings.intensity })
+    },
+    /** The line of each turn (VOICE_TURN_CONTEXT): empty with the mode off or with a voice that takes no marks. */
+    turnFor(sessionId) {
+      const current = active.get(sessionId)
+      if (!current || !capabilityOf(current)) return ''
+      return turnLine(recent.get(sessionId) ?? [], (spoken.get(sessionId) ?? 0) + 1)
+    },
+    /** A reply of the bot in this conversation: counted and its marks kept, only while the mode is on. */
+    heardReply(sessionId, text) {
+      if (!active.has(sessionId) || !String(text ?? '').trim()) return
+      const replies = [...(recent.get(sessionId) ?? []), marksOf(text)]
+      recent.set(sessionId, replies.slice(-RECENT_REPLIES))
+      spoken.set(sessionId, (spoken.get(sessionId) ?? 0) + 1)
     },
     /**
      * Turns the mode on in a bot's current conversation. Needs a provider that speaks and listens
@@ -207,6 +274,9 @@ export function createVoiceMode({
         // A 0.0.8 mode that was left with the reasoning lowered goes back to normal before turning on.
         if (bot.voiceMode?.lowered) await finish(bot)
         await roster().setVoiceMode(bot.id, { since: new Date(now()).toISOString(), lowered: false })
+        // Only the replies spoken from now on count: a typed reply before the mode carries no marks.
+        recent.delete(sessionId)
+        spoken.delete(sessionId)
       }
       heard.set(sessionId, heardLanguage({ ...bot, voice }))
       arm(sessionId, bot.id)
@@ -275,14 +345,30 @@ export function apply(ctx, config, shared) {
     const mode = createVoiceMode({ entries, resolveKey, shared, language: config.voice?.language ?? '', keyterms: config.voice?.keyterms ?? [], delivery: config.voice?.delivery ?? {}, warn })
     shared.voiceMode = mode
     // The instructions go only in bot conversations, and only with the mode on (empty, the section disappears).
-    const offScopes = shared.scopes.use((agent) =>
-      agent.ctx.systemPrompt.section({
+    // So does the line of each turn, which recalls the marks the bot used in its last spoken replies.
+    const offScopes = shared.scopes.use((agent) => {
+      const offSection = agent.ctx.systemPrompt.section({
         name: VOICE_SECTION,
         order: VOICE_SECTION_ORDER,
         interpolate: false,
         text: () => mode.contextFor(agent.id),
-      }),
-    )
+      })
+      const offTurn = agent.ctx.systemPrompt.context({
+        name: VOICE_TURN_CONTEXT,
+        order: VOICE_TURN_CONTEXT_ORDER,
+        interpolate: false,
+        text: () => mode.turnFor(agent.id),
+      })
+      const offReply = agent.ctx.on?.('session/event', (session, event) => {
+        if (event?.type !== 'assistant/message' || session?.id !== agent.id) return
+        mode.heardReply(agent.id, textOf(event.data?.message))
+      })
+      return () => {
+        offSection()
+        offTurn()
+        offReply?.()
+      }
+    })
     // The roster may open after this module: recovery waits for it.
     let tries = 0
     const recover = () => {

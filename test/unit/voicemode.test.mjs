@@ -6,7 +6,7 @@ import { createModelService } from '../../src/host/model.js'
 import { parseBot } from '../../src/host/storage.js'
 import { voiceEntries } from '../../src/host/voice.js'
 import { DELIVERY } from '../../src/host/delivery.js'
-import { createVoiceMode, voicePrompt } from '../../src/host/voicemode.js'
+import { RECENT_MARKS, RECENT_REPLIES, createVoiceMode, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
 
 const TAGS = DELIVERY['audio-tags']
 
@@ -76,11 +76,12 @@ test('mode instructions: speak first, background work, no Markdown; tags only wi
   assert.match(withTags, /^Você está numa conversa por voz, ao vivo\./)
   assert.match(withTags, /Fale primeiro, sempre\./)
   assert.match(withTags, /run_in_background/)
-  assert.match(withTags, /\[laughs\]/)
-  assert.match(withTags, /\[inhales deeply\]/, 'breath too')
-  assert.match(withTags, /marque a virada, não cada frase/, 'the tag applies going forward; no per-sentence cap')
+  assert.match(withTags, /marcações em inglês entre colchetes/)
+  assert.match(withTags, /Abra cada fala com a entrega em que ela começa\. A marca vale até a próxima/, 'the mark carries forward; it opens the speech and comes again where the delivery shifts')
+  assert.equal((withTags.match(/reticências/g) ?? []).length, 1, 'punctuation is said once, by the delivery direction')
   assert.doesNotMatch(withTags, /no máximo uma por frase/)
-  assert.doesNotMatch(voicePrompt({ capability: null }), /\[laughs\]/)
+  assert.doesNotMatch(voicePrompt({ capability: null }), /colchetes/)
+  assert.match(voicePrompt({ capability: null }), /Use reticências e travessões para pausas/, 'a voice with no marks still gets the punctuation rule')
   assert.match(voicePrompt({ capability: null }), /Fale primeiro, sempre\./, 'without tags, the mode rules stay')
   assert.match(voicePrompt({ capability: null }), /chega pelo reconhecimento de fala e às vezes vem trocado\. Se uma palavra ou frase não fizer sentido na conversa, pergunte o que ela quis dizer/, 'a misheard word is asked about, not built upon')
 })
@@ -99,7 +100,7 @@ test('voice.delivery.off removes the delivery direction and keeps the mode rules
   const { mode } = modeWith({ shared, config: { voice: { delivery: { off: true } } } })
   await mode.start('s1')
   const instructions = mode.contextFor('s1')
-  assert.doesNotMatch(instructions, /\[laughs\]/)
+  assert.doesNotMatch(instructions, /colchetes/)
   assert.match(instructions, /Fale primeiro, sempre\./)
 })
 
@@ -113,7 +114,7 @@ test('turning on: marks the roster and the instructions come in, without touchin
   assert.equal(started.provider.id, 'elevenlabs')
   assert.deepEqual(calls.lowered, [], 'changing the reasoning mid-conversation broke tool calls on Nemotron')
   assert.equal(table.get('b1').voiceMode.lowered, false)
-  assert.match(mode.contextFor('s1'), /\[laughs\]/)
+  assert.match(mode.contextFor('s1'), /marcações em inglês entre colchetes/)
   await mode.start('s1')
   await mode.stop('s1')
   assert.deepEqual(calls.restored, [])
@@ -269,18 +270,91 @@ test('the mode instructions go in the system prompt, at the end, and only in bot
   const { apply } = await import('../../src/host/voicemode.js')
   const registered = []
   const { shared } = fakeShared()
-  shared.scopes = { use: (register) => (register({ id: 's1', ctx: { systemPrompt: { section: (entry) => registered.push(['section', entry]), context: (entry) => registered.push(['context', entry]) } } }), () => {}) }
+  const listeners = []
+  const ctx = {
+    systemPrompt: { section: (entry) => registered.push(['section', entry]), context: (entry) => registered.push(['context', entry]) },
+    on: (name, listener) => (listeners.push([name, listener]), () => {}),
+  }
+  shared.scopes = { use: (register) => (register({ id: 's1', ctx }), () => {}) }
   const effects = []
   const config = { voice: { delivery: { intensity: 'rich', extra: { timidez: '[timid, hesitant]' } } } }
   apply({ credentials: { resolve: async () => ({ value: 'sk_teste' }) }, effect: (run) => effects.push(run()) }, config, shared)
-  assert.deepEqual(registered.map(([kind, entry]) => [kind, entry.name, entry.order]), [['section', 'open-bots:modo-voz', 10300]], 'as context, the rule went in once and lost force')
-  const [, section] = registered[0]
+  // The direction is a section (as a fixed context, the rule went in once and lost force); the line of the
+  // turn is a context, new on every voice turn.
+  assert.deepEqual(registered.map(([kind, entry]) => [kind, entry.name, entry.order]), [['section', 'open-bots:modo-voz', 10300], ['context', 'open-bots:modo-voz-turno', 330]])
+  const [[, section], [, turn]] = registered
   assert.equal(section.text(), '')
+  assert.equal(turn.text(), '')
   await shared.voiceMode.start('s1')
   assert.match(section.text(), /^Você está numa conversa por voz, ao vivo\./)
   assert.match(section.text(), /timidez → \[timid, hesitant\]/, 'the configuration path reaches the prompt')
   assert.match(section.text(), /cada oração que muda de tom/, 'the configuration intensity too')
+  assert.equal(turn.text(), 'Modo voz, fala 1: esta resposta será falada. Abra com a entrega que ela pede.')
+  // The bot's replies reach the line through the conversation's events; another conversation's do not.
+  const [[eventName, onEvent]] = listeners
+  assert.equal(eventName, 'session/event')
+  const reply = (sessionId, text) => onEvent({ id: sessionId }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
+  reply('s1', '[Warm, a little amused] Oi! [pause] Tudo certo.')
+  reply('outra', '[shouts] Nada a ver.')
+  onEvent({ id: 's1' }, { type: 'user/message', data: { message: { content: [{ type: 'text', text: '[x] oi' }] } } })
+  const second = turn.text()
+  assert.equal(second, 'Modo voz, fala 2: esta resposta será falada. Abra com a entrega que ela pede. Suas últimas marcas foram [warm, a little amused] e [pause]; se o momento mudou, a voz muda também.')
+  reply('s1', '[warm, a little amused] De novo assim.')
+  assert.notEqual(turn.text(), second, 'the line changes on every turn, even when the marks repeat, so the Harness sends it again')
   await shared.voiceMode.stop('s1')
   assert.equal(section.text(), '')
+  assert.equal(turn.text(), '')
   for (const dispose of effects) await dispose()
+})
+
+test('marksOf: each mark once, lower case, with the shape the speech cleaner uses', () => {
+  assert.deepEqual(marksOf('[Warm] Oi. [warm] De novo. [pause] Tá. [Sem acento é] [low,  steady voice] fim'), ['[warm]', '[pause]', '[low, steady voice]'])
+  assert.deepEqual(marksOf('Sem marca nenhuma.'), [])
+  assert.deepEqual(marksOf(undefined), [])
+})
+
+test('turnLine: the first reply, replies with marks, replies without, and at most RECENT_MARKS named', () => {
+  assert.equal(turnLine(), 'Modo voz, fala 1: esta resposta será falada. Abra com a entrega que ela pede.')
+  assert.equal(turnLine([[], []], 3), 'Modo voz, fala 3: esta resposta será falada. Abra com a entrega que ela pede. Suas últimas falas saíram sem marca.')
+  assert.match(turnLine([['[sighs]']], 2), /Suas últimas marcas foram \[sighs\]; se o momento mudou/)
+  assert.match(turnLine([['[a]', '[b]'], ['[b]', '[c]']], 3), /foram \[a\], \[b\] e \[c\];/, 'each mark once, in order')
+  const many = turnLine([['[a]', '[b]', '[c]'], ['[d]', '[e]', '[f]'], ['[g]', '[h]']], 4)
+  assert.equal((many.match(/\[/g) ?? []).length, RECENT_MARKS, 'the newest ones')
+  assert.match(many, /\[h\]/)
+  assert.doesNotMatch(many, /\[a\]/)
+  // A mark from an old reply used again in the newest one is kept: it is the repetition the line exists to show.
+  const repeated = turnLine([['[a]', '[b]', '[c]'], ['[d]', '[e]', '[f]'], ['[g]', '[a]']], 4)
+  assert.match(repeated, /\[a\]/)
+  assert.match(repeated, /foram \[c\], \[d\], \[e\], \[f\], \[g\] e \[a\];/, 'each mark at its newest use')
+})
+
+test('the line of the turn: only with the mode on and a voice that takes marks; it counts only replies spoken with the mode on', async () => {
+  const { shared } = fakeShared()
+  const { mode } = modeWith({ shared })
+  assert.equal(mode.turnFor('s1'), '')
+  mode.heardReply('s1', '[excited] Antes do modo.')
+  await mode.start('s1')
+  assert.equal(mode.turnFor('s1'), 'Modo voz, fala 1: esta resposta será falada. Abra com a entrega que ela pede.', 'a reply before the mode does not count')
+  mode.heardReply('s1', '   ')
+  assert.match(mode.turnFor('s1'), /fala 1:/, 'a reply with no text (only a tool call) is not a spoken reply')
+  for (const text of ['[one] a', '[two] b', '[three] c', 'sem marca']) mode.heardReply('s1', text)
+  assert.match(mode.turnFor('s1'), /^Modo voz, fala 5: .* Suas últimas marcas foram \[two\] e \[three\];/, `only the last ${RECENT_REPLIES} replies`)
+  await mode.start('s1')
+  assert.match(mode.turnFor('s1'), /fala 5:/, 'turning on again in the same call keeps the count')
+  await mode.stop('s1')
+  assert.equal(mode.turnFor('s1'), '')
+  mode.heardReply('s1', '[after] off')
+  await mode.start('s1')
+  assert.equal(mode.turnFor('s1'), 'Modo voz, fala 1: esta resposta será falada. Abra com a entrega que ela pede.', 'a new call starts over')
+})
+
+test('the line of the turn is empty with voice.delivery.off or with a voice that takes no marks', async () => {
+  const off = modeWith({ shared: fakeShared().shared, config: { voice: { delivery: { off: true } } } })
+  await off.mode.start('s1')
+  assert.equal(off.mode.turnFor('s1'), '')
+  const { shared, table } = fakeShared()
+  const { mode } = modeWith({ shared })
+  await mode.start('s1')
+  table.set('b1', { ...table.get('b1'), voice: { ...ELEVEN, provider: 'sem-marcas' } })
+  assert.equal(mode.turnFor('s1'), '', 'a voice from a provider with no live marks gets no line')
 })

@@ -591,77 +591,103 @@ comes from the provider and the model: `FORMATS[format].delivery(model)` returns
 `null`; the OpenAI format has no tag markup. A new family of marks is an entry in `DELIVERY` and a
 line in the provider's format.
 
-**Why the vocabulary is data.** On 2026-11-02 the model used one tag, two at most per answer, and
-did not analyze the sentence to place breath, pause, excitement, anger or shyness. The cause was in
-the prompt, not the provider: it said "at most one per sentence", forbade sound-effect marks and
-carried a closed list of ten tags. The provider is more capable than the prompt assumed, by the
-ElevenLabs documentation read on 2026-11-02 (v3/v4 audio tags, the v4 prompting guide and text
-to dialogue):
+**What the provider understands** (ElevenLabs documentation read on 2026-12-07: the "Prompting Eleven v4"
+section of the best practices, the model page and the audio tags list; `eleven_v4_turbo` is the real-time v4
+and takes the same marks):
 
-- a tag applies from where it enters until the delivery changes, and only repeats after another;
-- more than one fits in the same bracket (`[low, sensual]`);
-- v4 Turbo reaches about 5 words per tag and has no SSML, so a pause is `[pause]` or punctuation;
-- an invented tag in natural language is accepted (`[out of breath after the stairs]`);
-- a tag may come right after the passage when the reaction is to what was just said
-  (`difícil assim. [sighs]`, "hard like that. [sighs]");
-- there is a real non-verbal family (`[exhales]`, `[inhales deeply]`, `[long pause]`, `[giggles]`),
-  not only emotion;
-- the prompting guide's "Enhance" step is: analyze each line, choose one or more tags, integrate,
-  check, which is why the prompt asks the model to feel the sentence before writing;
-- match the tag to the voice (a serious voice does not laugh well, a calm voice does not shout);
-- describe precisely (`[low, gravelly voice]`) instead of a vague word, which the model may read as
-  a sound effect;
-- a tag describes the sound of the voice, not a gesture or scene (`[standing]` and `[grinning]`
-  are not spoken).
+- a mark is a short natural-language instruction in brackets, placed where the delivery changes: right
+  before the passage, or right after it for a reaction (`difícil assim. [sighs]`);
+- the emotion carries forward until the next mark, so one mark opens a passage and another comes only where
+  the delivery shifts (every official example opens its passage with a mark);
+- an invented mark is accepted, and should describe the voice clearly (`[low, gravelly voice]`): v4 also makes
+  sound effects, and a vague mark can come out as a sound;
+- only what is voice (`[standing]` and `[grinning]` are not spoken), and variety across the conversation (the
+  official "Enhance" prompt);
+- punctuation directs too (ellipses pause and weigh, capitals stress), and a mark should suit the voice.
 
-**The examples** (`DELIVERY['audio-tags'].categories`) are five families, shown to the model only as
-the format and never as a list to pick from: emotion (`[excited]`,
-`[curious]`, `[proud]`, `[sad]`, `[angry]`, `[shy]`, `[tender]`, `[thoughtful]`), sensuality
-(`[sensual]`, `[sultry]`, `[breathy]`, `[low, intimate]`, `[flirtatious]`, `[soft moan]`; the
-documentation does not list it as a family, but v4 accepts an invented tag and these suit a
-low-volume, close-voice channel), delivery (`[whispers]`, `[softly]`, `[low]`, `[shouts]`,
-`[drawn out]`, `[rushed]`), pause and rhythm (`[pause]`, `[short pause]`, `[long pause]`,
-`[slowly]`, `[quicker]`) and non-verbal (`[laughs]`, `[giggles]`, `[chuckles]`, `[sighs]`,
-`[exhales]`, `[inhales deeply]`, `[clears throat]`, `[gasp]`).
+The "about 5 words per mark" of the 2026-11-02 reading is no longer in the documentation and was dropped; it
+pushed the model to mark too often.
 
-**The assembled lines** state: where the tag goes (before the passage, or after it for a
-reaction); to feel the sentence first (what the speaker wants with it, where it starts, turns and
-ends) and write the tag at the turn; that there is no list to pick from, so the model describes the
-delivery in English as precisely as the sentence needs, and that no word, punctuation or symbol of
-the writing points to a tag by itself (they are clues; intent, state and turn decide); that a tag
-holds until the delivery changes, so mark the turn and not every sentence; the quantity rule of the
-chosen intensity; that two or three fit in one bracket; the reach of about 5 words (for a long
-pause, prefer `[pause]` or ellipses); to match the tag to the voice; the examples, by family, as the
-format only; the user's own marks; and the closing rules below. Two rules came from a voice test session on 2026-11-03: a
-`[softly]` at the start of every line left the whole session in a whisper, so the base tone comes
-from the moment and not from habit (a quiet voice is for a delicate passage, not for opening
-the speech, except in an intimate scene), and `[pause]` in 20 of 23 answers, always in the same
-place, so a tag repeated in every answer becomes a tic and the speech may go without one. The
-last lines say that a tag describes the sound of the voice, not a gesture, and that tags are not
-spoken.
+**The direction** (`deliveryLines`, rewritten on 2026-12-07 with the user's approval; it replaced 25 lines and
+a list of examples by family): seven lines, in Portuguese, each from one capability flag of `DELIVERY`:
 
+1. marks in English in brackets, before the passage or after it for a reaction (`after`);
+2. open each speech with the delivery it starts in; the mark holds until the next, so mark again only where
+   the delivery changes (`carriesForward`);
+3. the mark is the model's reading of the intent and state of the speech, not a list: describe the sound of the
+   voice clearly, as `[low, steady voice]` or `[warm, a little amused]`; a vague mark can become a sound effect
+   (`acceptsFreeform`, `soundEffects`);
+4. only what is voice: no gesture or scene;
+5. vary with the moment: the same mark in every speech becomes a tic;
+6. punctuation directs too (`punctuation`);
+7. match the mark to the voice (`voiceMatch`).
+
+`intensity` adds a quantity line only when it is `sparse` or `rich`, and the user's own marks
+(`voice.delivery.extra`) come last. The mode's general rule about ellipses and capitals is left out when the
+direction already says it. History: a `[softly]` at the start of every line (2026-11-03) left a session in a
+whisper, and `[pause]` came in 20 of 23 answers; the old answer was a rule naming the quiet voice and another
+letting a speech go without a mark. Two text tests on 2026-12-07 found no clear tic with either prompt (plan,
+section 5), and naming `[softly]`, `[whispers]` and `[low]` was dropped: it put them in the model's mouth.
 **One source, no list of its own (directive of 2026-12-07).** The tags are not a closed list and not
 a table of fixed rules: the model interprets the intent, the state and the emotional turns of what
 is said and applies tags as it understands, in the live mode and in any other prompt that asks for
-them. The second pass over a written reply, for Listen, is one such prompt *[planned, not built
-yet]*. It must assemble its direction from `deliveryLines`, with no list of its own and no
+them. The second pass over a written reply, for Listen, is one such prompt (built in 0.7.0 as `listen.js`, off by default; the user wants
+tags only in the live mode, correction of 2026-12-07). It must assemble its direction from `deliveryLines`, with no list of its own and no
 emoji-to-tag or punctuation-to-tag mapping, and it must give the model the reply as written, emojis
 included, as clues to the tone: the emojis leave only the text that is spoken (`withoutEmoji` in
 `speakable`), after the model has read them. `voice.delivery.extra` stays the user's optional
 preference and is not a default. `test/unit/delivery.test.mjs` guards the default direction: no
 arrow, no emoji and no "pick from the list" wording.
 
+**The line of each turn: why the bot does not forget the marks (built 2026-12-07).** The direction is a
+section of the system prompt (`open-bots:modo-voz`), in the fixed part, far from the last words in a long
+conversation. Sending it once in the middle of the history was tried until 0.0.10 and lost force. So, while
+the mode is on and the voice takes marks, each turn also carries one line in the turn's dynamic contexts
+(`open-bots:modo-voz-turno`, order 330, after the memory, the work and the groups):
+
+> Modo voz, fala 4: esta resposta será falada. Abra com a entrega que ela pede. Suas últimas marcas foram
+> [clear, upbeat], [steady] e [warm]; se o momento mudou, a voz muda também.
+
+- **Where it lands.** The Harness appends the dynamic contexts after the last message, so the line comes right
+  after what the person just said, where the model looks most. It does so only when the contexts change
+  (`RuntimeContextProjection.project` in `dsh-agent-loop`, read in 0.2.2-rc.1): a fixed line goes in once and is
+  buried, which is what happened in 0.0.10. The number of the spoken reply makes the line new on every voice
+  turn.
+- **What it carries.** The marks the bot really used in its last 3 spoken replies (at most 6, each once, at its
+  newest use), read from the conversation's `assistant/message` events; or "Suas últimas falas saíram sem marca"
+  when they had none. A mechanism and not a rule: it names no mark to use, so the model sees its own habit and
+  varies by itself. Only replies spoken with the mode on count; turning the mode on starts over.
+- **What it costs.** Each voice turn sends the whole block of dynamic contexts again (the Harness has no partial
+  update): about 1,100 characters for a bot with no memory in the proof, plus the memory when it goes whole (up
+  to 6,000 characters). A bot with a large memory already sends the block on almost every turn, because the
+  memory search changes with each message. It goes after the history, so the cached prefix is kept.
+- **What it does not do.** It does not delay the first sound, does not change any word and is empty with the mode
+  off, with `voice.delivery.off` or with a voice that takes no marks.
+
+Proof in an isolated Harness on 2026-12-07 (the user's Claude plan, Sonnet 5.5, a test bot with a short persona,
+the voice mode turned on through the plugin's route, ten lines of a real conversation in order;
+`verification/2026-12-07-marcas-modo-voz/`): the line came right after the person's words in 10 of 10 turns,
+and the system prompt carried the short direction; 10 of 10 replies opened with a mark; 34 different mark parts,
+the most used `warm` in 6 of 10 (the persona says warm); the quiet voice only in the hospital, the long day and
+the goodbye; about 3 s per reply.
+
+**Not built: the delivery director.** A pass per piece of speech without a mark, by the model, with the
+character lock of Listen, stays a proposal: it would delay the speech, and the line of each turn made it
+unnecessary in the proof. It comes back only if real use shows replies without marks. Rejected before: one
+instruction at the switch (tried until 0.0.10), a pass over the whole reply (kills the streaming) and a tool
+call `speak(delivery, text)` (changes the shape of the history).
 **The setting `voice.delivery`:**
 
 | Key | Effect |
 |---|---|
-| `off: true` | Removes the delivery direction; the mode's other rules (speak first, speak briefly) stay |
-| `intensity` | The quantity rule. `sparse`: `Na dúvida, fique em uma por resposta.` ("When in doubt, stay with one per answer."); `natural` (default): a short answer needs one or two, a scene, joke or news with emotion marks each turn; `rich`: mark every clause that changes tone, since too many tags hurt less than too few |
+| `off: true` | Removes the delivery direction and the line of each turn; the mode's other rules (speak first, speak briefly) stay |
+| `intensity` | A quantity rule on top of the direction. `natural` (default) adds none: the direction itself says to open with a mark and mark again where the delivery changes. `sparse`: `Na dúvida, fique em uma por resposta.` ("When in doubt, stay with one per answer."); `rich`: mark every clause that changes tone, since too many tags hurt less than too few |
 | `extra` | Pairs of intention → tag, in the user's own way, with no code. Example: `extra: { shy: '[timid, hesitant]' }`. A value is a text or a list of texts; anything else is ignored, so a badly written setting does not become `[object Object]` in the prompt |
 | `listen: true` | Turns on the second pass of "Listen" ([Speech: the Listen button](#speech-the-listen-button)): the bot's model inserts the marks in a reply that has none, and a lock keeps every word. Off by default (only the boolean `true` turns it on); `off: true` turns it off too. `intensity` and `extra` apply to it |
 
 `start()` still answers the interface with `tags`, now derived from the capability. Tests:
-`test/unit/delivery.test.mjs` and the prompt cases in `test/unit/voicemode.test.mjs`.
+`test/unit/delivery.test.mjs` (the seven lines, word for word) and the prompt and turn-line cases in
+`test/unit/voicemode.test.mjs`.
 
 **Checked by listening** (2026-11-01, four voices in Portuguese): the tags sound natural. The
 provider makes no official statement about tags with Portuguese text. The denser rule of
@@ -801,6 +827,36 @@ about 80 in the earlier turns with the cache valid: the provider's slowness, not
 That is why the screen warns discreetly after 8 s. A structural answer would be a fast
 conversational front agent that hands work to the bot; it is not built, and not decided. A model
 that wakes slowly (for example on a cold remote machine) adds its start-up to the first answer.
+
+## Counters of the live mode
+
+Added 2026-12-07 (slice 0 of [`voice-fluid-plan.md`](voice-fluid-plan.md)); built and tested, not installed.
+They give numbers from real use to the questions the plan leaves open, and change nothing in how the mode
+behaves.
+
+- **What is counted,** per conversation with the mode on: spoken replies and those that answered the person;
+  replies that opened with a mark and replies with no mark at all; marks per reply; how many different opening
+  marks there were and the five most used; every mark each reply used (each part of a combined mark such as
+  `[warm, curious]` counts once per reply), the eight most used with the share of the marked replies they were
+  in (`topMarkShare`: near 1 is the same mark everywhere, which is the tic); the time from the person's
+  last words going to the conversation until the first sound, for answers to the person only (median, 90th
+  percentile and maximum); interruptions and interrupted replies.
+- **How.** The screen sends one sample per spoken reply and one per interruption to the live route
+  (`action: "medida"`). A sample carries counts and the delivery marks the reply used (`[...]`, of the same
+  shape the tag cleaner uses, up to 62 characters each), never the text of the conversation or of the reply;
+  anything else is dropped by `sampleOf` (`voicestats.js`). A mark is a direction for the voice, not spoken
+  text, but a free-form mark ("[worried about the hospital]") can carry a few words of context: the file stays
+  on this machine, in the data root, and is never sent anywhere. The Host counts only while the mode is on in
+  that conversation, and a lost or invalid sample is not an error and never stops the speech.
+- **Where it ends up.** When the mode turns off, one JSON line per conversation goes to `voz-medidas.jsonl`
+  in the data root (`at`, `botId` and the summary). Nothing is shown on the screen yet: where it should appear
+  is decided after looking at the real screen.
+- **Limits.** Distinct opening marks are kept up to 40 and first-sound times up to 500 per conversation. A
+  reply still speaking when the mode is turned off may or may not be counted (the screen closes everything
+  and then tells the Host to stop; the report of that reply races with the stop). The first-sound time is measured on the
+  screen, from the message going to the conversation to the audio starting to play, so it does not include
+  the wait that closes the person's speech (1.2 s of pause plus 1.2 s for more speech today, about 2.4 s):
+  add it to know how long the person really waited.
 
 ## Errors
 

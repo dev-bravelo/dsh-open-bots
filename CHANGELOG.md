@@ -16,6 +16,10 @@ on the real screen (his decision, against the recommendation to see it first).
 - **Stored data:** `registros.json` is new. At the first start, the requests between bots ended in the last
   24 hours become records, so a bot that worked for another one lately gets them at its next turn.
 - **Back to 0.7.1:** install `.artifacts/dsh-open-bots-0.7.1.tgz`; `registros.json` is then ignored.
+- **In real use, right after the install (2026-12-08):** four records of the day before entered a bot's own
+  conversation with the person's next line, in the turn the app numbers the same way; a request made as a
+  test (#48) gave its record to the bot that answered. The user saw the screen: only the short lines, no card
+  of the Harness and no text of the record in the chat.
 
 ### Added
 

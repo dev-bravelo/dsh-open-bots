@@ -320,8 +320,12 @@ runtime tests on three Harness versions; evidence in `verification/2026-12-08-re
   back on the other bot when the picture was taken).
 - *Not checked besides the screen:* what the Harness itself draws for the injected message; whether the turn
   number of `agent/inbox/claimed` is the one the chat uses to place the line.
-- *Still to do in MT-96:* see the strip on the real screen (by hand or with the browser tools, not by blind
-  script), then the record of a group round.
+- *Installed as 0.8.0 on 2026-12-08, at the user's request, and seen in real use:* four records of the day
+  before entered a bot's own conversation at the person's next line, in the turn the app numbers the same way
+  (so the line sits in the right turn); a test request (#48) gave its record to the bot that answered. The user
+  looked at the screen: only the short lines, no card of the Harness, no record text in the chat. The two
+  points left unchecked above are closed by that.
+- *Still to do in MT-96:* the record of a group round.
 
 Still open, each for its MT: the screen's voice engine on the copy and the fork called by the plugin itself
 (97); the hand-over as a real tool, with the persona's own words (the text protocol of the gate named the

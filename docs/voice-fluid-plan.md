@@ -127,6 +127,12 @@ The design is an architecture, not a cast of characters (directive of 2026-12-07
 
 No catalogue of models: the plugin reads what each model already declares about itself.
 
+**The default rule (the user's decision, 2026-12-08):** the voice uses the model selected in the session, at
+the lightest level that model declares. Example: Sonnet 5.5 selected in the session at `xhigh`; in voice, it is
+Sonnet 5.5 at `low`. The session itself keeps `xhigh` (the plugin never changes the chat's model or level in
+the middle of a conversation, a rule since 0.0.8), and the heavy work handed over runs on the bot's normal
+path, at the session's level.
+
 - **Where the levels come from.** Every model in the Harness arrives with the list of reasoning levels it
   accepts, declared by whoever registers it (a route in the profile, or a plugin such as the subscription one,
   which declares `reasoningEfforts` per model). The runtime exposes it as `model.reasoning.efforts`, in order,
@@ -221,6 +227,7 @@ otherwise:
 - **P3.** The talking role talks and hands over; it gets no tools of its own beyond the hand-over.
 - **P4.** A model that cannot be turned down gets an optional fast-model setting, off by default.
 - **P5.** The voice conversation's level is `lightest` by default, with `same as the chat` as an option.
+  Confirmed by the user on 2026-12-08: the session's model, at its lightest level (section 4.2).
 ## 8. Risks
 
 - Two brains must not contradict each other: the talking role is the only speaker, and heavy answers arrive as

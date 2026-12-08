@@ -22,6 +22,20 @@ All notable changes are listed here. The format follows
   copy on the real screen with microphone and sound (unit tests only), and what the person sees of the call in
   the chat (nothing yet: sharing the two is a later step of the plan).
 
+- **In the voice conversation, the bot talks and hands the work over** (`bot_main_send`, a tool of the voice
+  conversation only; MT-98). What is conversation it answers in the call; what is work (a file, research, a
+  long sum, several steps) it sends to its chat with the person, saying first, in its own words, that it is
+  sending. The tool returns at once: the job enters the chat as the person's request (a turn opens there, or it
+  joins the one running), with the request written in full and the call's last lines, and the chat is asked to
+  end with a paragraph that starts with "Conclusão para a voz:". The bot then keeps the conversation going. No
+  list of what is work and no fixed phrase: the rules say how to tell, and if the bot hands over without a word
+  the tool's answer tells it the person has not heard yet. Proven in an isolated Harness with the user's Claude
+  plan (text only): five lines, three of conversation answered in the call (1.6 to 2.1 s) and two of work
+  handed over (3.6 and 4.6 s for the voice's turn, both announced before the tool, both followed by another
+  subject); the chat got the two jobs, did the work with its tools (a file written) and ended each with its
+  conclusion. **Still missing (MT-99):** the conclusion does not come back to the call yet; it stays written in
+  the chat.
+
 ### Fixed
 
 - **The reasoning levels of a model are read from its own record.** The plugin read them from the Harness's

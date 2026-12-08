@@ -436,6 +436,29 @@ runtime tests on three Harness versions; evidence in `verification/2026-12-08-re
   to the moment it started, but what is said in the call does not reach the chat, and the chat's work does not
   reach the call. That is MT-98 to MT-100; until they are done the setting stays off by default.
 
+**MT-98 done in code (2026-12-08), behind the same setting; not installed.**
+
+- *What was built:* in a voice conversation the work rules of the mode's prompt change: conversation is
+  answered in the call; work goes to the chat with `bot_main_send`; say first, in your own words, that you are
+  sending; then keep the conversation going. The tool exists only in voice conversations and returns as soon as
+  the chat has the job (`voicemode.handOver`): the job is numbered in the call, enters the chat as an agent
+  message whose fixed start tells the plugin the person asked (`VOICE_HEADER`, so the chat's turn is the
+  person's and not a bot's), with the request, the call's last lines (the bot's without the marks) and the
+  request to end with "Conclusão para a voz:". "Receipt owed": the tool looks at the turn's own text; with none
+  before the call, its answer says the person has not heard yet.
+- *Proof (isolated Harness, the user's plan, Sonnet 5.5 at `low` in the call, text only;
+  `verification/2026-12-08-voz-repasse/`):* five lines in order. The three of conversation were answered in the
+  call in 1.6 to 2.1 s, with no tool. The two of work were handed over: the bot wrote its sentence before the
+  tool both times, in different words each time, the voice's turn took 3.6 and 4.6 s, and after the tool it
+  picked up another subject. In a later line it remembered by itself that the job was on its way. The chat got
+  both jobs as the person's requests, with the call's lines, did the work with its tools (the file was really
+  written) and ended each with its conclusion.
+- *What the proof did not show:* the "receipt owed" in real use (the bot spoke first both times; unit tests
+  only); a long job (these took seconds, so the two jobs ran in one turn of the chat); the person typing in the
+  chat while a job runs; a light model other than this one. One thing to watch: asked for nothing, the bot
+  offered to "look at tomorrow's agenda", which would be a job; an offer is fine, doing it in the call is not.
+- *Not yet:* the conclusion coming back to the call (MT-99). Until then it stays written in the chat.
+
 Still open, each for its MT: the screen's voice engine on the copy and the fork called by the plugin itself
 (97); the hand-over as a real tool, with the persona's own words (the text protocol of the gate named the
 "work session" itself) (98); a voice turn opened by the plugin while the person is silent, and the cut-in (99);

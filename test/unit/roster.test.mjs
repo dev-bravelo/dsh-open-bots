@@ -592,6 +592,8 @@ test("a voice conversation is a copy of the chat: the bot's from birth, with all
   assert.equal(shared.roster.isWork('voz-1'), false, 'it is the bot talking to the person, not a work conversation')
   assert.equal(shared.scopes.has('voz-1'), true, 'persona, memory and tools are installed')
   assert.ok(agents.get('voz-1').tools.includes('bot_memory_write'), 'all the tools of the chat, unlike a work conversation')
+  assert.ok(agents.get('voz-1').tools.includes('bot_main_send'), 'and the one that hands a job over to the chat')
+  assert.ok(!agents.get(leader.sessionId).tools.includes('bot_main_send'), 'which the chat itself does not have')
   shared.roster.dropVoice('voz-1')
   assert.equal(shared.roster.bySession('voz-1'), undefined)
   assert.equal(shared.scopes.has('voz-1'), false)

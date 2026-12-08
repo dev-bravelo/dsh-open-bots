@@ -396,6 +396,45 @@ export function botPrivateSend(shared) {
   })
 }
 
+/** Whether the bot already said something to the person in the turn running now (the text before a tool call). */
+export function spokeThisTurn(events = []) {
+  const start = events.findLastIndex((event) => event?.type === 'turn/start')
+  return events.slice(start + 1).some((event) => event?.type === 'assistant/message' && (event.data?.message?.content ?? []).some((part) => part?.type === 'text' && String(part.text ?? '').trim()))
+}
+
+/**
+ * From a voice conversation to the bot's own chat (voicemode.js handOver; plan MT-98): the job goes there
+ * with the call's last lines, the chat works on it as always, and this returns at once so the bot stays
+ * free to talk. Only in voice conversations. If the bot handed over without a word, the answer says the
+ * person has not heard about it yet (the words are the bot's own; the plugin only checks there were some).
+ */
+export function botMainSend(shared) {
+  return defineTool({
+    name: 'bot_main_send',
+    description: [
+      'Manda um trabalho desta chamada de voz para a sua conversa principal com o usuário, onde você trabalha com calma, com as suas ferramentas e o seu raciocínio de sempre, e onde ele vê o trabalho escrito. Use quando o pedido precisar de arquivo, pesquisa, conta longa, várias etapas ou mais que alguns segundos. Conversa comum você responde aqui mesmo.',
+      'Antes de chamar, diga ao usuário numa frase curta, do seu jeito, que já está mandando. Escreva o pedido completo: lá não se ouve esta chamada (as últimas falas vão junto, sozinhas).',
+      'Volta na hora, sem esperar o trabalho: siga a conversa. O resultado chega aqui sozinho quando ficar pronto.',
+    ].join('\n'),
+    parameters: {
+      pedido: { type: 'string', required: true, description: 'O que fazer e o que o usuário quer saber no fim, completo.' },
+    },
+    output: text,
+    async execute(args, exec) {
+      if (!shared.voiceMode?.handOver) throw new Error('A conversa por voz está indisponível agora. Responda aqui o que souber e diga ao usuário que não conseguiu mandar.')
+      let events = []
+      try {
+        events = exec.agent.session?.snapshotEvents?.() ?? []
+      } catch {
+        // Without the log, the job still goes; only the call's last lines and the check below are lost.
+      }
+      const result = await shared.voiceMode.handOver(exec.agent.id, args.pedido, events)
+      const owed = spokeThisTurn(events) ? '' : ' O usuário ainda não ouviu que você mandou: diga agora, numa frase curta e do seu jeito.'
+      return `Mandado para a sua conversa principal (trabalho de voz #${result.number}).${owed} Não espere nem confira: siga a conversa com ele, puxe outro assunto ou devolva a palavra. O resultado chega aqui sozinho.`
+    },
+  })
+}
+
 /** Changes its own appearance: shape, color, emoji or photo. */
 export function botAppearance(shared) {
   return defineTool({
@@ -596,6 +635,7 @@ export function apply(ctx, _config, shared) {
     botSend(shared),
     botGroupSend(shared),
     botPrivateSend(shared),
+    botMainSend(shared),
     botMemoryWrite(shared),
     botMemoryForget(shared),
     botMemoryRecall(shared),
@@ -615,9 +655,12 @@ export function apply(ctx, _config, shared) {
         } catch {
           group = false
         }
+        // A voice conversation is the bot talking to the person, with the tools of its chat, plus the one that
+        // hands a job over to that chat (bot_main_send), which makes sense only there.
+        const voice = !work && Boolean(shared.roster?.isVoice?.(agent.id))
         const own = work
           ? tools.filter((tool) => WORK_TOOLS.has(tool.name) || (group && tool.name === 'bot_private_send'))
-          : tools.filter((tool) => tool.name !== 'bot_private_send')
+          : tools.filter((tool) => tool.name !== 'bot_private_send' && (voice || tool.name !== 'bot_main_send'))
         const undo = own.map((tool) => agent.ctx.tools.register(tool))
         return () => undo.forEach((dispose) => dispose())
       }),

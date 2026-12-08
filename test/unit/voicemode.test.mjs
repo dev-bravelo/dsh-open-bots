@@ -6,7 +6,9 @@ import { createModelService } from '../../src/host/model.js'
 import { parseBot } from '../../src/host/storage.js'
 import { voiceEntries } from '../../src/host/voice.js'
 import { DELIVERY } from '../../src/host/delivery.js'
-import { RECENT_MARKS, RECENT_REPLIES, createVoiceMode, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
+import { VOICE_HEADER, lastAsker } from '../../src/host/said.js'
+import { botMainSend, spokeThisTurn } from '../../src/host/tools.js'
+import { HANDOVER_LIMIT, HANDOVER_LINES, RECENT_MARKS, RECENT_REPLIES, callLines, createVoiceMode, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
 
 const TAGS = DELIVERY['audio-tags']
 
@@ -49,7 +51,7 @@ function fakeTimers() {
   }
 }
 
-function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shared, tokenStatus = 200, openCopy, closeCopy } = {}) {
+function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shared, tokenStatus = 200, openCopy, closeCopy, toChat } = {}) {
   const requests = []
   const timers = fakeTimers()
   const warnings = []
@@ -60,6 +62,7 @@ function modeWith({ keys = { ELEVENLABS_API_KEY: 'sk_teste' }, config = {}, shar
     conversation: config.voice?.conversation === true,
     openCopy,
     closeCopy,
+    toChat,
     language: config.voice?.language ?? '',
     keyterms: config.voice?.keyterms ?? [],
     delivery: config.voice?.delivery ?? {},
@@ -374,6 +377,109 @@ test('voice conversation: a copy left by a call that never ended (the app closed
   assert.equal((await mode.start('s1')).conversa, 'voz-nova')
   assert.deepEqual(closed, ['voz-velha'])
   assert.match(warnings.join('\n'), /a conversa de voz de Ana não foi encerrada: já arquivada/, 'a retirement that fails never keeps the call from starting')
+})
+
+const personLine = (text, source = { kind: 'user' }) => ({ type: 'user/message', data: { message: { content: [{ type: 'text', text }], source } } })
+const botLine = (text) => ({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
+
+test('voice conversation: the work rules are to talk here and hand work over; the ordinary mode keeps its background rules', () => {
+  const inCall = voicePrompt({ capability: TAGS, conversation: true })
+  assert.match(inCall, /O que é conversa você responde aqui, na hora/)
+  assert.match(inCall, /vai para a sua conversa principal, com bot_main_send/)
+  assert.match(inCall, /diga ao usuário numa frase curta, do seu jeito, que já está mandando/, 'always said, in the bot\'s own words: no fixed phrase')
+  assert.match(inCall, /não espere nem fique conferindo\. Siga a conversa: puxe outro assunto/)
+  assert.match(inCall, /Fale primeiro, sempre\./)
+  assert.doesNotMatch(inCall, /run_in_background|subagente/, 'the work is not done in the call')
+  const plain = voicePrompt({ capability: TAGS })
+  assert.match(plain, /run_in_background/)
+  assert.doesNotMatch(plain, /bot_main_send/)
+})
+
+test('hand-over: the job goes to the chat at once, numbered, as the person\'s request, with the call\'s last lines and not the chat\'s', async () => {
+  const { shared } = fakeShared()
+  const sent = []
+  const { mode } = modeWith({ shared, config: VOICE_ON, openCopy: async () => ({ sessionId: 'voz-1', baseline: 2 }), toChat: async (bot, text, voiceId) => void sent.push({ bot: bot.id, text, voiceId }) })
+  await assert.rejects(mode.handOver('voz-1', 'x'), /só funciona numa conversa de voz/, 'no call yet')
+  await mode.start('s1')
+  assert.match(mode.contextFor('voz-1'), /bot_main_send/)
+  const events = [
+    personLine('fala antiga do chat'),
+    botLine('resposta antiga do chat'),
+    personLine('Soma os gastos de novembro pra mim.'),
+    personLine('contexto do Harness', { kind: 'runtime-context' }),
+    botLine('[warm, a little amused] Já tô levando isso pra minha mesa.'),
+  ]
+  assert.deepEqual(await mode.handOver('voz-1', '  Somar os gastos de novembro da planilha e dizer o total.  ', events), { number: 1, bot: 'Ana' })
+  assert.deepEqual([sent[0].bot, sent[0].voiceId], ['b1', 'voz-1'])
+  const text = sent[0].text
+  assert.match(text, VOICE_HEADER)
+  assert.match(text, /trabalho de voz #1/)
+  assert.match(text, /O pedido, como você o escreveu na chamada:\nSomar os gastos de novembro da planilha e dizer o total\./)
+  assert.match(text, /Usuário: Soma os gastos de novembro pra mim\.\nVocê: Já tô levando isso pra minha mesa\./, 'the call\'s lines, the bot\'s without its marks')
+  assert.doesNotMatch(text, /fala antiga do chat|contexto do Harness/, 'what the copy was born with is already in the chat; the Harness blocks are not lines')
+  assert.match(text, /Termine com um parágrafo que comece com "Conclusão para a voz:"/)
+  // In the chat, the turn it opens was asked by the person, not by a bot.
+  assert.deepEqual(lastAsker([personLine(text, { kind: 'agent-message', form: 'relay' })], {}), { by: 'person' })
+  assert.equal((await mode.handOver('voz-1', 'Outro trabalho.', events)).number, 2)
+  assert.deepEqual(mode.jobsOf('s1').map((job) => [job.number, job.request, job.state]), [[1, 'Somar os gastos de novembro da planilha e dizer o total.', 'andamento'], [2, 'Outro trabalho.', 'andamento']])
+  assert.equal(mode.jobsOf('voz-1').length, 2)
+  await assert.rejects(mode.handOver('voz-1', '   '), /Escreva o pedido completo/)
+  await assert.rejects(mode.handOver('voz-1', 'x'.repeat(HANDOVER_LIMIT + 1)), /passa de 8000 caracteres/)
+  await assert.rejects(mode.handOver('s1', 'x'), /só funciona numa conversa de voz/, 'the chat itself hands nothing over')
+  // Renewing the call keeps its jobs; turning it off ends them with it.
+  mode.renew('s1')
+  assert.equal(mode.jobsOf('s1').length, 2)
+  await mode.stop('s1')
+  assert.deepEqual(mode.jobsOf('s1'), [])
+})
+
+test('hand-over: a job the chat did not get is not counted, and the bot is told to say so', async () => {
+  const { shared } = fakeShared()
+  let fail = true
+  const { mode } = modeWith({ shared, config: VOICE_ON, openCopy: async () => 'voz-1', toChat: async () => { if (fail) throw new Error('conversa fechada') } })
+  await mode.start('s1')
+  await assert.rejects(mode.handOver('voz-1', 'Somar os gastos.'), /O trabalho não chegou à sua conversa principal: conversa fechada\. Diga isso ao usuário/)
+  assert.deepEqual(mode.jobsOf('s1'), [])
+  // Two handed over together, the first of which does not arrive: the other stays, and no number is given twice.
+  let calls = 0
+  const { mode: both } = modeWith({ shared: fakeShared().shared, config: VOICE_ON, openCopy: async () => 'voz-3', toChat: async () => { if (++calls === 1) { await new Promise((resolve) => setTimeout(resolve, 5)); throw new Error('caiu') } } })
+  await both.start('s1')
+  const results = await Promise.allSettled([both.handOver('voz-3', 'Primeiro.'), both.handOver('voz-3', 'Segundo.')])
+  assert.deepEqual(results.map((result) => result.status), ['rejected', 'fulfilled'])
+  assert.deepEqual(both.jobsOf('s1').map((job) => [job.number, job.request]), [[2, 'Segundo.']])
+  assert.equal((await both.handOver('voz-3', 'Terceiro.')).number, 3)
+  fail = false
+  // With no way to hand over, the call keeps the ordinary work rules.
+  const none = fakeShared()
+  const bare = modeWith({ shared: none.shared, config: VOICE_ON, openCopy: async () => 'voz-2' })
+  await bare.mode.start('s1')
+  assert.doesNotMatch(bare.mode.contextFor('voz-2'), /bot_main_send/)
+})
+
+test('callLines: only the latest lines of the call, each cut', () => {
+  const events = Array.from({ length: HANDOVER_LINES + 3 }, (_, n) => personLine(`fala ${n + 1}`))
+  const lines = callLines(events)
+  assert.equal(lines.length, HANDOVER_LINES)
+  assert.equal(lines.at(-1), `Usuário: fala ${HANDOVER_LINES + 3}`)
+  assert.equal(callLines([botLine('x'.repeat(500))])[0].length, 'Você: '.length + 300)
+  assert.deepEqual(callLines([botLine('[sighs]'), { type: 'tool/call' }]), [], 'a line with only a mark, or no line, is nothing')
+})
+
+test('bot_main_send: returns at once with the job\'s number; a hand-over with no word before it is told to the bot', async () => {
+  const calls = []
+  const shared = { voiceMode: { handOver: async (id, pedido, events) => (calls.push([id, pedido, events.length]), { number: 3, bot: 'Ana' }) } }
+  const tool = botMainSend(shared)
+  const spoke = [{ type: 'turn/start' }, personLine('Soma os gastos.'), botLine('[warm] Já tô mandando.')]
+  const silent = [{ type: 'turn/start' }, botLine('Fala do turno anterior.'), { type: 'turn/end' }, { type: 'turn/start' }, personLine('Soma os gastos.')]
+  assert.equal(spokeThisTurn(spoke), true)
+  assert.equal(spokeThisTurn(silent), false, 'what it said in an earlier turn does not count')
+  const exec = (events) => ({ agent: { id: 'voz-1', session: { snapshotEvents: () => events } } })
+  const said = await tool.execute({ pedido: 'Somar os gastos.' }, exec(spoke))
+  assert.match(said, /^Mandado para a sua conversa principal \(trabalho de voz #3\)\. Não espere nem confira: siga a conversa/)
+  assert.doesNotMatch(said, /ainda não ouviu/)
+  assert.match(await tool.execute({ pedido: 'Somar os gastos.' }, exec(silent)), /O usuário ainda não ouviu que você mandou: diga agora, numa frase curta e do seu jeito\./)
+  assert.deepEqual(calls[0], ['voz-1', 'Somar os gastos.', 3])
+  await assert.rejects(botMainSend({}).execute({ pedido: 'x' }, exec([])), /conversa por voz está indisponível/)
 })
 
 test('the bot record keeps the voice conversation of the call, and only as a short text', () => {

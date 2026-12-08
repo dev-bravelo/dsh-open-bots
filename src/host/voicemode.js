@@ -18,7 +18,9 @@
 // lightest reasoning level the chat's model offers. That is not the 0.0.8 mistake: the level is set on a new
 // conversation before its first turn, and the chat's own model and level are never touched.
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { deliveryFor, deliveryLines } from './delivery.js'
+import { liveAgent } from './live.js'
 import { textOf } from './said.js'
 import { botSelection } from './selection.js'
 import { FORMATS } from './voice-providers.js'
@@ -100,8 +102,28 @@ export const TOKEN_TIMEOUT_MS = 15_000
  * (voice.delivery.extra). Before, the prompt said "at most one tag per sentence", forbade effect markup
  * and carried ten fixed tags: the model answered with one tag, two at most, and no breath, pause or anger.
  */
-export function voicePrompt({ capability = null, extra = {}, intensity = 'natural' } = {}) {
+export function voicePrompt({ capability = null, extra = {}, intensity = 'natural', conversation = false } = {}) {
   const delivery = deliveryLines({ capability, extra, intensity })
+  /**
+   * In a voice conversation (voice.conversation; plan MT-98) the bot talks here and works in its chat: what
+   * is conversation it answers itself, what is work it hands over, says so in its own words and stays free.
+   * No list of what is work and no fixed phrase: the model reads the request against what it is and can do.
+   */
+  const work = conversation
+    ? [
+        '- Fale primeiro, sempre. Não comece com um "ok, entendi" vazio e não diga que está chamando ferramenta.',
+        '- Esta chamada é para conversar. O que é conversa você responde aqui, na hora: papo, opinião, o que você já sabe e o que está no histórico. Um fato para lembrar ou guardar, que se resolve num instante, também.',
+        `- O que é trabalho não se faz aqui: o que pedir arquivo, pesquisa, conta longa, várias etapas ou mais que alguns segundos vai para a sua conversa principal, com ${HANDOVER_TOOL}. Lá você trabalha com calma, e o usuário vê o trabalho escrito. Na dúvida entre responder de cabeça e mandar, mande: é melhor que chutar.`,
+        '- Antes de mandar, diga ao usuário numa frase curta, do seu jeito, que já está mandando. Escreva o pedido completo: lá não se ouve esta chamada.',
+        '- Depois de mandar, não espere nem fique conferindo. Siga a conversa: puxe outro assunto, faça uma pergunta útil ou devolva a palavra. O resultado chega aqui sozinho.',
+        '- Quando o resultado chegar, conte o essencial na hora, em uma ou duas frases. Se a conversa mudou de assunto, faça uma ponte curta ("ah, aquilo da planilha ficou pronto") e depois volte ao assunto.',
+      ]
+    : [
+        '- Fale primeiro, sempre. Antes de qualquer ferramenta, diga numa frase curta o que vai fazer, nomeando a tarefa ("vou abrir a sua agenda de amanhã"). Não comece com um "ok, entendi" vazio e não diga que está chamando ferramenta.',
+        '- Trabalho que leva mais que alguns segundos vai para segundo plano: um subagente, ou um comando com run_in_background. Diga que começou, siga a conversa com uma pergunta ou sugestão útil e não fique conferindo o andamento: quando terminar, o resultado chega sozinho para você.',
+        '- Em trabalho com vários passos, conte o passo concreto quando ele muda, numa frase ("achei a planilha... agora tô somando"), sem nomes de ferramentas, comandos ou caminhos. Não repita que ainda está trabalhando; se perguntarem, diga a etapa em que está, ou que ainda não mudou.',
+        '- Quando chegar o resultado de um trabalho em segundo plano, conte o essencial na hora, em uma ou duas frases. Se a conversa mudou de assunto, faça uma ponte curta ("ah, aquilo da planilha ficou pronto") e depois volte ao assunto.',
+      ]
   return [
     'Você está numa conversa por voz, ao vivo. Tudo o que você escrever será falado em voz alta pela sua voz.',
     '- Fale como numa conversa: frases curtas, de uma a três por vez, e devolva a palavra. Se o assunto pedir mais, pergunte se a pessoa quer que você continue.',
@@ -110,16 +132,55 @@ export function voicePrompt({ capability = null, extra = {}, intensity = 'natura
     ...delivery,
     // The delivery direction already says what punctuation does; a voice with no marks still needs it.
     ...(delivery.length ? [] : ['- Use reticências e travessões para pausas, e MAIÚSCULAS só para uma ênfase rara.']),
-    '- Fale primeiro, sempre. Antes de qualquer ferramenta, diga numa frase curta o que vai fazer, nomeando a tarefa ("vou abrir a sua agenda de amanhã"). Não comece com um "ok, entendi" vazio e não diga que está chamando ferramenta.',
-    '- Trabalho que leva mais que alguns segundos vai para segundo plano: um subagente, ou um comando com run_in_background. Diga que começou, siga a conversa com uma pergunta ou sugestão útil e não fique conferindo o andamento: quando terminar, o resultado chega sozinho para você.',
-    '- Em trabalho com vários passos, conte o passo concreto quando ele muda, numa frase ("achei a planilha... agora tô somando"), sem nomes de ferramentas, comandos ou caminhos. Não repita que ainda está trabalhando; se perguntarem, diga a etapa em que está, ou que ainda não mudou.',
-    '- Quando chegar o resultado de um trabalho em segundo plano, conte o essencial na hora, em uma ou duas frases. Se a conversa mudou de assunto, faça uma ponte curta ("ah, aquilo da planilha ficou pronto") e depois volte ao assunto.',
+    ...work,
     '- Se a pessoa interromper, deixe o que estava dizendo e responda ao que ela disse.',
     // Speech recognition sometimes mishears. In a test session, misrecognized words were taken as real
     // and the bot kept building on them; the rule below makes it ask instead.
     '- O que a pessoa diz chega pelo reconhecimento de fala e às vezes vem trocado. Se uma palavra ou frase não fizer sentido na conversa, pergunte o que ela quis dizer, sem adivinhar nem construir em cima dela.',
-    '- Se a pessoa encerrar a conversa com trabalho rodando, diga que termina e deixa o resultado escrito na conversa.',
+    conversation
+      ? '- Se a pessoa encerrar a chamada com trabalho rodando, diga que ele termina na sua conversa principal e que o resultado fica escrito lá.'
+      : '- Se a pessoa encerrar a conversa com trabalho rodando, diga que termina e deixa o resultado escrito na conversa.',
   ].join('\n')
+}
+
+/** The tool of a voice conversation that hands a job over to the bot's chat (tools.js). */
+export const HANDOVER_TOOL = 'bot_main_send'
+/** How much of a handed-over job goes to the chat, and how many of the call's last lines go with it. */
+export const HANDOVER_LIMIT = 8000
+export const HANDOVER_LINES = 8
+export const HANDOVER_LINE_CHARS = 300
+/** What the chat is asked to end its work with, for the voice to tell (read by the plugin, plan MT-99). */
+export const CONCLUSION_LABEL = 'Conclusão para a voz:'
+
+/**
+ * The lines of a call, oldest first: what the person said and what the bot said, from the voice conversation's
+ * events after `baseline` (the events the copy was born with are the chat's, which the chat already has). A
+ * bot line goes without its delivery marks; each line is cut.
+ */
+export function callLines(events = [], baseline = 0) {
+  const lines = []
+  for (const event of events.slice(baseline)) {
+    const source = event?.data?.source ?? event?.data?.message?.source
+    const who = event?.type === 'user/message' && (!source || source.kind === 'user') ? 'Usuário' : event?.type === 'assistant/message' ? 'Você' : ''
+    if (!who) continue
+    const chars = Array.from(textOf(event.data?.message ?? event.data).replace(MARK, ' ').replace(/\s+/g, ' ').trim())
+    if (!chars.length) continue
+    lines.push(`${who}: ${chars.length > HANDOVER_LINE_CHARS ? `${chars.slice(0, HANDOVER_LINE_CHARS - 1).join('')}…` : chars.join('')}`)
+  }
+  return lines.slice(-HANDOVER_LINES)
+}
+
+/**
+ * What the chat reads when the voice conversation hands a job over. The fixed start is what said.js reads
+ * (VOICE_HEADER): the person asked for it, whatever came before in the chat.
+ */
+export function handOverText({ number, request, lines = [] }) {
+  return [
+    `Da sua conversa por voz: a pedido do usuário, você trouxe um trabalho de lá para cá (trabalho de voz #${number}). Ele segue falando com você por voz e não está lendo esta conversa agora.`,
+    `O pedido, como você o escreveu na chamada:\n${request}`,
+    ...(lines.length ? [`Últimas falas da chamada (as suas, sem as marcas de voz):\n${lines.join('\n')}`] : []),
+    `Faça o trabalho aqui, com as suas ferramentas, do jeito de sempre; o resultado completo fica escrito nesta conversa. Não pergunte nada a ele aqui: se faltar algo para seguir, diga o que falta na conclusão. Termine com um parágrafo que comece com "${CONCLUSION_LABEL}" e diga o resultado em uma ou duas frases, como se fala: é o que ele vai ouvir.`,
+  ].join('\n\n')
 }
 
 /**
@@ -167,6 +228,11 @@ export function createVoiceMode({
   conversation = false,
   openCopy,
   closeCopy = async () => {},
+  /**
+   * Delivers a handed-over job to the bot's chat: toChat(bot, text, voiceId). It opens a turn there (or
+   * enters the one running) and returns as soon as the chat has it, never waiting for the work.
+   */
+  toChat,
   warn = () => {},
   fetchImpl = (...args) => fetch(...args),
   now = () => Date.now(),
@@ -214,14 +280,15 @@ export function createVoiceMode({
     return entry ? deliveryFor(FORMATS[entry.format], entry.ttsModel) : null
   }
 
-  function arm(sessionId, botId, voiceId = active.get(sessionId)?.voiceId) {
+  function arm(sessionId, botId, copy) {
     const current = active.get(sessionId)
     if (current) clearTimer(current.timer)
     const timer = setTimer(() => {
       stop(sessionId).catch((error) => warn(`o modo voz não se desligou sozinho: ${error?.message ?? error}`))
     }, idleMs)
     timer?.unref?.()
-    active.set(sessionId, { botId, timer, ...(voiceId ? { voiceId } : {}) })
+    // The call keeps what it had (its voice conversation, the jobs it handed over) when it is only renewed.
+    active.set(sessionId, { chatId: sessionId, jobs: [], baseline: 0, ...current, ...(copy ? { voiceId: copy.sessionId, baseline: copy.baseline ?? 0 } : {}), botId, timer })
   }
 
   /** Retires a voice conversation; a failure is warned and never keeps the mode from turning off. */
@@ -280,7 +347,40 @@ export function createVoiceMode({
       const current = callOf(sessionId)
       if (!current) return ''
       const settings = deliverySettings ?? {}
-      return voicePrompt({ capability: capabilityOf(current), extra: settings.extra, intensity: settings.intensity })
+      // In a voice conversation the work rules are the hand-over ones, when there is a way to hand over.
+      return voicePrompt({ capability: capabilityOf(current), extra: settings.extra, intensity: settings.intensity, conversation: Boolean(current.voiceId && toChat) })
+    },
+    /**
+     * A job handed over from a voice conversation to the bot's chat (the tool bot_main_send). It returns as
+     * soon as the chat has the job, with the job's number in this call; the work itself is not waited for.
+     * events: the voice conversation's own events, for the call's last lines.
+     */
+    async handOver(voiceSessionId, request, events = []) {
+      const call = [...active.values()].find((one) => one.voiceId === voiceSessionId)
+      if (!call || !toChat) throw new Error('Isto só funciona numa conversa de voz, com a chamada ligada.')
+      const text = String(request ?? '').trim()
+      if (!text) throw new Error('Escreva o pedido completo: o que fazer e o que o usuário quer saber no fim.')
+      if (text.length > HANDOVER_LIMIT) throw new Error(`O pedido passa de ${HANDOVER_LIMIT} caracteres. Resuma: o essencial do que fazer e do que o usuário quer saber.`)
+      const bot = roster().get(call.botId)
+      if (!bot) throw new Error('Não achei o bot desta chamada.')
+      // The number is taken at once and never given twice in a call, also when two jobs are handed over
+      // together or one of them does not arrive (which leaves a gap, not a repeated number).
+      call.lastJob = (call.lastJob ?? 0) + 1
+      const number = call.lastJob
+      const job = { number, request: text, at: new Date(now()).toISOString(), state: 'andamento' }
+      call.jobs.push(job)
+      try {
+        await toChat(bot, handOverText({ number, request: text, lines: callLines(events, call.baseline) }), voiceSessionId)
+      } catch (error) {
+        call.jobs.splice(call.jobs.indexOf(job), 1)
+        throw new Error(`O trabalho não chegou à sua conversa principal: ${error?.message ?? error}. Diga isso ao usuário e tente de novo, ou responda aqui o que souber.`)
+      }
+      return { number, bot: bot.name }
+    },
+    /** The jobs a call handed over, by the chat's or the voice conversation's id (for the screen and the next steps of the plan). */
+    jobsOf(sessionId) {
+      const call = active.get(sessionId) ?? [...active.values()].find((one) => one.voiceId === sessionId)
+      return (call?.jobs ?? []).map((job) => ({ ...job }))
     },
     /** The line of each turn (VOICE_TURN_CONTEXT): empty with the mode off or with a voice that takes no marks. */
     turnFor(sessionId) {
@@ -308,16 +408,20 @@ export function createVoiceMode({
       if (!entry) throw new Error(`A voz de ${bot.name} é de um serviço que ainda não faz conversa ao vivo pelo plugin. Escolha uma voz da ElevenLabs nos ajustes do bot.`)
       if (entry.keyName && !(await keyOf(entry))) throw new Error(`Falta a chave ${entry.keyName} para a conversa por voz.`)
       let voiceId = active.get(sessionId)?.voiceId
+      let copy
       if (!active.has(sessionId)) {
         // A 0.0.8 mode that was left with the reasoning lowered goes back to normal before turning on; a voice
         // conversation left by a call that never ended (the app closed) is retired.
         if (bot.voiceMode?.conversa) await retire(bot.voiceMode.conversa, bot.name)
         if (bot.voiceMode?.lowered) await finish(bot)
         if (conversation && openCopy) {
-          // Without the copy the call still works, in the chat itself, as before.
-          voiceId = await Promise.resolve()
+          // Without the copy the call still works, in the chat itself, as before. The copy comes as its id,
+          // or as { sessionId, baseline } (how many events it was born with: the chat's own history).
+          const made = await Promise.resolve()
             .then(() => openCopy(bot))
             .catch((error) => void warn(`a conversa de voz de ${bot.name} não abriu, e a chamada segue na conversa dele: ${error?.message ?? error}`))
+          copy = typeof made === 'string' ? { sessionId: made, baseline: 0 } : made?.sessionId ? made : undefined
+          voiceId = copy?.sessionId
         }
         await roster().setVoiceMode(bot.id, { since: new Date(now()).toISOString(), lowered: false, ...(voiceId ? { conversa: voiceId } : {}) })
         // Only the replies spoken from now on count: a typed reply before the mode carries no marks.
@@ -327,7 +431,7 @@ export function createVoiceMode({
         }
       }
       heard.set(sessionId, heardLanguage({ ...bot, voice }))
-      arm(sessionId, bot.id, voiceId)
+      arm(sessionId, bot.id, copy)
       return {
         on: true,
         // The conversation the screen speaks and listens in, when it is not the chat itself.
@@ -409,7 +513,18 @@ export function apply(ctx, config, shared) {
     } catch (error) {
       warn(`a conversa de voz de ${bot.name} ficou no nível de raciocínio da conversa dele: ${error?.message ?? error}`)
     }
-    return voiceId
+    // What the copy was born with is the chat's own history: the call's lines are what comes after.
+    return { sessionId: voiceId, baseline: ctx.agents.get(voiceId)?.session?.snapshotEvents?.().length ?? 0 }
+  }
+  /**
+   * A job from the voice conversation enters the bot's chat as an agent message with no sender (its fixed
+   * start tells said.js the person asked): in the turn running there, or opening one. Not awaited further.
+   */
+  const toChat = async (bot, text) => {
+    const message = createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'agent-message', form: 'relay' } })
+    const agent = await liveAgent(ctx, bot)
+    if (agent.status === 'running') agent.steer(message)
+    else agent.followup(message)
   }
   /** Stopped and archived first, still as the bot (as a group conversation is retired), then let go. */
   const closeCopy = async (voiceId) => {
@@ -429,6 +544,7 @@ export function apply(ctx, config, shared) {
       conversation: config.voice?.conversation === true,
       openCopy,
       closeCopy,
+      toChat,
       warn,
     })
     shared.voiceMode = mode

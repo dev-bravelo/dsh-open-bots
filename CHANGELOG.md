@@ -6,6 +6,17 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-08
+
+What a bot did in a request between bots enters the history of its own conversation with the person, and shows
+there as one discreet line. Installed in the everyday Harness at the user's request, before the line was seen
+on the real screen (his decision, against the recommendation to see it first).
+- **Tests:** unit tests (491) and runtime tests on 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (500 in each). The
+  behavior was proven five times in an isolated Harness with the user's Claude plan (Sonnet 5.5).
+- **Stored data:** `registros.json` is new. At the first start, the requests between bots ended in the last
+  24 hours become records, so a bot that worked for another one lately gets them at its next turn.
+- **Back to 0.7.1:** install `.artifacts/dsh-open-bots-0.7.1.tgz`; `registros.json` is then ignored.
+
 ### Added
 
 - **What a bot did in a request between bots enters its own conversation's history** (`outside.js`,

@@ -247,6 +247,26 @@ conversations. Today it cannot, beyond a short reminder:
 
 ### 4.5 Group records: analysis (2026-12-08; the user: "the group must have this mechanism, it feeds the bots' context, but it must not harm their private session; the bots must know when to act in the group and when in private")
 
+**Revised the same day, after the user's second thought ("it is rare to ask in private for something the group
+has; what matters is that the bots can fetch information from the group, in a practical way, when asked in
+private").** The recommendation below (a record pushed into the private chat at each return) is **replaced by a
+pull**: a tool of the private chat that reads the group, used only when the person asks. It answers the same need
+at no cost for the private session while nobody asks, and it keeps "where to act" intact, because reading is not
+acting. P8 to P10 fall away; the record of a group is not built.
+
+- *Today it is not possible in a practical way [observed in `tools.js`]:* from the private chat a bot has the
+  24-hour reminder (3 groups, 6 lines, 300 characters a line) and `bot_group_send`, which only posts. No tool
+  reads or searches a group. The whole thread of each group is in its file (up to 500 lines, `rooms.js`).
+- *The tool (proposal, pending the user's ok):* from the bot's own chat, read a group it is a member of: the
+  latest lines, or the lines that match some words, each with who said it and when, cut and paged. Its
+  description says when to use it (the person asks here about something of the group) and what it is not
+  (speaking in the group stays `bot_group_send`, only at the person's request; what was asked there is answered
+  there). The 24-hour reminder stays as it is: it is what tells the bot that the group exists and has more.
+- *Unproven:* that the model calls the tool by itself when asked in private about the group, instead of
+  answering from the reminder alone; a short proof in the isolated Harness.
+
+The analysis that led here is kept below.
+
 **What exists (0.8.0) [observed in `meeting.js`, `rooms.js`, `tools.js`, `prompt.js`].**
 
 - Each bot has one conversation per group, apart from its own chat with the person. The group conversation gets
@@ -434,12 +454,9 @@ otherwise:
   fallback), and both read each other on every turn (section 4).
 - **Cut-in.** The bot stops at the end of its own sentence to tell a result and never talks over the person.
 
-- **P8 (pending, 2026-12-08).** Group records: one per group per return to private, built when needed
-  (recommended), or one per group conversation (section 4.5).
-- **P9 (pending).** What a group record carries: the person's lines and the bot's own fuller, the other bots'
-  short (recommended), or every line the same.
-- **P10 (pending).** The 24-hour list of group lines in the private chat leaves once the records exist
-  (recommended), keeping only what is running now.
+- **P8 to P10 (group records pushed into the private chat) fell away on 2026-12-08:** the user's second thought
+  replaced them by a tool that reads the group from the private chat when the person asks (section 4.5). The
+  tool waits for his ok.
 
 P6, P7 and the cut-in rule were recommended on 2026-12-08; the user then asked to start the execution by MTs
 without changing them, so they stand as the working decisions until he says otherwise.

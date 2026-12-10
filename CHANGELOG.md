@@ -6,6 +6,25 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-10
+
+On-demand group inspection for bots, asked for by the user so a bot no longer depends only on the short 24-hour
+context snippet (`groupContextFor`) to know which groups it belongs to, who is in them and what was said.
+- **Tests:** unit tests (527) and `check-secrets` clean (114 files).
+- **Review:** structured `/code-review` on the diff (`1f22830`); four edge cases caught and fixed before commit
+  (cross-group search cap listing remaining matching groups, combining-mark-only filters, bare `\r` indentation,
+  and `mensagem`/`busca` feedback on empty groups).
+
+### Added
+
+- **`bot_groups` tool (`meeting.js`, `tools.js`).** Available in a bot's main chat, voice call, work conversation
+  and group conversation, restricted strictly to groups the calling bot is a member of. Lists all of the bot's
+  groups (including idle or empty ones), opens a group's full card (participants with leader/self tags, role,
+  method and description, thread range, read cursor, live activity and other groups), reads recent messages with
+  backward pagination (`antes_de`, `ultimas`), reads any single message in full by `#seq` (`mensagem`), and
+  searches accent-insensitively across one or all of the bot's groups (`busca`), indenting embedded line breaks so
+  no quoted line can masquerade as `[#seq] Usuário:`.
+
 ## [0.9.7] - 2026-12-09
 
 A fix to the pin of 0.9.4, written in the group on the user's order after a bot's conversation in an old group

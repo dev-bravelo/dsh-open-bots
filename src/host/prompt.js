@@ -62,7 +62,10 @@ function prunePins(pins, protectedIds = new Set()) {
   for (const [id] of evictable.slice(0, Math.max(0, pins.size - MAX_PINNED_SESSIONS))) pins.delete(id)
 }
 
-/** Text of the earliest surviving system/message in a live session (e.g. inherited by a fork), if readable. */
+/**
+ * Text of the surviving initial system/message in a live session (from surface.nodes + eventAt, or
+ * the last non-empty system/message in snapshotEvents when only the raw log is available).
+ */
 function initialSystemTextOf(session) {
   if (!session) return ''
   try {
@@ -90,6 +93,27 @@ function initialSystemTextOf(session) {
     return ''
   }
   return ''
+}
+
+/**
+ * Matches a candidate persona section as a complete section inside a rendered system prompt:
+ * the Harness joins sections with "\n\n", whereas a group/work persona appends "\n- WORK_RULE"
+ * inside the same section, so checking the trailing boundary prevents a private-chat pin from
+ * falsely matching an existing group/work conversation.
+ */
+function matchesSection(systemText, candidateText) {
+  if (!candidateText) return false
+  let from = 0
+  while (from <= systemText.length) {
+    const idx = systemText.indexOf(candidateText, from)
+    if (idx === -1) return false
+    const beforeOk = idx === 0 || (idx >= 2 && systemText.startsWith('\n\n', idx - 2))
+    const end = idx + candidateText.length
+    const afterOk = end === systemText.length || systemText.startsWith('\n\n', end)
+    if (beforeOk && afterOk) return true
+    from = idx + 1
+  }
+  return false
 }
 
 export function apply(ctx, config, shared) {
@@ -153,17 +177,20 @@ export function apply(ctx, config, shared) {
     }
   }
 
-  /** Finds a known pin whose text is already present inside a forked session's inherited system/message. */
-  const inheritedPinFor = (agent, bot) => {
+  /**
+   * Finds a known pin whose text is already present as a full section inside a forked session's
+   * inherited system/message. Returns null when this conversation's own current persona already
+   * matches the system/message (e.g. an existing group/work conversation before its first pin),
+   * and picks the longest matching candidate (newest first on ties) instead of preferring main chat.
+   */
+  const inheritedPinFor = (agent, state) => {
     const inheritedSystem = initialSystemTextOf(agent.session)
-    if (!inheritedSystem) return null
-    const mainPin = bot.sessionId && bot.sessionId !== agent.id ? pins.get(bot.sessionId) : null
-    if (mainPin && inheritedSystem.includes(mainPin.text)) return mainPin
+    if (!inheritedSystem || matchesSection(inheritedSystem, state.full)) return null
     const candidates = [...pins.entries()]
-      .filter(([id]) => id !== agent.id && id !== bot.sessionId)
-      .sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0))
+      .filter(([id]) => id !== agent.id)
+      .sort((a, b) => b[1].text.length - a[1].text.length || (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0))
     for (const [, candidate] of candidates) {
-      if (inheritedSystem.includes(candidate.text)) return candidate
+      if (matchesSection(inheritedSystem, candidate.text)) return candidate
     }
     return null
   }
@@ -181,7 +208,7 @@ export function apply(ctx, config, shared) {
     }
     const state = currentState(agent)
     if (!state) return null
-    const inherited = inheritedPinFor(agent, state.bot)
+    const inherited = inheritedPinFor(agent, state)
     const entry = inherited
       ? { text: inherited.text, delta: inherited.delta, diverged: state.full !== inherited.text || inherited.diverged, updatedAt: Date.now() }
       : { text: state.full, delta: state.delta, diverged: false, updatedAt: Date.now() }

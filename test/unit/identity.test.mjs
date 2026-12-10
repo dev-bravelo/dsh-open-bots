@@ -507,3 +507,77 @@ test('pinned prompt survives a restart via prompt-base.json, inherits on forked 
   assert.match(fourth.sections[0].text(), /Você é Oráculo\./)
   await fourth.dispose()
 })
+
+test('existing work/group conversation with a stored system/message and no pin keeps its own WORK_RULE and does not inherit the private chat pin', async () => {
+  const { shared, exec, home, leader, agents } = await setup()
+  const attachPrompt = (targetAgent) => {
+    const sections = []
+    const contexts = []
+    targetAgent.ctx.systemPrompt = {
+      section: (entry) => (sections.push(entry), () => {}),
+      context: (entry) => (contexts.push(entry), () => {}),
+    }
+    return { sections, contexts }
+  }
+  const main = attachPrompt(agents.get(leader.sessionId))
+  const cleanups = []
+  prompt.apply({ effect: (execute) => cleanups.push(execute()), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+
+  // Private chat speaks first and gets pinned in prompt-base.json.
+  const mainText = main.sections[0].text()
+  assert.doesNotMatch(mainText, /quem fala com você aqui/)
+
+  // An existing group/work conversation already has its own system/message (which contains mainText as a prefix + WORK_RULE),
+  // and has no entry in prompt-base.json yet.
+  const groupText = buildPersona({ bot: shared.roster.get(leader.id), work: true })
+  assert.ok(groupText.includes(mainText), 'precondition: private-chat text is a substring of group text')
+  assert.ok(groupText.endsWith(`\n- ${WORK_RULE}`))
+
+  const groupAgent = fakeAgent('session-group-existing')
+  groupAgent.session = {
+    id: 'session-group-existing',
+    header: { cwd: botPaths(home, leader.id).work },
+    surface: { nodes: [8] },
+    eventAt: (seq) => (seq === 8 ? { type: 'system/message', data: { message: { content: [{ type: 'text', text: `Prefix\n\n${groupText}\n\nSuffix` }] } } } : undefined),
+  }
+  const group = attachPrompt(groupAgent)
+  const origBySession = shared.roster.bySession
+  const origIsWork = shared.roster.isWork
+  shared.roster.bySession = (sessionId) => (sessionId.startsWith('session-group-') ? shared.roster.get(leader.id) : origBySession(sessionId))
+  shared.roster.isWork = (sessionId) => sessionId.startsWith('session-group-') || origIsWork(sessionId)
+  shared.scopes.attach(groupAgent)
+
+  assert.equal(group.sections[0].text(), groupText, 'keeps its own group persona with WORK_RULE instead of inheriting private chat')
+  assert.equal(group.contexts.find((e) => e.name === prompt.PERSONA_UPDATE_CONTEXT).text(), '', 'emits no false change notice')
+
+  // Even when the bot's persona was edited in the private chat before an unpinned existing group speaks,
+  // the group must still not inherit the private-chat pin (missing WORK_RULE) as a prefix match.
+  await tools.botProfileUpdate(shared).execute({ novo: 'Fala direto ao ponto.' }, exec)
+  const groupEditedAgent = fakeAgent('session-group-existing-2')
+  groupEditedAgent.session = {
+    id: 'session-group-existing-2',
+    header: { cwd: botPaths(home, leader.id).work },
+    surface: { nodes: [8] },
+    eventAt: (seq) => (seq === 8 ? { type: 'system/message', data: { message: { content: [{ type: 'text', text: `Prefix\n\n${groupText}\n\nSuffix` }] } } } : undefined),
+  }
+  const group2 = attachPrompt(groupEditedAgent)
+  shared.scopes.attach(groupEditedAgent)
+  assert.ok(group2.sections[0].text().endsWith(`\n- ${WORK_RULE}`), 'never strips WORK_RULE by matching the private-chat pin as a prefix')
+
+  // When a forked group conversation exists and both private-chat and group pins are known, the longer (group) pin wins.
+  const forkedGroup = fakeAgent('session-group-fork')
+  forkedGroup.session = {
+    id: 'session-group-fork',
+    header: { cwd: botPaths(home, leader.id).work },
+    surface: { nodes: [8] },
+    eventAt: (seq) => (seq === 8 ? { type: 'system/message', data: { message: { content: [{ type: 'text', text: `Prefix\n\n${groupText}\n\nSuffix` }] } } } : undefined),
+  }
+  const groupFork = attachPrompt(forkedGroup)
+  shared.scopes.attach(forkedGroup)
+  assert.equal(groupFork.sections[0].text(), groupText, 'inherits the matching group pin (longest full-section match)')
+  assert.match(groupFork.contexts.find((e) => e.name === prompt.PERSONA_UPDATE_CONTEXT).text(), /Fala direto ao ponto\./)
+
+  shared.roster.bySession = origBySession
+  shared.roster.isWork = origIsWork
+  for (const dispose of cleanups) await dispose?.()
+})

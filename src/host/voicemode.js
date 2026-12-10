@@ -32,14 +32,19 @@ export const name = 'voiceMode'
 export const inject = ['credentials', 'sessionController', 'agents']
 
 /**
- * The mode's instructions go in the system prompt, at the end (after the persona suffix, 10200), and
- * apply on every turn while the mode lasts. As context (up to 0.0.10), they went in once, as an
- * ordinary message in the middle of the history, and lost force: a bot only used the emotion tags
- * after the user reminded it (2026-11-01). Turning the mode on and off changes the system prompt; on
- * a route that does not update the history, that costs one turn of cache (measured with the persona).
+ * The mode's instructions go as a dynamic context right before the turn line (325, before 330),
+ * never in a systemPrompt.section: turning voice mode on or off (in the chat or in a forked voice
+ * conversation) would otherwise replace the initial system/message (node 0), breaking prompt caching
+ * and invalidating Anthropic thinking block signatures on routes without block_binding (2026-12-09).
+ * For voices with delivery marks, VOICE_TURN_CONTEXT (330) changes on every spoken turn so
+ * RuntimeContextProjection re-emits the combined snapshot (including these instructions) right next
+ * to the user's latest words; for voices without marks, the instructions enter when the mode starts
+ * without rewriting node 0.
  */
 export const VOICE_SECTION = 'open-bots:modo-voz'
-export const VOICE_SECTION_ORDER = 10300
+export const VOICE_CONTEXT_ORDER = 325
+/** Shown once the mode is turned off in a conversation that had it on, so the bot returns to normal text. */
+export const VOICE_OFF_NOTICE = 'Modo voz encerrado: a partir daqui, responda normalmente por texto.'
 
 /**
  * The line of each turn in the live mode, with the turn's dynamic contexts (after the memory, the work and the
@@ -791,14 +796,22 @@ export function apply(ctx, config, shared) {
       warn,
     })
     shared.voiceMode = mode
-    // The instructions go only in bot conversations, and only with the mode on (empty, the section disappears).
-    // So does the line of each turn, which recalls the marks the bot used in its last spoken replies.
+    // The instructions go as dynamic contexts only in bot conversations, never mutating the initial system
+    // message. The turn line (order 330) changes on every spoken reply so the combined snapshot stays fresh.
     const offScopes = shared.scopes.use((agent) => {
-      const offSection = agent.ctx.systemPrompt.section({
+      let hadVoice = false
+      const offVoice = agent.ctx.systemPrompt.context({
         name: VOICE_SECTION,
-        order: VOICE_SECTION_ORDER,
+        order: VOICE_CONTEXT_ORDER,
         interpolate: false,
-        text: () => mode.contextFor(agent.id),
+        text: () => {
+          const text = mode.contextFor(agent.id)
+          if (text) {
+            hadVoice = true
+            return text
+          }
+          return hadVoice ? VOICE_OFF_NOTICE : ''
+        },
       })
       const offTurn = agent.ctx.systemPrompt.context({
         name: VOICE_TURN_CONTEXT,
@@ -823,7 +836,7 @@ export function apply(ctx, config, shared) {
         else if (event?.type === 'approval/decided') mode.approvalDecided(agent.id, event.data?.id)
       })
       return () => {
-        offSection()
+        offVoice()
         offTurn()
         offReply?.()
       }

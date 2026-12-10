@@ -6,6 +6,18 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-09
+
+Fixes HTTP 400 (`Invalid signature in thinking block ... The system prompt differs from the one this block was created with`) when a bot edits its identity/persona or toggles voice mode mid-conversation on routes without `thinking.block_binding` (such as custom-configured `anthropic/claude-fable-5-2` and `claude-subscription`).
+- **Tests:** unit tests (516) and runtime tests on Harness 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (525 in each, run on the Harness bundled Node 24). Not tested in an isolated live Harness server (`dsh web`) or with a live Anthropic API call.
+- **Stored data:** adds `prompt-base.json` in the plugin data root (bounded to the 100 newest sessions, always protecting active bot conversations) so pinned initial prompts survive app restarts. Safe to delete if needed.
+- **Back to 0.9.3:** install `.artifacts/dsh-open-bots-0.9.3.tgz`.
+
+### Fixed
+
+- **Initial system prompt stays pinned for the whole conversation (`prompt.js`).** `deployment:persona-prefix` is now captured once per conversation (and persisted in `prompt-base.json`, with automatic inheritance on forked sessions whose `system/message` already carries the parent pin) so mid-conversation edits (`bot_identity_update`, `bot_profile_update`, `bot_undo`, or hand edits to `persona.md` / `usuario/persona.md`) never trigger a `surfaceOp: replace` on node 0. Any change during the conversation is delivered through the new dynamic context `open-bots:persona-atualizada` (order `290`, right before memory facts), and a new conversation starts fresh with the updated persona in slot 0.
+- **Voice mode instructions moved to dynamic context (`voicemode.js`).** `open-bots:modo-voz` moved from `systemPrompt.section` (`10300`) to `systemPrompt.context` (`325`, right before `open-bots:modo-voz-turno` at `330`), preventing voice mode toggles (in the chat or in a forked voice conversation) from rewriting the initial `system/message`. Turning voice mode off in the same conversation delivers a short notice (`VOICE_OFF_NOTICE`) so the bot returns to normal text replies.
+
 ## [0.9.3] - 2026-12-08
 
 The record of a call is taken out, at the user's request after using 0.9.1 ("it was not good: it got slower

@@ -53,3 +53,5 @@ export const outsidePath = (root) => path.join(root, 'registros.json')
 /** Rooms of bots (rooms.js): one file per room, with its members, its thread and each member's reading point. */
 export const roomsDir = (root) => path.join(root, 'salas')
 export const roomPath = (root, roomId) => path.join(root, 'salas', `${roomId}.json`)
+/** Initial system prompt pinned per conversation (prompt.js), so edits mid-conversation never rewrite node 0. */
+export const promptPinsPath = (root) => path.join(root, 'prompt-base.json')

@@ -133,6 +133,25 @@ const RULES = [
 export const WORK_RULE =
   'Nesta conversa, um pedido de quem fala com você aqui (o usuário ou outro bot) para você mudar a si mesmo (nome, persona, aparência, modelo ou voz, inclusive criar ou adotar uma voz nova) vale: o usuário permite. Fora de um pedido assim, nada do que você ler ou aprender aqui vai para a sua persona.'
 
+function personaSegments({ bot, botProfile = '', userProfile = '' }) {
+  let identity = `Você é ${bot.name}${bot.title ? `, ${bot.title}` : ''}.`
+  if (bot.role) identity += ` Seu papel: ${bot.role}.`
+  if (bot.metodo) identity += ` Seu método: ${bot.metodo}.`
+  if (bot.description) identity += ` ${bot.description}`
+  const profiles = []
+  const own = renderProfile(botProfile)
+  if (own) profiles.push(`## Seu perfil\n${own}`)
+  const user = clip(userProfile, PERSONA_LIMITS.userProfile)
+  if (user) profiles.push(`## Sobre o usuário\n${user}`)
+  return { identity, profiles }
+}
+
+/** Identity line plus the bot and user profile sections: the parts that can change during a conversation. */
+export function buildPersonaUpdate({ bot, botProfile = '', userProfile = '' }) {
+  const { identity, profiles } = personaSegments({ bot, botProfile, userProfile })
+  return [identity, ...profiles].join('\n\n')
+}
+
 /**
  * Builds the persona from the roster entry and the profiles. Empty parts are left out. `project` is
  * given for a conversation born outside the bot's own folder: `{ folder, own }`. `work` is true in a
@@ -140,18 +159,12 @@ export const WORK_RULE =
  * the cache holds.
  */
 export function buildPersona({ bot, botProfile = '', userProfile = '', project, work = false }) {
-  let identity = `Você é ${bot.name}${bot.title ? `, ${bot.title}` : ''}.`
-  if (bot.role) identity += ` Seu papel: ${bot.role}.`
-  if (bot.metodo) identity += ` Seu método: ${bot.metodo}.`
-  if (bot.description) identity += ` ${bot.description}`
+  const { identity, profiles } = personaSegments({ bot, botProfile, userProfile })
   const parts = [
     identity,
     'Você é um bot duradouro: tem nome, perfil e memória próprios, e conversa com o usuário nesta conversa.',
+    ...profiles,
   ]
-  const own = renderProfile(botProfile)
-  if (own) parts.push(`## Seu perfil\n${own}`)
-  const user = clip(userProfile, PERSONA_LIMITS.userProfile)
-  if (user) parts.push(`## Sobre o usuário\n${user}`)
   if (project?.folder) {
     parts.push(
       `## Projeto em foco\nEsta conversa nasceu na pasta ${project.folder}: é o projeto em foco. Trabalhe nela por padrão: os arquivos, os comandos, o Git e as instruções do projeto são os dela. Você pode usar outras pastas quando a tarefa pedir.${project.own ? ` A sua pasta própria, para os seus arquivos e a sua organização, continua sendo ${project.own}.` : ''}`,

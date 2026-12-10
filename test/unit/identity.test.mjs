@@ -1,18 +1,18 @@
 // Dynamic identity: persona built from the roster and the profiles, a hand edit counting from the
 // next step, changes through the tools with history, and undo.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { createFiles, parseHistory } from '../../src/host/files.js'
 import { createIdentity } from '../../src/host/identity.js'
-import { buildPersona, formatPersona, hasPartTitle, parsePersona, PERSONA_LIMITS, PERSONA_PARTS, personaOverLimit, WORK_RULE } from '../../src/host/persona.js'
+import { buildPersona, buildPersonaUpdate, formatPersona, hasPartTitle, parsePersona, PERSONA_LIMITS, PERSONA_PARTS, personaOverLimit, WORK_RULE } from '../../src/host/persona.js'
 import * as prompt from '../../src/host/prompt.js'
 import * as roster from '../../src/host/roster.js'
 import * as tools from '../../src/host/tools.js'
-import { botPaths, userPersonaPath } from '../../src/shared/paths.js'
-import { harness, settle, sharedFor } from '../fakes.mjs'
+import { botPaths, promptPinsPath, userPersonaPath } from '../../src/shared/paths.js'
+import { fakeAgent, harness, settle, sharedFor } from '../fakes.mjs'
 
 const roots = []
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })))
@@ -62,45 +62,74 @@ test('the memory rule states the three decisions, with examples of saving and no
   assert.doesNotMatch(text, /camada "perfil" só para regras/, 'a rule is persona, not a fact')
 })
 
-test('the persona goes only in the bot conversation, with no interpolation, and a hand edit counts from the next step', async () => {
+test('the persona goes only in the bot conversation, pinned in section 0, and mid-conversation hand edits go through context', async () => {
   const { shared, home, leader, agents } = await setup()
-  const sections = []
-  const agent = agents.get(leader.sessionId)
-  agent.ctx.systemPrompt = {
-    section: (entry) => (sections.push(entry), () => sections.splice(sections.indexOf(entry), 1)),
-    context: () => () => {},
+  const attachPrompt = (agent) => {
+    const sections = []
+    const contexts = []
+    agent.ctx.systemPrompt = {
+      section: (entry) => (sections.push(entry), () => sections.splice(sections.indexOf(entry), 1)),
+      context: (entry) => (contexts.push(entry), () => contexts.splice(contexts.indexOf(entry), 1)),
+    }
+    return { sections, contexts }
   }
-  prompt.apply({ effect: (execute) => execute(), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
-  assert.equal(sections.length, 1)
-  assert.equal(sections[0].name, 'deployment:persona-prefix')
-  assert.equal(sections[0].order, 0)
-  assert.equal(sections[0].interpolate, false)
-  assert.match(sections[0].text(), /^Você é Assistente\./)
+  const first = attachPrompt(agents.get(leader.sessionId))
+  const cleanups = []
+  prompt.apply({ effect: (execute) => cleanups.push(execute()), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  assert.equal(first.sections.length, 1)
+  assert.equal(first.sections[0].name, 'deployment:persona-prefix')
+  assert.equal(first.sections[0].order, 0)
+  assert.equal(first.sections[0].interpolate, false)
+  const update = first.contexts.find((entry) => entry.name === prompt.PERSONA_UPDATE_CONTEXT)
+  assert.ok(update, 'registers mid-conversation persona update context')
+  assert.equal(update.order, prompt.PERSONA_UPDATE_CONTEXT_ORDER)
+  assert.equal(update.interpolate, false)
 
-  // Before the 0.0.20 migration separates the persona, the old profile applies: the first turn is not left without identity.
+  const initialText = first.sections[0].text()
+  assert.match(initialText, /^Você é Assistente\./)
+  assert.equal(update.text(), '', 'empty while nothing changed')
+
+  // Before the 0.0.20 migration separates the persona, the old profile applies from the next step through context
+  // without mutating the initial system section.
   const legacy = botPaths(home, leader.id).profile
   mkdirSync(path.dirname(legacy), { recursive: true })
   writeFileSync(legacy, 'Perfil antigo: fala manso.')
-  assert.match(sections[0].text(), /Perfil antigo: fala manso\./)
+  assert.equal(first.sections[0].text(), initialText, 'section 0 stays pinned')
+  assert.match(update.text(), /Perfil antigo: fala manso\./)
+  assert.doesNotMatch(update.text(), /## Regras/, 'update carries identity and profile without repeating fixed rules')
 
   const profile = botPaths(home, leader.id).persona
   mkdirSync(path.dirname(profile), { recursive: true })
   writeFileSync(profile, 'Responde com {{chaves}} e sem rodeios.')
-  assert.match(sections[0].text(), /Responde com \{\{chaves\}\} e sem rodeios\./)
+  assert.equal(first.sections[0].text(), initialText)
+  assert.match(update.text(), /Responde com \{\{chaves\}\} e sem rodeios\./)
   writeFileSync(profile, 'Responde em versos!')
   utimesSync(profile, new Date(), new Date(Date.now() + 5000))
-  assert.match(sections[0].text(), /Responde em versos!/)
+  assert.equal(first.sections[0].text(), initialText)
+  assert.match(update.text(), /Responde em versos!/)
 
   mkdirSync(path.dirname(userPersonaPath(home)), { recursive: true })
   writeFileSync(userPersonaPath(home), 'Mora em Curitiba.')
-  assert.match(sections[0].text(), /## Sobre o usuário\nMora em Curitiba\./)
+  assert.equal(first.sections[0].text(), initialText)
+  assert.match(update.text(), /## Sobre o usuário\nMora em Curitiba\./)
 
-  // A work or group conversation also gets the rule on changing itself there (2026-12-02); its own does not.
-  assert.doesNotMatch(sections[0].text(), /quem fala com você aqui/)
+  // A new conversation of the same bot starts with the updated persona directly in section 0 and an empty update context.
+  const workAgent = fakeAgent('session-work-1')
+  const second = attachPrompt(workAgent)
   const isWork = shared.roster.isWork
-  shared.roster.isWork = (sessionId) => sessionId === leader.sessionId
-  assert.ok(sections[0].text().endsWith(`\n- ${WORK_RULE}`), 'the last rule, in a work conversation')
+  const bySession = shared.roster.bySession
+  shared.roster.isWork = (sessionId) => sessionId === 'session-work-1'
+  shared.roster.bySession = (sessionId) => (sessionId === 'session-work-1' ? shared.roster.get(leader.id) : bySession(sessionId))
+  shared.scopes.attach(workAgent)
+  const workText = second.sections[0].text()
+  assert.match(workText, /Responde em versos!/)
+  assert.match(workText, /## Sobre o usuário\nMora em Curitiba\./)
+  assert.ok(workText.endsWith(`\n- ${WORK_RULE}`), 'the last rule, in a work conversation')
+  assert.doesNotMatch(initialText, /quem fala com você aqui/)
+  assert.equal(second.contexts.find((entry) => entry.name === prompt.PERSONA_UPDATE_CONTEXT).text(), '')
   shared.roster.isWork = isWork
+  shared.roster.bySession = bySession
+  for (const dispose of cleanups) await dispose?.()
 })
 
 test("the work rule: another bot's request may change the bot; nothing else read there goes to the persona", () => {
@@ -198,13 +227,22 @@ test('project in focus: a conversation born outside the bot\'s own folder tells 
   const sections = []
   const agent = agents.get(leader.sessionId)
   agent.ctx.systemPrompt = { section: (entry) => (sections.push(entry), () => {}), context: () => () => {} }
-  prompt.apply({ effect: (execute) => execute(), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  const cleanups = []
+  prompt.apply({ effect: (execute) => cleanups.push(execute()), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
   assert.equal(agent.session.header.cwd, botPaths(home, leader.id).work)
   assert.doesNotMatch(sections[0].text(), /Projeto em foco/)
   const project = path.join(os.tmpdir(), 'um-projeto')
-  agent.session.header = { cwd: project }
-  assert.ok(sections[0].text().includes(`## Projeto em foco\nEsta conversa nasceu na pasta ${project}: é o projeto em foco`))
-  assert.ok(sections[0].text().includes(`continua sendo ${botPaths(home, leader.id).work}.`))
+  const projectAgent = fakeAgent('session-project-1')
+  projectAgent.session.header = { cwd: project }
+  const projectSections = []
+  projectAgent.ctx.systemPrompt = { section: (entry) => (projectSections.push(entry), () => {}), context: () => () => {} }
+  const origBySession = shared.roster.bySession
+  shared.roster.bySession = (sessionId) => (sessionId === 'session-project-1' ? shared.roster.get(leader.id) : origBySession(sessionId))
+  shared.scopes.attach(projectAgent)
+  assert.ok(projectSections[0].text().includes(`## Projeto em foco\nEsta conversa nasceu na pasta ${project}: é o projeto em foco`))
+  assert.ok(projectSections[0].text().includes(`continua sendo ${botPaths(home, leader.id).work}.`))
+  shared.roster.bySession = origBySession
+  for (const dispose of cleanups) await dispose?.()
 })
 test('persona parts: a persona without the titles is free text, and its prompt is the same as before', () => {
   // A bot written before the parts existed: other titles are text, not parts.
@@ -350,4 +388,122 @@ test('voice: the switch goes to the roster and the history, and undo brings back
 test('the tools refuse a conversation that does not belong to a bot', async () => {
   const { shared } = await setup()
   await assert.rejects(tools.botUndo(shared).execute({}, { agent: { id: 'session-comum' } }), /não é de um bot/)
+})
+
+test('mid-conversation identity, profile and undo updates keep section 0 frozen and report restoration via context', async () => {
+  const { shared, exec, home, leader, agents } = await setup()
+  const sections = []
+  const contexts = []
+  const agent = agents.get(leader.sessionId)
+  agent.ctx.systemPrompt = {
+    section: (entry) => (sections.push(entry), () => {}),
+    context: (entry) => (contexts.push(entry), () => {}),
+  }
+  const cleanups = []
+  prompt.apply({ effect: (execute) => cleanups.push(execute()), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  const update = contexts.find((entry) => entry.name === prompt.PERSONA_UPDATE_CONTEXT)
+
+  const initial = sections[0].text()
+  assert.equal(update.text(), '')
+
+  await tools.botIdentityUpdate(shared).execute({ name: 'Fable Oráculo', title: 'oráculo', role: 'conselheiro' }, exec)
+  await tools.botProfileUpdate(shared).execute({ novo: '## Quem eu sou\nDecide rápido e sem rodeios.' }, exec)
+
+  assert.equal(sections[0].text(), initial, 'initial system section never changes after tool edits')
+  const updated = update.text()
+  assert.match(updated, /Sua identidade ou perfil mudou durante esta conversa/)
+  assert.match(updated, /Você é Fable Oráculo, oráculo\. Seu papel: conselheiro\./)
+  assert.match(updated, /Decide rápido e sem rodeios\./)
+  assert.doesNotMatch(updated, /## Regras/)
+
+  // Undoing both edits restores the initial persona and tells the model through context.
+  await tools.botUndo(shared).execute({}, exec)
+  await tools.botUndo(shared).execute({}, exec)
+  assert.equal(sections[0].text(), initial)
+  const restored = update.text()
+  assert.match(restored, /voltaram à versão do início desta conversa/)
+  assert.match(restored, /Você é Assistente\./)
+  assert.equal(buildPersonaUpdate({ bot: shared.roster.get(leader.id) }), 'Você é Assistente.')
+
+  for (const dispose of cleanups) await dispose?.()
+})
+
+test('pinned prompt survives a restart via prompt-base.json, inherits on forked sessions, prunes old pins and survives corruption', async () => {
+  const { shared, exec, home, leader, agents } = await setup()
+  const mountPrompt = (targetAgent) => {
+    const sections = []
+    const contexts = []
+    targetAgent.ctx.systemPrompt = {
+      section: (entry) => (sections.push(entry), () => {}),
+      context: (entry) => (contexts.push(entry), () => {}),
+    }
+    const cleanups = []
+    prompt.apply({ effect: (execute) => cleanups.push(execute()), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+    return { sections, contexts, dispose: async () => { for (const fn of cleanups) await fn?.() } }
+  }
+
+  // First run: pin initial persona, then mutate persona mid-conversation and shut down.
+  const agent = agents.get(leader.sessionId)
+  const first = mountPrompt(agent)
+  const initial = first.sections[0].text()
+  await tools.botIdentityUpdate(shared).execute({ name: 'Oráculo' }, exec)
+  await tools.botProfileUpdate(shared).execute({ novo: 'Fala na lata.' }, exec)
+  assert.match(first.contexts.find((e) => e.name === prompt.PERSONA_UPDATE_CONTEXT).text(), /Fala na lata\./)
+  await first.dispose()
+
+  // Second run (simulated restart): section 0 still returns the persisted initial text and context delivers the edit.
+  const second = mountPrompt(agent)
+  assert.equal(second.sections[0].text(), initial, 'persisted pin prevents system prompt rewrite after restart')
+  assert.match(second.contexts.find((e) => e.name === prompt.PERSONA_UPDATE_CONTEXT).text(), /Você é Oráculo\./)
+  assert.match(second.contexts.find((e) => e.name === prompt.PERSONA_UPDATE_CONTEXT).text(), /Fala na lata\./)
+
+  // Forked session (e.g. voice conversation copy): inherits the main session pin when its system/message carries it.
+  const forked = fakeAgent('session-fork-1')
+  forked.session = {
+    id: 'session-fork-1',
+    surface: { nodes: [8] },
+    eventAt: (seq) => (seq === 8 ? { type: 'system/message', data: { message: { content: [{ type: 'text', text: `Prefix\n\n${initial}\n\nSuffix` }] } } } : undefined),
+  }
+  const forkSections = []
+  const forkContexts = []
+  forked.ctx.systemPrompt = {
+    section: (entry) => (forkSections.push(entry), () => {}),
+    context: (entry) => (forkContexts.push(entry), () => {}),
+  }
+  const origBySession = shared.roster.bySession
+  shared.roster.bySession = (sessionId) => (sessionId === 'session-fork-1' ? shared.roster.get(leader.id) : origBySession(sessionId))
+  shared.scopes.attach(forked)
+  assert.equal(forkSections[0].text(), initial, 'forked session inherits the main session pin')
+  assert.match(forkContexts.find((e) => e.name === prompt.PERSONA_UPDATE_CONTEXT).text(), /Fala na lata\./)
+  shared.roster.bySession = origBySession
+  await second.dispose()
+
+  // LRU pruning keeps at most MAX_PINNED_SESSIONS entries and never evicts a bot's active conversation.
+  const pinsFile = promptPinsPath(home)
+  const many = {
+    [leader.sessionId]: { text: initial, delta: 'Você é Assistente.', diverged: true, updatedAt: 0 },
+  }
+  for (let i = 0; i < prompt.MAX_PINNED_SESSIONS + 5; i++) {
+    many[`old-${i}`] = { text: `old ${i}`, delta: `old ${i}`, diverged: false, updatedAt: i + 1 }
+  }
+  writeFileSync(pinsFile, JSON.stringify({ version: 1, sessions: many }))
+  const fresh = fakeAgent('session-prune-check')
+  const origBy = shared.roster.bySession
+  shared.roster.bySession = (sessionId) => (sessionId === 'session-prune-check' ? shared.roster.get(leader.id) : origBy(sessionId))
+  const third = mountPrompt(fresh)
+  shared.scopes.attach(fresh)
+  third.sections[0].text()
+  await third.dispose()
+  shared.roster.bySession = origBy
+  const saved = JSON.parse(readFileSync(pinsFile, 'utf8'))
+  assert.equal(Object.keys(saved.sessions).length, prompt.MAX_PINNED_SESSIONS)
+  assert.ok(saved.sessions['session-prune-check'], 'newest session is kept')
+  assert.ok(saved.sessions[leader.sessionId], 'active bot conversation is protected from LRU eviction')
+  assert.equal(saved.sessions['old-0'], undefined, 'oldest inactive entries are evicted')
+
+  // Corrupted prompt-base.json never crashes a turn.
+  writeFileSync(pinsFile, '{ not valid json')
+  const fourth = mountPrompt(agent)
+  assert.match(fourth.sections[0].text(), /Você é Oráculo\./)
+  await fourth.dispose()
 })

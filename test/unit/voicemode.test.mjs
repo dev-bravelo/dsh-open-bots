@@ -8,7 +8,7 @@ import { voiceEntries } from '../../src/host/voice.js'
 import { DELIVERY } from '../../src/host/delivery.js'
 import { VOICE_HEADER, VOICE_RESULT_HEADER, lastAsker } from '../../src/host/said.js'
 import { botMainSend, spokeThisTurn, withoutWorkTools } from '../../src/host/tools.js'
-import { HANDOVER_LIMIT, HANDOVER_LINES, RECENT_MARKS, RECENT_REPLIES, callLines, conclusionsOf, createVoiceMode, finishedJobs, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
+import { HANDOVER_LIMIT, HANDOVER_LINES, RECENT_MARKS, RECENT_REPLIES, VOICE_CONTEXT_ORDER, VOICE_OFF_NOTICE, callLines, conclusionsOf, createVoiceMode, finishedJobs, marksOf, turnLine, voicePrompt } from '../../src/host/voicemode.js'
 
 const TAGS = DELIVERY['audio-tags']
 
@@ -274,7 +274,7 @@ test('reasoning lowered by 0.0.8: goes back to the bot reasoning (or the default
   assert.deepEqual(pinned, ['b1'])
 })
 
-test('the mode instructions go in the system prompt, at the end, and only in bot conversations with the mode on', async () => {
+test('the mode instructions go as a dynamic context (never mutating the system section), only in bot conversations with the mode on, and report exit when turned off', async () => {
   const { apply } = await import('../../src/host/voicemode.js')
   const registered = []
   const { shared } = fakeShared()
@@ -287,16 +287,22 @@ test('the mode instructions go in the system prompt, at the end, and only in bot
   const effects = []
   const config = { voice: { delivery: { intensity: 'rich', extra: { timidez: '[timid, hesitant]' } } } }
   apply({ credentials: { resolve: async () => ({ value: 'sk_teste' }) }, effect: (run) => effects.push(run()) }, config, shared)
-  // The direction is a section (as a fixed context, the rule went in once and lost force); the line of the
-  // turn is a context, new on every voice turn.
-  assert.deepEqual(registered.map(([kind, entry]) => [kind, entry.name, entry.order]), [['section', 'open-bots:modo-voz', 10300], ['context', 'open-bots:modo-voz-turno', 330]])
-  const [[, section], [, turn]] = registered
-  assert.equal(section.text(), '')
+  // Both voice entries are dynamic contexts so turning voice mode on/off never replaces system/message node 0;
+  // the turn line changes on every spoken reply so the combined context snapshot stays fresh near the user's words.
+  assert.deepEqual(
+    registered.map(([kind, entry]) => [kind, entry.name, entry.order]),
+    [
+      ['context', 'open-bots:modo-voz', VOICE_CONTEXT_ORDER],
+      ['context', 'open-bots:modo-voz-turno', 330],
+    ],
+  )
+  const [[, voice], [, turn]] = registered
+  assert.equal(voice.text(), '')
   assert.equal(turn.text(), '')
   await shared.voiceMode.start('s1')
-  assert.match(section.text(), /^Você está numa conversa por voz, ao vivo\./)
-  assert.match(section.text(), /timidez → \[timid, hesitant\]/, 'the configuration path reaches the prompt')
-  assert.match(section.text(), /cada oração que muda de tom/, 'the configuration intensity too')
+  assert.match(voice.text(), /^Você está numa conversa por voz, ao vivo\./)
+  assert.match(voice.text(), /timidez → \[timid, hesitant\]/, 'the configuration path reaches the prompt')
+  assert.match(voice.text(), /cada oração que muda de tom/, 'the configuration intensity too')
   assert.equal(turn.text(), 'Modo voz, fala 1: esta resposta será falada. Abra com a entrega que ela pede.')
   // The bot's replies reach the line through the conversation's events; another conversation's do not.
   const [[eventName, onEvent]] = listeners
@@ -310,7 +316,7 @@ test('the mode instructions go in the system prompt, at the end, and only in bot
   reply('s1', '[warm, a little amused] De novo assim.')
   assert.notEqual(turn.text(), second, 'the line changes on every turn, even when the marks repeat, so the Harness sends it again')
   await shared.voiceMode.stop('s1')
-  assert.equal(section.text(), '')
+  assert.equal(voice.text(), VOICE_OFF_NOTICE, 'tells the model voice mode ended instead of rewriting section 0')
   assert.equal(turn.text(), '')
   for (const dispose of effects) await dispose()
 })

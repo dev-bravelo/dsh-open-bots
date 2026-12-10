@@ -1,15 +1,23 @@
 // Persona and prompt: in each bot conversation, the persona goes in the official
-// deployment:persona-prefix slot (order 0) and a dynamic context carries the memory updates.
+// deployment:persona-prefix slot (order 0) and is pinned for the life of that conversation so
+// mid-conversation identity or profile edits never replace the initial system message (which breaks
+// prompt caching and invalidates Anthropic thinking block signatures on routes without
+// block_binding). Any change during the conversation is delivered through a dynamic context right
+// before the memory context, and a new conversation starts fresh with the updated persona in slot 0.
 // Both are registered in the scope of the bot's conversation, through the scope registry, and never
 // globally. User text goes in without interpolation: a "{{" in the profile must not break the prompt.
-import { botPaths, dataRoot, samePath, userPersonaPath, userProfilePath } from '../shared/paths.js'
+import { readFileSync } from 'node:fs'
+import { botPaths, dataRoot, promptPinsPath, samePath, userPersonaPath, userProfilePath } from '../shared/paths.js'
 import { createFiles } from './files.js'
-import { buildPersona } from './persona.js'
+import { buildPersona, buildPersonaUpdate } from './persona.js'
 
 export const name = 'prompt'
 export const inject = ['agents', 'systemPrompt']
 
 export const PERSONA_SECTION = 'deployment:persona-prefix'
+/** Mid-conversation identity or persona updates, right before the memory facts (300). */
+export const PERSONA_UPDATE_CONTEXT = 'open-bots:persona-atualizada'
+export const PERSONA_UPDATE_CONTEXT_ORDER = 290
 export const MEMORY_CONTEXT = 'open-bots:memoria'
 /** After the Harness's own contexts (100 to 210). */
 export const MEMORY_CONTEXT_ORDER = 300
@@ -19,18 +27,116 @@ export const WORK_CONTEXT_ORDER = 310
 /** What went on in the bot's groups, in its own conversations (meeting.js groupContextFor). */
 export const GROUP_CONTEXT = 'open-bots:grupos'
 export const GROUP_CONTEXT_ORDER = 320
+/** Bounded LRU of pinned session prompts persisted across app restarts. */
+export const MAX_PINNED_SESSIONS = 100
+
+/** Reads the persisted pin map; missing or corrupted files start empty and never break a turn. */
+function loadPins(file) {
+  const map = new Map()
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return map
+  }
+  const entries = parsed?.sessions
+  if (!entries || typeof entries !== 'object') return map
+  for (const [sessionId, item] of Object.entries(entries)) {
+    if (typeof item?.text !== 'string' || !item.text) continue
+    map.set(sessionId, {
+      text: item.text,
+      delta: typeof item.delta === 'string' ? item.delta : '',
+      diverged: Boolean(item.diverged),
+      updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+    })
+  }
+  return map
+}
+
+/** Keeps at most MAX_PINNED_SESSIONS entries, never evicting a bot's current active conversation. */
+function prunePins(pins, protectedIds = new Set()) {
+  if (pins.size <= MAX_PINNED_SESSIONS) return
+  const evictable = [...pins.entries()]
+    .filter(([id]) => !protectedIds.has(id))
+    .sort((a, b) => (a[1].updatedAt ?? 0) - (b[1].updatedAt ?? 0))
+  for (const [id] of evictable.slice(0, Math.max(0, pins.size - MAX_PINNED_SESSIONS))) pins.delete(id)
+}
+
+/** Text of the earliest surviving system/message in a live session (e.g. inherited by a fork), if readable. */
+function initialSystemTextOf(session) {
+  if (!session) return ''
+  try {
+    if (Array.isArray(session.surface?.nodes) && typeof session.eventAt === 'function') {
+      for (const seq of session.surface.nodes) {
+        const event = session.eventAt(seq)
+        if (event?.type !== 'system/message') continue
+        const blocks = event.data?.message?.content ?? []
+        const text = blocks.map((block) => (block?.type === 'text' ? block.text : '')).join('')
+        if (text) return text
+      }
+      return ''
+    }
+    if (typeof session.snapshotEvents === 'function') {
+      let latest = ''
+      for (const event of session.snapshotEvents()) {
+        if (event?.type !== 'system/message') continue
+        const blocks = event.data?.message?.content ?? []
+        const text = blocks.map((block) => (block?.type === 'text' ? block.text : '')).join('')
+        if (text) latest = text
+      }
+      return latest
+    }
+  } catch {
+    return ''
+  }
+  return ''
+}
 
 export function apply(ctx, config, shared) {
   const root = dataRoot(config)
   const files = shared.files ?? createFiles()
+  const pinsFile = promptPinsPath(root)
+  const pins = loadPins(pinsFile)
   const order = ctx.systemPrompt.getSectionOrder?.('DEPLOYMENT_PERSONA_PREFIX') ?? 0
+  let disposed = false
+  let dirty = false
+  let flushing = null
+
+  const activeSessionIds = () => {
+    const ids = new Set()
+    for (const bot of shared.roster?.list?.() ?? []) {
+      if (bot?.sessionId) ids.add(bot.sessionId)
+      if (bot?.voiceMode?.conversa) ids.add(bot.voiceMode.conversa)
+    }
+    return ids
+  }
+
+  /** Coalesces rapid pin updates into one atomic write at a time; pending writes finish on dispose. */
+  const persistPins = () => {
+    if (disposed) return
+    dirty = true
+    if (flushing) return
+    flushing = (async () => {
+      while (dirty) {
+        dirty = false
+        prunePins(pins, activeSessionIds())
+        const payload = JSON.stringify({ version: 1, sessions: Object.fromEntries(pins.entries()) }, null, 2)
+        try {
+          await files.write(pinsFile, payload)
+        } catch {
+          // Never break a conversation turn if the pin cache cannot be written.
+        }
+      }
+      flushing = null
+    })()
+  }
 
   // While the 0.0.20 migration has not separated the persona (it runs when the conversation opens, in
   // the background), the whole old profile applies, as before: the first turn is not left without identity.
   const personaOf = (persona, legacy) => files.read(persona) || files.read(legacy)
-  const persona = (agent) => {
+  const currentState = (agent) => {
     const bot = shared.roster?.bySession(agent.id)
-    if (!bot) return ''
+    if (!bot) return null
     const paths = botPaths(root, bot.id)
     // A conversation born outside the bot's own folder (the person chose a project, or it came from
     // the Harness's own screens): the bot is told which project is in focus and where its own folder is.
@@ -38,13 +144,86 @@ export function apply(ctx, config, shared) {
     const project = typeof cwd === 'string' && cwd && !samePath(cwd, paths.work) ? { folder: cwd, own: paths.work } : undefined
     // A work or group conversation: the bot changes itself there only when a request asks (persona.js WORK_RULE).
     const work = Boolean(shared.roster?.isWork?.(agent.id))
-    return buildPersona({ bot, botProfile: personaOf(paths.persona, paths.profile), userProfile: personaOf(userPersonaPath(root), userProfilePath(root)), project, work })
+    const botProfile = personaOf(paths.persona, paths.profile)
+    const userProfile = personaOf(userPersonaPath(root), userProfilePath(root))
+    return {
+      bot,
+      full: buildPersona({ bot, botProfile, userProfile, project, work }),
+      delta: buildPersonaUpdate({ bot, botProfile, userProfile }),
+    }
+  }
+
+  /** Finds a known pin whose text is already present inside a forked session's inherited system/message. */
+  const inheritedPinFor = (agent, bot) => {
+    const inheritedSystem = initialSystemTextOf(agent.session)
+    if (!inheritedSystem) return null
+    const mainPin = bot.sessionId && bot.sessionId !== agent.id ? pins.get(bot.sessionId) : null
+    if (mainPin && inheritedSystem.includes(mainPin.text)) return mainPin
+    const candidates = [...pins.entries()]
+      .filter(([id]) => id !== agent.id && id !== bot.sessionId)
+      .sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0))
+    for (const [, candidate] of candidates) {
+      if (inheritedSystem.includes(candidate.text)) return candidate
+    }
+    return null
+  }
+
+  /**
+   * Returns the pinned initial section for this conversation, creating it on first render.
+   * If the session was forked from a conversation whose pinned prompt already lives inside the
+   * inherited system/message, it inherits that pin instead of rewriting node 0.
+   */
+  const pinOf = (agent) => {
+    const existing = pins.get(agent.id)
+    if (existing) {
+      existing.updatedAt = Date.now()
+      return existing
+    }
+    const state = currentState(agent)
+    if (!state) return null
+    const inherited = inheritedPinFor(agent, state.bot)
+    const entry = inherited
+      ? { text: inherited.text, delta: inherited.delta, diverged: state.full !== inherited.text || inherited.diverged, updatedAt: Date.now() }
+      : { text: state.full, delta: state.delta, diverged: false, updatedAt: Date.now() }
+    pins.set(agent.id, entry)
+    persistPins()
+    return entry
+  }
+
+  /** Mid-conversation persona update delivered via dynamic context once the persona diverges from the pin. */
+  const personaUpdateFor = (agent) => {
+    const entry = pins.get(agent.id)
+    if (!entry) return ''
+    const state = currentState(agent)
+    if (!state) return ''
+    if (state.full !== entry.text) {
+      if (!entry.diverged) {
+        entry.diverged = true
+        entry.updatedAt = Date.now()
+        persistPins()
+      }
+      const body = entry.delta && state.delta !== entry.delta ? state.delta : state.full
+      return `Sua identidade ou perfil mudou durante esta conversa. A partir daqui, siga esta versão no lugar da que estava no início:\n\n${body}`
+    }
+    if (!entry.diverged) return ''
+    return `Sua identidade e perfil voltaram à versão do início desta conversa. A partir daqui, siga esta versão:\n\n${state.delta || state.full}`
   }
 
   ctx.effect(
-    () =>
-      shared.scopes.use((agent) => {
-        const undoSection = agent.ctx.systemPrompt.section({ name: PERSONA_SECTION, order, interpolate: false, text: () => persona(agent) })
+    () => {
+      const undoScopes = shared.scopes.use((agent) => {
+        const undoSection = agent.ctx.systemPrompt.section({
+          name: PERSONA_SECTION,
+          order,
+          interpolate: false,
+          text: () => pinOf(agent)?.text ?? '',
+        })
+        const undoPersonaUpdate = agent.ctx.systemPrompt.context({
+          name: PERSONA_UPDATE_CONTEXT,
+          order: PERSONA_UPDATE_CONTEXT_ORDER,
+          interpolate: false,
+          text: () => personaUpdateFor(agent),
+        })
         const undoContext = agent.ctx.systemPrompt.context({
           name: MEMORY_CONTEXT,
           order: MEMORY_CONTEXT_ORDER,
@@ -80,11 +259,18 @@ export function apply(ctx, config, shared) {
         })
         return () => {
           undoSection()
+          undoPersonaUpdate()
           undoContext()
           undoWork()
           undoGroups()
         }
-      }),
+      })
+      return async () => {
+        disposed = true
+        undoScopes()
+        await flushing
+      }
+    },
     'dsh-open-bots: persona',
   )
 }

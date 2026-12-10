@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -7,7 +7,7 @@ import { createFiles } from '../../src/host/files.js'
 import { PASS, createMeeting, isPass, mentionsIn, namedIn, passWithNote, turnPrompt, withoutEcho } from '../../src/host/meeting.js'
 import { USER, createRooms } from '../../src/host/rooms.js'
 import { lastAsker } from '../../src/host/said.js'
-import { roomPath } from '../../src/shared/paths.js'
+import { botPaths, roomPath } from '../../src/shared/paths.js'
 import * as tools from '../../src/host/tools.js'
 
 /**
@@ -1172,3 +1172,21 @@ test('bot_groups: inspects own groups, member roles, full message by #seq, backw
     done()
   }
 })
+
+test('opening a group conversation prepares bots/<id>/trabalho/tmp/ and survives a pre-existing regular file named tmp', async () => {
+  const { root, rooms, meeting, done } = setup()
+  try {
+    const biaPaths = botPaths(root, 'bia')
+    mkdirSync(biaPaths.work, { recursive: true })
+    writeFileSync(biaPaths.tmp, 'arquivo-regular')
+    const { id } = await rooms.create({ nome: 'Sala Tmp', membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: 'Oi!' })
+    const results = await meeting.round(id)
+    assert.equal(results.length, 2)
+    assert.equal(existsSync(botPaths(root, 'ana').tmp), true, 'ana gets trabalho/tmp/ directory')
+    assert.equal(readFileSync(biaPaths.tmp, 'utf8'), 'arquivo-regular', 'bia regular file is untouched and turn still ran')
+  } finally {
+    done()
+  }
+})
+

@@ -7,8 +7,10 @@
 // continued child wakes the conversation that owns it at each answer (dsh-subagent notifySettlement,
 // read on 2026-12-01), and a room has no conversation of its own that should think.
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { botPaths, dataRoot } from '../shared/paths.js'
+import { botPaths, dataRoot, isInside, samePath } from '../shared/paths.js'
 import { createFiles } from './files.js'
 import { liveAgent } from './live.js'
 import { TEXT_LIMIT, USER, createRooms } from './rooms.js'
@@ -292,6 +294,15 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       // Reopening renames to the same title (live.js): the group's, not the bot's.
       const agent = await liveAgent(ctx, { name: title, sessionId: known }).catch(() => undefined)
       if (agent) {
+        const paths = botPaths(root, bot.id)
+        const botsDir = path.join(root, 'bots')
+        if (isInside(paths.dir, botsDir) && !samePath(paths.dir, botsDir)) {
+          try {
+            mkdirSync(paths.tmp, { recursive: true })
+          } catch (error) {
+            shared.warn?.(`não foi possível preparar a subpasta tmp de ${bot.name}: ${error?.message ?? error}`)
+          }
+        }
         shared.scopes?.attach?.(agent)
         if (!wasLive) await asTheBot(agent, bot, title)
         return agent
@@ -300,6 +311,14 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       shared.roster.dropWork(known)
       groupIndex.delete(known)
     }
+    if (!shared.roster.get?.(bot.id) || !rooms.get(room.id)?.membros?.includes(bot.id)) {
+      throw new Error(`${bot.name} já não faz parte deste grupo.`)
+    }
+    const paths = botPaths(root, bot.id)
+    const botsDir = path.join(root, 'bots')
+    if (!isInside(paths.dir, botsDir) || samePath(paths.dir, botsDir)) {
+      throw new Error('Identificador de bot fora da pasta do plugin.')
+    }
     const sessionId = randomUUID()
     // The bot's own from birth: it is never adopted by another bot and runs as this bot from the first step.
     shared.roster.addWork(sessionId, bot.id)
@@ -307,7 +326,13 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     // are chosen when the agent is created.
     born.set(sessionId, { roomId: room.id, botId: bot.id })
     try {
-      await ctx.sessionController.create({ sessionId, cwd: botPaths(root, bot.id).work })
+      mkdirSync(paths.work, { recursive: true })
+      try {
+        mkdirSync(paths.tmp, { recursive: true })
+      } catch (error) {
+        shared.warn?.(`não foi possível preparar a subpasta tmp de ${bot.name}: ${error?.message ?? error}`)
+      }
+      await ctx.sessionController.create({ sessionId, cwd: paths.work })
       await ctx.sessionController.rename({ sessionId, title }).catch(() => {})
     } catch (error) {
       born.delete(sessionId)

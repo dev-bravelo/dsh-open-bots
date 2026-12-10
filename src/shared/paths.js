@@ -26,6 +26,7 @@ export function botPaths(root, botId) {
     registry: path.join(dir, 'registro'),
     skills: path.join(dir, 'skills'),
     work: path.join(dir, 'trabalho'),
+    tmp: path.join(dir, 'trabalho', 'tmp'),
   }
 }
 

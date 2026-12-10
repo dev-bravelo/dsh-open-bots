@@ -167,6 +167,11 @@ export function apply(ctx, config, shared) {
       if (closed || ownerOf(agent.id)) return
       const bot = (currentBotId && table().get(currentBotId)) || api.leader()
       if (!bot) return
+      try {
+        ensureOwnFolders(bot.id)
+      } catch (error) {
+        warn(`não foi possível preparar a pasta de ${bot.name}: ${error?.message ?? error}`)
+      }
       // A blank draft (each "New Session", the one the Harness opens at start) is the bot's at once, so
       // its first step already runs with the bot's persona, model and mode. It becomes the bot's
       // current conversation only with the person's first message: until then the real one stays
@@ -242,7 +247,21 @@ export function apply(ctx, config, shared) {
   }
 
   /** The bot's own folder: where its conversations are born when the person chooses no folder. */
+  const botsFolder = path.join(root, 'bots')
   const ownFolder = (botId) => botPaths(root, botId).work
+  const ensureOwnFolders = (botId) => {
+    const paths = botPaths(root, botId)
+    if (!isInside(paths.dir, botsFolder) || samePath(paths.dir, botsFolder)) {
+      throw new Error('Identificador de bot fora da pasta do plugin.')
+    }
+    mkdirSync(paths.work, { recursive: true })
+    try {
+      mkdirSync(paths.tmp, { recursive: true })
+    } catch (error) {
+      warn(`não foi possível preparar a subpasta tmp de ${botId}: ${error?.message ?? error}`)
+    }
+    return paths.work
+  }
   /**
    * The folder a conversation was born in (the Harness never moves it) and its history: from its
    * agent when it is loaded, otherwise from the stored log. After the app starts, a conversation
@@ -299,10 +318,9 @@ export function apply(ctx, config, shared) {
   }
 
   async function openConversation(bot, { introduce: greet, createdBy, opening, folder, replaces }) {
-    const own = ownFolder(bot.id)
+    // The bot's own folder (and its tmp/ scratch space) always exists, in a conversation born elsewhere too.
+    const own = ensureOwnFolders(bot.id)
     const cwd = folder ?? own
-    // The bot's own folder always exists, in a conversation born elsewhere too: it stays the bot's place.
-    mkdirSync(own, { recursive: true })
     const sessionId = randomUUID()
     creating.add(sessionId)
     let created
@@ -682,8 +700,14 @@ export function apply(ctx, config, shared) {
         for (const bot of leaders.slice(1)) await save({ ...bot, leader: false })
         changed()
       }
-      // A bot without a conversation, such as the newly created leader or a bot whose creation stopped midway.
+      // Every known bot keeps its own work/ and work/tmp/ folders ready; existing files stay untouched.
+      // A bot without a conversation, such as the newly created leader or a bot whose creation stopped midway, gets one.
       for (const bot of all()) {
+        try {
+          ensureOwnFolders(bot.id)
+        } catch (error) {
+          warn(`não foi possível preparar a pasta de ${bot.name}: ${error?.message ?? error}`)
+        }
         if (bot.sessionId) continue
         try {
           await openConversation(bot, { introduce: true })

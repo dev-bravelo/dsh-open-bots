@@ -10,7 +10,7 @@ import { createModelService } from '../../src/host/model.js'
 import * as roster from '../../src/host/roster.js'
 import * as sessionLog from '../../src/host/sessionlog.js'
 import { parseBot } from '../../src/host/storage.js'
-import { isInside, samePath } from '../../src/shared/paths.js'
+import { botPaths, isInside, samePath } from '../../src/shared/paths.js'
 import * as tools from '../../src/host/tools.js'
 import { fakeAgent, fakeStorage, harness, settle, sharedFor } from '../fakes.mjs'
 
@@ -803,4 +803,34 @@ test('folder: no tool of the bot chooses it, and the stored list of recent folde
   assert.equal(isInside(`${home}-outra`, home), false)
   assert.equal(isInside(path.dirname(home), home), false)
   dispose()
+})
+
+test('own folder: work/ and work/tmp/ are prepared for new and existing bots without touching existing files, and a pre-existing regular file named tmp never blocks new conversations', async () => {
+  const { shared, storage, dispose } = await start()
+  const leader = shared.roster.leader()
+  const leaderPaths = botPaths(home, leader.id)
+  assert.equal(existsSync(leaderPaths.work), true)
+  assert.equal(existsSync(leaderPaths.tmp), true)
+
+  // Existing file in work/ stays intact even if tmp/ was missing before a restart.
+  const noteFile = path.join(leaderPaths.work, 'acervo-existente.md')
+  writeFileSync(noteFile, 'preservado')
+  rmSync(leaderPaths.tmp, { recursive: true, force: true })
+  assert.equal(existsSync(leaderPaths.tmp), false)
+  dispose()
+
+  const reopened = await start({ storage })
+  assert.equal(existsSync(leaderPaths.tmp), true, 'startup recreates missing work/tmp/ for existing bots')
+  assert.equal(readFileSync(noteFile, 'utf8'), 'preservado', 'existing work/ files stay untouched')
+  const created = await reopened.shared.roster.create({ name: 'Dora' })
+  const doraPaths = botPaths(home, created.id)
+  assert.equal(existsSync(doraPaths.tmp), true, 'newly created bot also gets work/tmp/')
+
+  // Pre-existing regular file at work/tmp logs a warning instead of blocking newConversation.
+  rmSync(doraPaths.tmp, { recursive: true, force: true })
+  writeFileSync(doraPaths.tmp, 'arquivo-regular-chamado-tmp')
+  const renewed = await reopened.shared.roster.newConversation(created.id)
+  assert.notEqual(renewed.sessionId, created.sessionId)
+  assert.equal(readFileSync(doraPaths.tmp, 'utf8'), 'arquivo-regular-chamado-tmp')
+  reopened.dispose()
 })

@@ -246,6 +246,11 @@ export function apply(ctx, config, shared) {
   }
 
   /** Mid-conversation persona update delivered via dynamic context once the persona diverges from the pin. */
+  const rulesTailOf = (full) => {
+    const text = String(full ?? '')
+    const at = text.lastIndexOf('\n\n## Regras\n- ')
+    return at === -1 ? null : text.slice(at)
+  }
   const personaUpdateFor = (agent) => {
     const entry = pins.get(agent.id)
     if (!entry) return ''
@@ -257,7 +262,9 @@ export function apply(ctx, config, shared) {
         entry.updatedAt = Date.now()
         persistPins()
       }
-      const body = entry.delta && state.delta !== entry.delta ? state.delta : state.full
+      const entryRules = rulesTailOf(entry.text)
+      const sameRules = entryRules !== null && entryRules === rulesTailOf(state.full)
+      const body = entry.delta && state.delta !== entry.delta && sameRules ? state.delta : state.full
       return `Sua identidade ou perfil mudou durante esta conversa. A partir daqui, siga esta versão no lugar da que estava no início:\n\n${body}`
     }
     if (!entry.diverged) return ''

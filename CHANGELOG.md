@@ -6,6 +6,27 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-10
+
+Own-folder boundary rule and dedicated `trabalho/tmp/` scratch subfolder for every bot, keeping a bot's private
+desk (`trabalho/`) strictly for assets belonging to that bot and throwaway scratch files while steering shared
+project, store and operational documentation to its own project directories.
+- **Tests:** unit tests (531) and `check-secrets` clean.
+- **Review:** independent clean-context `/code-review`; fixed relative `./tmp/` vs `<own>/tmp/` wording in `RULES`,
+  preserved new `RULES` lines in `personaUpdateFor` across profile edits on pre-0.9.9 pinned conversations without
+  touching node 0, isolated `mkdirSync(paths.tmp)` failures (`EEXIST` on pre-existing regular file `tmp`), and
+  guarded `meeting.js` against deleted-bot directory recreation.
+
+### Added
+
+- **`bots/<id>/trabalho/tmp/` scratch folder (`paths.js`, `roster.js`, `meeting.js`).** Exposed as `botPaths().tmp`
+  and prepared automatically on startup, bot creation, conversation adoption and group conversation open without
+  touching existing files in `trabalho/` or blocking conversation creation if a regular file named `tmp` exists.
+- **Own-folder boundary rule (`persona.js`, `prompt.js`).** Instructs every bot to keep `trabalho/` only for its
+  own identity/craft notes and `./tmp/` for temporary payloads, saving project/store documentation and reusable
+  scripts in their project folder (or asking when unknown); `personaUpdateFor` delivers the full updated section
+  whenever `RULES` changed relative to an older conversation's pin, even after profile edits.
+
 ## [0.9.8] - 2026-12-10
 
 On-demand group inspection for bots, asked for by the user so a bot no longer depends only on the short 24-hour

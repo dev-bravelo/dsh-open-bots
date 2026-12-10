@@ -708,3 +708,56 @@ test('the pin of a conversation in a group is not evicted while the group has it
   assert.equal(saved['session-group-gone'], undefined, 'a conversation no group has any more goes like any other')
   assert.ok(saved[leader.sessionId], 'the bot own conversation is kept')
 })
+
+test('the own-folder boundary rule guides work/ vs ./tmp/ vs project folders, and pre-0.9.9 pinned conversations keep receiving new RULES even after profile edits', async () => {
+  const bot = { name: 'Ana' }
+  const current = buildPersona({ bot, botProfile: 'Fala curto.' })
+  assert.match(current, /Pasta própria: use a sua pasta trabalho\/ só para o que pertence a você mesmo/)
+  assert.match(current, /\.\/tmp\/ quando o diretório atual já for a sua pasta trabalho\//)
+  assert.match(current, /nunca ficam escondidos na sua pasta trabalho\//)
+  // Older conversation pinned before the rule existed still recovers character-for-character.
+  const withoutNewRule = current.replace(/\n- Pasta própria:[^\n]+/, '')
+  assert.notEqual(withoutNewRule, current)
+  assert.deepEqual(recoverPersona(`Header\n\n${withoutNewRule}\n\nFooter`), {
+    text: withoutNewRule,
+    delta: buildPersonaUpdate({ bot, botProfile: 'Fala curto.' }),
+  })
+
+  // Also verify prompt.js: a pre-0.9.9 pinned conversation whose profile is later edited still gets
+  // state.full (with the new rule) in dynamic context while keeping node 0 untouched.
+  const { shared, home, leader, agents } = await setup()
+  const personaFile = botPaths(home, leader.id).persona
+  mkdirSync(path.dirname(personaFile), { recursive: true })
+  writeFileSync(personaFile, 'Fala curto.')
+  const leaderNow = shared.roster.leader()
+  const pre099Full = buildPersona({ bot: leaderNow, botProfile: 'Fala curto.' }).replace(/\n- Pasta própria:[^\n]+/, '')
+  const pre099Delta = buildPersonaUpdate({ bot: leaderNow, botProfile: 'Fala curto.' })
+  const pinsFile = promptPinsPath(home)
+  mkdirSync(path.dirname(pinsFile), { recursive: true })
+  writeFileSync(
+    pinsFile,
+    JSON.stringify({
+      version: 1,
+      sessions: {
+        [leaderNow.sessionId]: { text: pre099Full, delta: pre099Delta, diverged: false, updatedAt: 1 },
+      },
+    }),
+  )
+  const sections = []
+  const contexts = []
+  agents.get(leaderNow.sessionId).ctx.systemPrompt = {
+    section: (entry) => (sections.push(entry), () => {}),
+    context: (entry) => (contexts.push(entry), () => {}),
+  }
+  const cleanups = []
+  prompt.apply({ effect: (execute) => cleanups.push(execute()), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  assert.equal(sections[0].text(), pre099Full, 'node 0 stays pinned to pre-0.9.9 text')
+  writeFileSync(personaFile, 'Fala muito curto.')
+  utimesSync(personaFile, new Date(), new Date(Date.now() + 5000))
+  const updateCtx = contexts.find((c) => c.name === prompt.PERSONA_UPDATE_CONTEXT)
+  const updateText = updateCtx.text()
+  assert.match(updateText, /Fala muito curto\./)
+  assert.match(updateText, /- Pasta própria: use a sua pasta trabalho\//, 'new rule is not lost when profile delta also changes')
+  assert.equal(sections[0].text(), pre099Full, 'node 0 still untouched')
+  for (const dispose of cleanups) await dispose?.()
+})

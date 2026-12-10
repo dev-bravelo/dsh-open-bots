@@ -17,6 +17,7 @@ and to understand.
   `--dsw-alias-border-l2`, `--dsw-elevation-soft`, `--dsw-alias-button-primary-fill`), and spacing and colors need a
   look after the install.
 - **Back to 0.9.4:** install `.artifacts/dsh-open-bots-0.9.4.tgz`.
+- **Installed in the everyday Harness on 2026-12-09, by a live `install_bundle` with no restart, at the user's request, and confirmed in real use ("deu bom").** The installed files are the 46 of commit `00fd02d`.
 
 ### Fixed
 

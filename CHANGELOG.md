@@ -6,6 +6,38 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+Not installed yet (written 2026-12-09, in the group, on the user's order to fix it; reviewed the same day in
+another conversation, which did not write it).
+- **Tests:** unit tests (526) and runtime tests on Harness 0.2.2-rc.1 (535 with the unit ones, on the Harness
+  bundled Node 24), run on the working tree before the commit. Not run in an isolated Harness, and not seen in
+  real use: no old group was left on the machine to prove it on. `recoverPersona` gives back, character by
+  character, each of the 7 pinned texts then in the everyday `prompt-base.json`; in the review it also cut the
+  persona out of the first `system/message` of three real conversations (two in a group, one chat): from the
+  identity line to the last rule, with the Harness's own sections on both sides.
+- **Review:** no finding that changes the code. One limit stays: an identity whose description has a paragraph
+  that begins with "Você é " is cut from that paragraph (the nearest one that opens a section), so node 0 would
+  be rewritten for that conversation, as in 0.9.4.
+
+### Fixed
+
+- **A conversation older than the pins keeps the persona it began with (`prompt.js`, `persona.js`).** 0.9.4
+  pinned the persona of a conversation at its first render. A conversation that began before 0.9.4 (a bot's
+  conversation in an old group, most of all) had no pin, so its first turn afterwards pinned the persona of
+  that day: when the bot's identity or profile, or the rules of the plugin, had changed since the conversation
+  began, node 0 was rewritten and the same HTTP 400 came back. Such a conversation now takes its pin from its
+  own surviving `system/message` (`recoverPersona`), and what changed arrives through
+  `open-bots:persona-atualizada`, as in any pinned conversation. When the persona cannot be told apart in the
+  message (no rule of this version left in it), nothing changes from 0.9.4.
+- **The pin of a conversation in a group is not evicted while the group has it (`prompt.js`).** The limit of
+  100 pins protected a bot's chat and voice conversation, not its conversations in groups, which are not in
+  the bot's record.
+
+
+### Not covered
+
+- A conversation whose node 0 was already rewritten before 0.9.4 and has answered 400 since: its surviving
+  `system/message` is the new one, so there is nothing to take the first persona from. Not looked into.
+
 ## [0.9.6] - 2026-12-09
 
 One fix, asked for by the user after a long turn of a bot ended on a slip of the model.

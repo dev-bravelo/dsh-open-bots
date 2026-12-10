@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { botPaths, dataRoot, promptPinsPath, samePath, userPersonaPath, userProfilePath } from '../shared/paths.js'
 import { createFiles } from './files.js'
-import { buildPersona, buildPersonaUpdate } from './persona.js'
+import { buildPersona, buildPersonaUpdate, recoverPersona } from './persona.js'
 
 export const name = 'prompt'
 export const inject = ['agents', 'systemPrompt']
@@ -53,11 +53,15 @@ function loadPins(file) {
   return map
 }
 
-/** Keeps at most MAX_PINNED_SESSIONS entries, never evicting a bot's current active conversation. */
-function prunePins(pins, protectedIds = new Set()) {
+/**
+ * Keeps at most MAX_PINNED_SESSIONS entries, never evicting a conversation `isProtected` names: a
+ * bot's current chat, its voice conversation and its conversations in groups. It is asked only when
+ * there is something to evict.
+ */
+function prunePins(pins, isProtected = () => false) {
   if (pins.size <= MAX_PINNED_SESSIONS) return
   const evictable = [...pins.entries()]
-    .filter(([id]) => !protectedIds.has(id))
+    .filter(([id]) => !isProtected(id))
     .sort((a, b) => (a[1].updatedAt ?? 0) - (b[1].updatedAt ?? 0))
   for (const [id] of evictable.slice(0, Math.max(0, pins.size - MAX_PINNED_SESSIONS))) pins.delete(id)
 }
@@ -135,6 +139,24 @@ export function apply(ctx, config, shared) {
     return ids
   }
 
+  /**
+   * A bot's conversation in a group lasts as long as the group and is not in the bot's record, so it
+   * is asked of the groups (meeting.groupOf reads a file only for a conversation of a group).
+   */
+  const isProtected = () => {
+    let active
+    return (id) => {
+      active ??= activeSessionIds()
+      if (active.has(id)) return true
+      try {
+        return Boolean(shared.meeting?.groupOf?.(id))
+      } catch {
+        // A group file that cannot be read now: the pin stays, which costs one entry and breaks nothing.
+        return true
+      }
+    }
+  }
+
   /** Coalesces rapid pin updates into one atomic write at a time; pending writes finish on dispose. */
   const persistPins = () => {
     if (disposed) return
@@ -143,7 +165,7 @@ export function apply(ctx, config, shared) {
     flushing = (async () => {
       while (dirty) {
         dirty = false
-        prunePins(pins, activeSessionIds())
+        prunePins(pins, isProtected())
         const payload = JSON.stringify({ version: 1, sessions: Object.fromEntries(pins.entries()) }, null, 2)
         try {
           await files.write(pinsFile, payload)
@@ -178,10 +200,14 @@ export function apply(ctx, config, shared) {
   }
 
   /**
-   * Finds a known pin whose text is already present as a full section inside a forked session's
-   * inherited system/message. Returns null when this conversation's own current persona already
-   * matches the system/message (e.g. an existing group/work conversation before its first pin),
-   * and picks the longest matching candidate (newest first on ties) instead of preferring main chat.
+   * The pin a conversation that already has a system/message and no pin of its own starts with: the
+   * persona that message carries, so node 0 is not rewritten. Returns null when this conversation's
+   * own current persona already matches the system/message (e.g. an existing group/work conversation
+   * before its first pin). A forked session takes the known pin that is a full section of the
+   * message, the longest matching candidate (newest first on ties) instead of preferring main chat.
+   * A conversation older than the pins (begun before 0.9.4, or whose pin the LRU let go) whose bot
+   * changed since has no such pin: its persona is taken from the message itself (persona.js
+   * recoverPersona), checked as a full section like any other candidate.
    */
   const inheritedPinFor = (agent, state) => {
     const inheritedSystem = initialSystemTextOf(agent.session)
@@ -192,13 +218,15 @@ export function apply(ctx, config, shared) {
     for (const [, candidate] of candidates) {
       if (matchesSection(inheritedSystem, candidate.text)) return candidate
     }
-    return null
+    const recovered = recoverPersona(inheritedSystem)
+    return recovered && matchesSection(inheritedSystem, recovered.text) ? recovered : null
   }
 
   /**
    * Returns the pinned initial section for this conversation, creating it on first render.
-   * If the session was forked from a conversation whose pinned prompt already lives inside the
-   * inherited system/message, it inherits that pin instead of rewriting node 0.
+   * If the session already has a system/message that carries another persona text (a fork of a
+   * pinned conversation, or a conversation older than the pins), it starts from that text instead
+   * of rewriting node 0.
    */
   const pinOf = (agent) => {
     const existing = pins.get(agent.id)

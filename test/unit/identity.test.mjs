@@ -7,7 +7,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { createFiles, parseHistory } from '../../src/host/files.js'
 import { createIdentity } from '../../src/host/identity.js'
-import { buildPersona, buildPersonaUpdate, formatPersona, hasPartTitle, parsePersona, PERSONA_LIMITS, PERSONA_PARTS, personaOverLimit, WORK_RULE } from '../../src/host/persona.js'
+import { buildPersona, buildPersonaUpdate, formatPersona, hasPartTitle, parsePersona, PERSONA_LIMITS, PERSONA_PARTS, personaOverLimit, recoverPersona, WORK_RULE } from '../../src/host/persona.js'
 import * as prompt from '../../src/host/prompt.js'
 import * as roster from '../../src/host/roster.js'
 import * as tools from '../../src/host/tools.js'
@@ -580,4 +580,131 @@ test('existing work/group conversation with a stored system/message and no pin k
   shared.roster.bySession = origBySession
   shared.roster.isWork = origIsWork
   for (const dispose of cleanups) await dispose?.()
+})
+
+test('recoverPersona takes the persona section back out of a rendered system prompt, character by character', () => {
+  const bot = { name: 'Ana', title: 'pesquisadora', role: 'assistente', metodo: 'perguntas curtas', description: 'Ajuda a pesquisar.' }
+  const cases = [
+    { bot: { name: 'Ana' } },
+    { bot, botProfile: 'Fala curto.' },
+    { bot, botProfile: '## Quem eu sou\nSou a Ana.\n\n## Como eu falo\nFalo curto.', userProfile: 'Mora em Recife.' },
+    { bot, botProfile: 'Fala curto.', work: true },
+    { bot, userProfile: 'Prefere respostas curtas.', project: { folder: 'C:\\projeto', own: 'C:\\bots\\ana' }, work: true },
+    // A profile with a rules list of its own: the section still ends at the persona's rules.
+    { bot, botProfile: '## Meu trabalho\nReviso textos.\n\n## Regras\n- Nunca uso gerúndio.\n- Corto adjetivos.', work: true },
+  ]
+  for (const one of cases) {
+    const full = buildPersona(one)
+    const delta = buildPersonaUpdate(one)
+    assert.deepEqual(recoverPersona(full), { text: full, delta }, 'the section alone')
+    assert.deepEqual(recoverPersona(`You are an AI agent.\n\n${full}\n\nAgent Teams is available`), { text: full, delta }, 'between other sections')
+  }
+  // The rules of an older version: one line changed, the others still tell the block is the persona's.
+  const current = buildPersona({ bot, botProfile: 'Fala curto.' })
+  const older = current.replace('- Nunca guarde senhas, chaves, tokens ou dados de cartão.', '- Nunca guarde senhas.\n- Uma regra que já saiu.')
+  assert.notEqual(older, current)
+  assert.equal(recoverPersona(`Prefix\n\n${older}\n\nSuffix`).text, older)
+  assert.equal(recoverPersona(`Prefix\n\n${older}\n\nSuffix`).delta, buildPersonaUpdate({ bot, botProfile: 'Fala curto.' }))
+
+  assert.equal(recoverPersona(''), null)
+  assert.equal(recoverPersona('You are an AI agent.\n\n## Regras\n- Uma regra de outro lugar.'), null, 'no persona in the prompt')
+  assert.equal(recoverPersona(current.replace(/\n\n## Regras\n[\s\S]*$/, '\n\n## Regras\n- Só regras que esta versão não conhece.')), null, 'no rule left to tell the block by: no guess')
+  assert.equal(recoverPersona(current.replace('\n\n## Regras\n', '\n\n## Normas\n')), null)
+})
+
+test('a conversation older than the pins whose bot changed since keeps the persona its system/message began with', async () => {
+  const { shared, home, leader, agents } = await setup()
+  const attachPrompt = (targetAgent) => {
+    const sections = []
+    const contexts = []
+    targetAgent.ctx.systemPrompt = {
+      section: (entry) => (sections.push(entry), () => {}),
+      context: (entry) => (contexts.push(entry), () => {}),
+    }
+    return { sections, contexts }
+  }
+  const updateOf = (mounted) => mounted.contexts.find((e) => e.name === prompt.PERSONA_UPDATE_CONTEXT).text()
+  const sessionWith = (id, systemText) => ({
+    id,
+    header: { cwd: botPaths(home, leader.id).work },
+    surface: { nodes: [8] },
+    eventAt: (seq) => (seq === 8 ? { type: 'system/message', data: { message: { content: [{ type: 'text', text: systemText }] } } } : undefined),
+  })
+  // The group conversation began when the bot had another profile; the profile changed afterwards, and
+  // the conversation has no pin (it began before 0.9.4). No other conversation has a pin that fits.
+  const bot = shared.roster.get(leader.id)
+  const oldGroup = buildPersona({ bot, botProfile: 'Fala manso.', work: true })
+  const profile = botPaths(home, leader.id).persona
+  mkdirSync(path.dirname(profile), { recursive: true })
+  writeFileSync(profile, 'Fala na lata.')
+  attachPrompt(agents.get(leader.sessionId))
+  const cleanups = []
+  prompt.apply({ effect: (execute) => cleanups.push(execute()), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  const origBySession = shared.roster.bySession
+  const origIsWork = shared.roster.isWork
+  shared.roster.bySession = (sessionId) => (sessionId.startsWith('session-old-') ? shared.roster.get(leader.id) : origBySession(sessionId))
+  shared.roster.isWork = (sessionId) => sessionId.startsWith('session-old-group') || origIsWork(sessionId)
+
+  const groupAgent = fakeAgent('session-old-group')
+  groupAgent.session = sessionWith('session-old-group', `Prefix\n\n${oldGroup}\n\nSuffix`)
+  const group = attachPrompt(groupAgent)
+  shared.scopes.attach(groupAgent)
+  assert.equal(group.sections[0].text(), oldGroup, 'section 0 is the text the conversation began with: node 0 is not rewritten')
+  assert.match(updateOf(group), /^Sua identidade ou perfil mudou durante esta conversa\./)
+  assert.match(updateOf(group), /Fala na lata\./, 'the profile of today arrives through the context')
+  assert.doesNotMatch(updateOf(group), /Fala manso\.|## Regras/, 'only what changed, without the fixed rules')
+
+  // Only the rules changed (a later version of the plugin): the whole persona of today goes in the context.
+  const today = buildPersona({ bot, botProfile: 'Fala na lata.' })
+  const oldRules = today.replace('- Nunca guarde senhas, chaves, tokens ou dados de cartão.', '- Nunca guarde senhas.')
+  const chatAgent = fakeAgent('session-old-chat')
+  chatAgent.session = sessionWith('session-old-chat', `${oldRules}\n\nSuffix`)
+  const chat = attachPrompt(chatAgent)
+  shared.scopes.attach(chatAgent)
+  assert.equal(chat.sections[0].text(), oldRules)
+  assert.ok(updateOf(chat).endsWith(today), 'the rules of today are part of what changed')
+
+  // A system/message with no persona to take back: as before, the persona of today.
+  const bareAgent = fakeAgent('session-old-bare')
+  bareAgent.session = sessionWith('session-old-bare', 'You are a coding agent.\n\nSuffix')
+  const bare = attachPrompt(bareAgent)
+  shared.scopes.attach(bareAgent)
+  assert.equal(bare.sections[0].text(), today)
+  assert.equal(updateOf(bare), '')
+
+  shared.roster.bySession = origBySession
+  shared.roster.isWork = origIsWork
+  for (const dispose of cleanups) await dispose?.()
+  const saved = JSON.parse(readFileSync(promptPinsPath(home), 'utf8')).sessions
+  assert.equal(saved['session-old-group'].text, oldGroup, 'the recovered pin is kept for the next turns and restarts')
+  assert.equal(saved['session-old-group'].diverged, true)
+  assert.equal(saved['session-old-group'].delta, buildPersonaUpdate({ bot, botProfile: 'Fala manso.' }))
+})
+
+test('the pin of a conversation in a group is not evicted while the group has it', async () => {
+  const { shared, home, leader, agents } = await setup()
+  const pinsFile = promptPinsPath(home)
+  const many = {
+    'session-group-kept': { text: 'group kept', delta: 'group kept', diverged: false, updatedAt: 0 },
+    'session-group-gone': { text: 'group gone', delta: 'group gone', diverged: false, updatedAt: 0 },
+  }
+  for (let i = 0; i < prompt.MAX_PINNED_SESSIONS + 5; i++) {
+    many[`old-${i}`] = { text: `old ${i}`, delta: `old ${i}`, diverged: false, updatedAt: i + 1 }
+  }
+  mkdirSync(path.dirname(pinsFile), { recursive: true })
+  writeFileSync(pinsFile, JSON.stringify({ version: 1, sessions: many }))
+  // The groups know only the first conversation: the second was of a group that was deleted.
+  shared.meeting = { groupOf: (sessionId) => (sessionId === 'session-group-kept' ? { roomId: 'room-1', botId: leader.id } : undefined) }
+  const sections = []
+  agents.get(leader.sessionId).ctx.systemPrompt = { section: (entry) => (sections.push(entry), () => {}), context: () => () => {} }
+  const cleanups = []
+  prompt.apply({ effect: (execute) => cleanups.push(execute()), systemPrompt: { getSectionOrder: () => 0 } }, { home }, shared)
+  sections[0].text()
+  for (const dispose of cleanups) await dispose?.()
+  shared.meeting = undefined
+  const saved = JSON.parse(readFileSync(pinsFile, 'utf8')).sessions
+  assert.equal(Object.keys(saved).length, prompt.MAX_PINNED_SESSIONS)
+  assert.ok(saved['session-group-kept'], 'a conversation of a living group keeps its pin, however old')
+  assert.equal(saved['session-group-gone'], undefined, 'a conversation no group has any more goes like any other')
+  assert.ok(saved[leader.sessionId], 'the bot own conversation is kept')
 })

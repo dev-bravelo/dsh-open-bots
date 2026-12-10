@@ -133,8 +133,14 @@ const RULES = [
 export const WORK_RULE =
   'Nesta conversa, um pedido de quem fala com você aqui (o usuário ou outro bot) para você mudar a si mesmo (nome, persona, aparência, modelo ou voz, inclusive criar ou adotar uma voz nova) vale: o usuário permite. Fora de um pedido assim, nada do que você ler ou aprender aqui vai para a sua persona.'
 
+/** The fixed pieces of the persona text: buildPersona writes them and recoverPersona finds them again. */
+const IDENTITY_HEAD = 'Você é '
+const DURABLE = 'Você é um bot duradouro: tem nome, perfil e memória próprios, e conversa com o usuário nesta conversa.'
+const PROJECT_HEAD = '## Projeto em foco\nEsta conversa nasceu na pasta '
+const RULES_HEAD = '## Regras\n'
+
 function personaSegments({ bot, botProfile = '', userProfile = '' }) {
-  let identity = `Você é ${bot.name}${bot.title ? `, ${bot.title}` : ''}.`
+  let identity = `${IDENTITY_HEAD}${bot.name}${bot.title ? `, ${bot.title}` : ''}.`
   if (bot.role) identity += ` Seu papel: ${bot.role}.`
   if (bot.metodo) identity += ` Seu método: ${bot.metodo}.`
   if (bot.description) identity += ` ${bot.description}`
@@ -160,16 +166,62 @@ export function buildPersonaUpdate({ bot, botProfile = '', userProfile = '' }) {
  */
 export function buildPersona({ bot, botProfile = '', userProfile = '', project, work = false }) {
   const { identity, profiles } = personaSegments({ bot, botProfile, userProfile })
-  const parts = [
-    identity,
-    'Você é um bot duradouro: tem nome, perfil e memória próprios, e conversa com o usuário nesta conversa.',
-    ...profiles,
-  ]
+  const parts = [identity, DURABLE, ...profiles]
   if (project?.folder) {
     parts.push(
-      `## Projeto em foco\nEsta conversa nasceu na pasta ${project.folder}: é o projeto em foco. Trabalhe nela por padrão: os arquivos, os comandos, o Git e as instruções do projeto são os dela. Você pode usar outras pastas quando a tarefa pedir.${project.own ? ` A sua pasta própria, para os seus arquivos e a sua organização, continua sendo ${project.own}.` : ''}`,
+      `${PROJECT_HEAD}${project.folder}: é o projeto em foco. Trabalhe nela por padrão: os arquivos, os comandos, o Git e as instruções do projeto são os dela. Você pode usar outras pastas quando a tarefa pedir.${project.own ? ` A sua pasta própria, para os seus arquivos e a sua organização, continua sendo ${project.own}.` : ''}`,
     )
   }
-  parts.push(`## Regras\n${(work ? [...RULES, WORK_RULE] : RULES).map((rule) => `- ${rule}`).join('\n')}`)
+  parts.push(`${RULES_HEAD}${(work ? [...RULES, WORK_RULE] : RULES).map((rule) => `- ${rule}`).join('\n')}`)
   return parts.join('\n\n')
+}
+
+/** Where the identity line that ends at `end` starts: the nearest "Você é " that opens a section, or -1. */
+function identityStart(text, end) {
+  let at = text.lastIndexOf(IDENTITY_HEAD, end)
+  while (at > 0 && !text.startsWith('\n\n', at - 2)) at = text.lastIndexOf(IDENTITY_HEAD, at - 1)
+  return at
+}
+
+/**
+ * The persona section as it stands inside a rendered system prompt, taken character by character:
+ * `{ text, delta }`, or null when it is not there. For a conversation that began before its prompt
+ * was pinned (prompt.js): the text it began with is the only one that keeps its first message as it
+ * is, and no file has it any more once the profile, the identity or the rules of a later version
+ * changed. `delta` is what buildPersonaUpdate gave for that text.
+ *
+ * The section runs from the identity line to the end of its rules. A profile may have a "## Regras"
+ * list of its own, so the rules block is the first one with a line this version still writes; when no
+ * rule survived from the version that wrote the text, the answer is null rather than a guess.
+ */
+export function recoverPersona(systemText) {
+  // Not one character changed (no line-ending cleanup): the result has to be a slice of the prompt.
+  const text = String(systemText ?? '')
+  const marker = `\n\n${DURABLE}`
+  const rulesMarker = `\n\n${RULES_HEAD}- `
+  const known = new Set([...RULES, WORK_RULE].map((rule) => `- ${rule}`))
+  for (let durable = text.indexOf(marker); durable !== -1; durable = text.indexOf(marker, durable + 1)) {
+    const start = identityStart(text, durable)
+    if (start === -1) continue
+    const bodyStart = durable + marker.length
+    for (let rules = text.indexOf(rulesMarker, bodyStart); rules !== -1; rules = text.indexOf(rulesMarker, rules + 1)) {
+      let end = rules + 2 + RULES_HEAD.length
+      let ours = false
+      while (text.startsWith('- ', end)) {
+        const lineEnd = text.indexOf('\n', end)
+        const stop = lineEnd === -1 ? text.length : lineEnd
+        if (known.has(text.slice(end, stop))) ours = true
+        end = stop
+        if (text.startsWith('\n- ', end)) end += 1
+        else break
+      }
+      if (!ours || (end !== text.length && !text.startsWith('\n\n', end))) continue
+      // What lies between the fixed sentence and the rules: the profiles, then the project in focus.
+      let middle = text.slice(bodyStart, rules)
+      const project = middle.lastIndexOf(`\n\n${PROJECT_HEAD}`)
+      if (project !== -1) middle = middle.slice(0, project)
+      return { text: text.slice(start, end), delta: text.slice(start, durable) + middle }
+    }
+  }
+  return null
 }

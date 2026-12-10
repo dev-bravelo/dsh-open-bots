@@ -6,6 +6,23 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-09
+
+One fix, asked for by the user after a long turn of a bot ended on a slip of the model.
+- **Tests:** unit tests (523) and runtime tests on Harness 0.2.2-rc.1 (532 with the unit ones, on the Harness
+  bundled Node 24), run on a clean copy of the commit of the fix. **Not seen retried in real use yet**: that needs
+  the model to slip again.
+
+### Fixed
+
+- **A tool call with broken arguments is asked again instead of ending the turn (`stream-errors.js`).** Real case
+  (2026-12-09, Claude on the pi-ai adapter, Harness 0.2.2-rc.1): in the third of three parallel reads the model
+  wrote one stray comma (`"offset": 1,, "limit": 38`), the adapter raised `MALFORMED_RESPONSE`, which the default
+  retry policy does not repeat, and a long turn ended with "Este turno falhou". pi-ai's `MALFORMED_RESPONSE` that
+  begins `Tool call "<name>":` now becomes `SERVER`, so the Harness's own retry policy repeats the request (up to
+  5 times per step). Every other `MALFORMED_RESPONSE` (a provider's broken stream or response shape) stays, and
+  the message is never changed.
+
 ## [0.9.5] - 2026-12-09
 
 Three fixes to the group screens, asked for by the user after using them: the message box looked faint next to the

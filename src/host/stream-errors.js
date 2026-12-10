@@ -8,6 +8,12 @@
 //
 // Rule, for every conversation (bot or not), on the terminal `finish` of each model stream:
 // - STREAM_CLOSED (the adapter stream ended without a terminal event) becomes TRANSPORT;
+// - a MALFORMED_RESPONSE that is pi-ai's "Tool call "<name>": …" becomes SERVER: the model wrote
+//   a tool call whose arguments are not valid JSON (real case, 2026-12-09: one stray comma in the
+//   third of three parallel reads, `"offset": 1,, "limit": 38`, ended a long turn). The request
+//   was fine and the slip is the model's, so asking again is the fix. The adapter raises it only
+//   for a finished call (an output cut by the token limit is not raised), and every other
+//   MALFORMED_RESPONSE (a provider's broken stream or response shape) stays;
 // - a PI_AI_ERROR with an HTTP status at the start, or a 4xx anywhere, stays: the request itself
 //   was refused (402 balance, 404/410 model gone);
 // - pi-ai's explicit transient wording becomes retryable: "Provider finish_reason: network_error"
@@ -58,6 +64,12 @@ const FINAL_WORDING = [
   /^(No API key|Provider is not configured|Unknown provider|OAuth refresh failed)\b/i,
 ]
 
+/**
+ * pi-ai's wording for a finished tool call whose arguments are not valid JSON (dsh-llm-pi-ai
+ * toStreamChunks, 0.2.2-rc.1): `Tool call "<name>": <the parser's error>`.
+ */
+const BROKEN_TOOL_ARGUMENTS = /^Tool call "[^"]*": /
+
 /** What the stream showed before its end: model output, and token usage from the provider. */
 const NOTHING_SEEN = Object.freeze({ output: false, usage: false })
 
@@ -65,13 +77,15 @@ const NOTHING_SEEN = Object.freeze({ output: false, usage: false })
  * The code a failure should carry, or undefined to keep it.
  * @param {{ code?: unknown, message?: unknown } | undefined} failure the finish chunk failure
  * @param {{ output: boolean, usage: boolean }} seen what the stream showed before the finish
- * @returns {'SERVER' | 'TRANSPORT' | undefined}
+ * @returns {'SERVER' | 'TRANSPORT' | 'RATE_LIMIT' | undefined}
  */
 export function reclassifiedCode(failure, seen = NOTHING_SEEN) {
   if (failure === null || typeof failure !== 'object') return undefined
   if (failure.code === 'STREAM_CLOSED') return 'TRANSPORT'
-  if (failure.code !== 'PI_AI_ERROR') return undefined
   const message = typeof failure.message === 'string' ? failure.message.trim() : ''
+  // Whatever the stream showed: the model had answered and the provider had counted its tokens.
+  if (failure.code === 'MALFORMED_RESPONSE') return BROKEN_TOOL_ARGUMENTS.test(message) ? 'SERVER' : undefined
+  if (failure.code !== 'PI_AI_ERROR') return undefined
   if (!message || HTTP_STATUS_PREFIX.test(message) || HTTP_CLIENT_STATUS.test(message)) return undefined
   for (const [pattern, code] of TRANSIENT_WORDING) if (pattern.test(message)) return code
   if (FINAL_WORDING.some((pattern) => pattern.test(message))) return undefined

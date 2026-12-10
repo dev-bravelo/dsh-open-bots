@@ -101,6 +101,49 @@ test('STREAM_CLOSED becomes TRANSPORT before any wording check; every other code
   }
 })
 
+/**
+ * The real failure (2026-12-09, Claude on the pi-ai adapter): one stray comma in a read's arguments.
+ * Only the file's folder is another one here, and with it the position the parser reports.
+ */
+const BROKEN_CALL =
+  'Tool call "read": Expected double-quoted property name in JSON at position 67 (line 1 column 68)\n\nReceived arguments:\n{"file_path": "C:\\\\repo\\\\test\\\\unit\\\\client.test.mjs", "offset": 1,, "limit": 38}'
+const malformed = (message) => ({ code: 'MALFORMED_RESPONSE', message })
+
+test('a tool call with arguments that are not valid JSON becomes SERVER, whatever the stream showed', () => {
+  for (const seen of [AFTER_USAGE, CUT_SEEN, BEFORE_OUTPUT, undefined]) {
+    assert.equal(reclassifiedCode(malformed(BROKEN_CALL), seen), 'SERVER')
+  }
+  // The tool's name is whatever the model wrote, even nothing; the "4" of a position is not a status here.
+  assert.equal(reclassifiedCode(malformed('Tool call "": Unexpected end of JSON input'), AFTER_USAGE), 'SERVER')
+  assert.equal(reclassifiedCode(malformed('  Tool call "mcp__hf__hf_fs": Unexpected token } in JSON at position 404'), AFTER_USAGE), 'SERVER')
+})
+
+test('every other malformed response stays: the provider, not the model, broke the stream', () => {
+  for (const message of [
+    'DeepSeek Messages SSE contains invalid JSON',
+    'DeepSeek Messages SSE event type mismatch',
+    'DeepSeek Messages stream: tool call arguments are not an object',
+    'Provider said: Tool call "read": bad',
+    'Tool call read: no quotes around the name',
+    '',
+  ]) assert.equal(reclassifiedCode(malformed(message), AFTER_USAGE), undefined, message)
+  assert.equal(reclassifiedCode({ code: 'MALFORMED_RESPONSE' }, AFTER_USAGE), undefined)
+  // The wording alone, under another code, changes nothing.
+  assert.equal(reclassifiedCode({ code: 'INVALID_REQUEST', message: BROKEN_CALL }, AFTER_USAGE), undefined)
+  assert.equal(reclassifiedCode(pi(BROKEN_CALL), AFTER_USAGE), undefined)
+})
+
+test('the stream wrapper sees the real broken call: two good reads, the broken one, real usage, then the error', async () => {
+  const counted = { type: 'usage', usage: { inputTokens: 2, outputTokens: 731, totalTokens: 528917 } }
+  const good = { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'toolu_1', name: 'read', arguments: '{"file_path":"a","offset":826,"limit":35}' } }
+  const delta = { type: 'tool-call-delta', index: 3, id: 'toolu_3', name: 'read', argumentsDelta: '", "offset": 1' }
+  const out = await collect(reclassifyStream(streamOf(good, { type: 'block-start', index: 3, blockType: 'tool-call' }, delta, counted, finish('MALFORMED_RESPONSE', BROKEN_CALL))))
+  assert.equal(out.length, 5)
+  assert.equal(out[0], good)
+  assert.equal(out[3], counted)
+  assert.deepEqual(out[4], finish('SERVER', BROKEN_CALL), 'only the code changes; the message is the same')
+})
+
 test('malformed failures are ignored', () => {
   for (const failure of [undefined, null, { code: 'PI_AI_ERROR' }, pi('   '), pi(42)]) {
     assert.equal(reclassifiedCode(failure, CUT_SEEN), undefined)

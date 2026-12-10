@@ -6,6 +6,41 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-09
+
+Three fixes to the group screens, asked for by the user after using them: the message box looked faint next to the
+ones of the normal sessions, the group open in the column was not marked, and deleting a group was hard to find
+and to understand.
+- **Tests:** unit tests (520) and runtime tests on Harness 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (529 in each, on
+  the Harness bundled Node 24), run on a clean copy of this commit. **Not seen on the real screen yet**: the styles
+  use the tokens of the official message box, read in the installed app (`--dsw-specific-input-major`,
+  `--dsw-alias-border-l2`, `--dsw-elevation-soft`, `--dsw-alias-button-primary-fill`), and spacing and colors need a
+  look after the install.
+- **Back to 0.9.4:** install `.artifacts/dsh-open-bots-0.9.4.tgz`.
+
+### Fixed
+
+- **The message box of a group follows the one of the normal sessions (`client.js`).** It had a half-pixel stroke
+  on the page color, so it nearly vanished. Now it has the official surface, a 1 px stroke, the soft elevation, the
+  business color on focus, a hint line ("@ para chamar um bot · Shift+Enter quebra linha") and the send button in
+  the primary fill with an arrow. The styles of the group page named `--dsw-alias-bg-primary` and
+  `--dsw-alias-state-danger-primary`, which the Harness does not define (no use in the app): they now use the
+  tokens it does define (`--dsw-alias-bg-base`, `--dsw-alias-state-error-primary`).
+- **The group that is open is marked in the column (`client.js`).** Its row takes the same look as the open
+  conversation of a bot and `aria-current`. While a group page (or any other panel) is open, no bot stays marked,
+  as in the Harness's own list. It reads the panel the Harness is showing (`usePanelInfo`); with a screen that does
+  not lend it, nothing is marked and nothing breaks.
+- **Deleting a group is easy to find and hard to do by mistake (`client.js`).** Each group row has a gear (seen on
+  hover, on focus, while the group is open, and always on touch) that opens the form of the group. In the form,
+  "Apagar grupo" left the row of Cancelar and Salvar for its own quiet red line at the foot, with a trash icon; a
+  click opens a red question ("Apagar o grupo X?") that says what goes away and what stays, with "Manter grupo"
+  (focused) and "Apagar de vez". The header of the group page has a trash button that opens the form straight on
+  that question, and Esc backs out. Deleting the group that is open leaves its page.
+
+### Not covered
+
+- The narrow (collapsed) column shows bots only, as before: groups are not in it.
+
 ## [0.9.4] - 2026-12-09
 
 Fixes HTTP 400 (`Invalid signature in thinking block ... The system prompt differs from the one this block was created with`) when a bot edits its identity/persona or toggles voice mode mid-conversation on routes without `thinking.block_binding` (such as custom-configured `anthropic/claude-fable-5-2` and `claude-subscription`).

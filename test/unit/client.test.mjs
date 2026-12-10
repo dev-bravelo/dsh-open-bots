@@ -717,7 +717,7 @@ function hookedReact() {
       if (!dirty && pending.length === 0) break
     }
   }
-  return { react, render }
+  return { react, render, reset: () => ((hooks = []), (effects = []), (index = 0), (dirty = false)) }
 }
 
 test('voice section: rendering asks for the status only once, with no loop, using the default fetch of the page', async () => {
@@ -2315,3 +2315,224 @@ test('no two style blocks give the same class its own top-level look', () => {
 
 /** A value made inside the script's own context, as a plain one of this context. */
 const plain = (value) => JSON.parse(JSON.stringify(value))
+
+/** The client with a hooked fake react whose elements are plain nodes, plus tree helpers. */
+function groupUiSetup() {
+  const { react, render, reset } = hookedReact()
+  react.createElement = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const window = { __ModuleLoader__: { load: (entry) => (window.entry = entry) } }
+  vm.runInNewContext(source, { window, document: { baseURI: 'dsh-app://app/' }, localStorage: { getItem: () => null, setItem() {} }, URL, fetch: async () => reply({}), AbortController, setTimeout, clearTimeout, console, JSON, Promise }, { filename: 'client.js' })
+  const exports = window.entry.factory((name) => {
+    if (name === 'react') return react
+    throw new Error(`the Client part does not ask for ${name}`)
+  })
+  exports.apply({ slots: { inject() {}, register() {} }, effect: () => {}, uiWorkspace: {}, sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } } })
+  const all = (node, out = []) => {
+    if (Array.isArray(node)) node.forEach((child) => all(child, out))
+    else if (node && typeof node === 'object') out.push(node), all(node.children, out)
+    return out
+  }
+  const textOf = (node) => (Array.isArray(node) ? node.map(textOf).join('') : node == null || typeof node === 'boolean' ? '' : typeof node !== 'object' ? String(node) : typeof node.type === 'function' ? '' : textOf(node.children))
+  const byClass = (root, name) => all(root).filter((node) => String(node.props?.className ?? '').split(' ').includes(name))
+  const buttonWith = (root, text) => all(root).find((node) => node.type === 'button' && textOf(node) === text)
+  return { exports, render, reset, all, textOf, byClass, buttonWith }
+}
+
+test('group in the bots column: the open group is marked (and the bot is not), the gear opens its form, deleting from there leaves its page', async () => {
+  // (The narrow rail is not part of this: it shows bots only.)
+  const { exports, render, all, textOf, byClass } = groupUiSetup()
+  const { BotsColumn, GroupDialog, RoomRow, ROOM_PANEL } = exports.internals
+  const ana = { id: 'a', name: 'Ana', leader: true, sessionId: 's1' }
+  const bia = { id: 'b', name: 'Bia', sessionId: 's2' }
+  const sala = { id: 'r1', nome: 'Dupla', membros: ['a', 'b'], criadaEm: '2026-12-01T00:00:00Z' }
+  const outra = { id: 'r2', nome: 'Trio', membros: ['a', 'b'], criadaEm: '2026-12-02T00:00:00Z' }
+  const state = { loaded: true, bots: [ana, bia], rooms: [sala, outra] }
+  const store = { subscribe: () => () => {}, getSnapshot: () => state, botForSession: (id) => state.bots.find((bot) => bot.sessionId === id), act: async () => ({}), notify() {} }
+  let selected = 'r1'
+  const roomSelection = { subscribe: () => () => {}, get: () => selected }
+  let panel = ROOM_PANEL
+  const usePanelInfo = (pick) => pick({ activePanelId: panel })
+  // The Harness's own list reads it the same way: with a panel open, no conversation stays marked.
+  const useSessions = (pick) => pick({ byId: { s2: { id: 's2', retainedBy: { mainView: 1 } } } })
+  const closed = []
+  let tree = null
+  const draw = (props = {}) => render((p) => (tree = BotsColumn(p)), { store, openSession() {}, openRoom() {}, closeRoom: () => closed.push('fechou'), roomSelection, usePanelInfo, useSessions, useSessionStatus: () => ({ get: () => undefined }), ...props }).then(() => tree)
+
+  // The group rows are components the fake tree does not expand: draw each one with the props the column gave it.
+  const roomItems = () => all(tree).filter((node) => node.type === RoomRow).map((node) => RoomRow(node.props))
+  const roomRows = () => roomItems().flatMap((item) => byClass(item, 'dob-room-row'))
+  await draw()
+  const rows = roomRows()
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].props['aria-current'], 'true', 'the open group is marked')
+  assert.ok(rows[0].props.className.split(' ').includes('dob-current'), 'with the same look as the open conversation')
+  assert.ok(roomItems()[0].props.className.split(' ').includes('dob-room-active'), 'and its gear stays in sight')
+  assert.equal(rows[1].props['aria-current'], undefined, 'the other group is not')
+  assert.equal(byClass(tree, 'dob-col-row').some((row) => row.props['aria-current']), false, 'no bot stays marked while a group page is open')
+  assert.equal(byClass(tree, 'dob-col-hero')[0].props['aria-current'], undefined)
+
+  // The page of another panel, or no group chosen: no group is marked; the bot of the open conversation is again.
+  panel = null
+  await draw()
+  assert.equal(roomRows().some((row) => row.props['aria-current']), false)
+  assert.equal(byClass(tree, 'dob-col-row').filter((row) => row.props['aria-current']).length, 1)
+  panel = ROOM_PANEL
+  selected = ''
+  await draw()
+  assert.equal(roomRows().some((row) => row.props['aria-current']), false, 'a group page with no group chosen marks none')
+  selected = 'r1'
+
+  // Each group row carries a labelled gear; it opens the form of that group, over the column.
+  await draw()
+  const gears = roomItems().flatMap((item) => byClass(item, 'dob-room-gear'))
+  assert.deepEqual(gears.map((gear) => gear.props['aria-label']), ['Configurar ou apagar o grupo Dupla', 'Configurar ou apagar o grupo Trio'])
+  let stopped = 0
+  gears[0].props.onClick({ stopPropagation: () => stopped++ })
+  assert.equal(stopped, 1, 'the click does not also open the group')
+  await draw()
+  const dialog = all(tree).find((node) => node.type === GroupDialog)
+  assert.equal(dialog.props.room.id, 'r1')
+  // Deleting the group that is open leaves its page; deleting another one does not touch the open page.
+  dialog.props.onDone(null)
+  assert.deepEqual(closed, ['fechou'])
+  gears[1].props.onClick({ stopPropagation() {} })
+  await draw()
+  const other = all(tree).find((node) => node.type === GroupDialog)
+  assert.equal(other.props.room.id, 'r2')
+  other.props.onDone(null)
+  assert.deepEqual(closed, ['fechou'], 'another group deleted: the open page stays')
+  // Closing the form puts it away.
+  other.props.onClose()
+  await draw()
+  assert.equal(all(tree).some((node) => node.type === GroupDialog), false)
+
+  // The narrow rail is photos of bots only, as before: no bot is marked while a group page is open.
+  await draw({ wide: false })
+  const faces = byClass(tree, 'dob-rail-face')
+  assert.equal(faces.length, 2)
+  assert.equal(faces.some((face) => face.props['aria-current']), false)
+  // Without the page hook (an older screen), the column still draws and marks what it can.
+  await draw({ usePanelInfo: undefined })
+  assert.equal(textOf(roomRows()[0]).includes('Dupla'), true)
+})
+
+test('group form: delete sits apart and asks once more, in red; opened from the trash it starts on the question; Esc and "Manter grupo" back out', async () => {
+  const { exports, render, reset, all, textOf, byClass, buttonWith } = groupUiSetup()
+  const { GroupDialog } = exports.internals
+  const ana = { id: 'a', name: 'Ana', leader: true }
+  const bia = { id: 'b', name: 'Bia' }
+  const sala = { id: 'r1', nome: 'Dupla', membros: ['a', 'b'] }
+  const acts = []
+  const store = { act: async (action, fields) => (acts.push([action, plain(fields)]), null) }
+  const log = []
+  let tree = null
+  const draw = (props = {}) => render((p) => (tree = GroupDialog(p)), { store, state: { bots: [ana, bia] }, room: sala, onClose: () => log.push('close'), onDone: (value) => log.push(['done', value]), ...props }).then(() => tree)
+  const dialog = () => all(tree).find((node) => node.props?.role === 'dialog')
+
+  // Editing: a form first; delete is a quiet red link at the foot, away from Cancel and Save.
+  await draw()
+  assert.equal(textOf(all(tree).find((node) => node.props?.id === 'dob-group-title')), 'Configurar grupo')
+  const actions = byClass(tree, 'dob-group-actions')[0]
+  assert.deepEqual(all(actions).filter((node) => node.type === 'button').map(textOf), ['Cancelar', 'Salvar'], 'no delete among the everyday buttons')
+  const danger = byClass(tree, 'dob-group-danger')[0]
+  assert.deepEqual(all(danger).filter((node) => node.type === 'button').map(textOf), ['Apagar grupo'])
+  // One click only asks: nothing is deleted.
+  buttonWith(tree, 'Apagar grupo').props.onClick()
+  await draw()
+  assert.deepEqual(acts, [])
+  assert.equal(textOf(all(tree).find((node) => node.props?.id === 'dob-group-title')), 'Apagar o grupo "Dupla"?')
+  assert.match(textOf(byClass(tree, 'dob-group-confirm')[0]), /O grupo e a conversa dele somem da tela\. Os bots e as conversas individuais deles continuam intactos\. Não dá para desfazer\./)
+  assert.equal(all(tree).some((node) => node.type === 'input'), false, 'the form is out of the way while asking')
+  assert.deepEqual(all(byClass(tree, 'dob-group-actions')[0]).filter((node) => node.type === 'button').map(textOf), ['Manter grupo', 'Apagar de vez'])
+  // Esc, or "Manter grupo", goes back to the form (it was opened from the form).
+  dialog().props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+  await draw()
+  assert.equal(textOf(all(tree).find((node) => node.props?.id === 'dob-group-title')), 'Configurar grupo')
+  assert.deepEqual(log, [], 'the form is still open')
+  buttonWith(tree, 'Apagar grupo').props.onClick()
+  await draw()
+  buttonWith(tree, 'Manter grupo').props.onClick()
+  await draw()
+  assert.equal(textOf(all(tree).find((node) => node.props?.id === 'dob-group-title')), 'Configurar grupo')
+  // The second, explicit click deletes, closes the form and tells the caller the group is gone.
+  buttonWith(tree, 'Apagar grupo').props.onClick()
+  await draw()
+  await buttonWith(tree, 'Apagar de vez').props.onClick()
+  await draw()
+  assert.deepEqual(acts, [['roomRemove', { id: 'r1' }]])
+  assert.deepEqual(log, ['close', ['done', null]])
+
+  // Opened from the trash: straight on the question; "Manter grupo" and Esc close the form, with nothing deleted.
+  log.length = 0
+  acts.length = 0
+  reset() // a new form: the one above is gone from the screen with its state
+  await draw({ initialConfirm: true })
+  assert.equal(textOf(all(tree).find((node) => node.props?.id === 'dob-group-title')), 'Apagar o grupo "Dupla"?')
+  buttonWith(tree, 'Manter grupo').props.onClick()
+  assert.deepEqual(log, ['close'])
+  dialog().props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+  assert.deepEqual(log, ['close', 'close'])
+  assert.deepEqual(acts, [])
+
+  // A failure stays in the form, with the buttons back, and nothing closes.
+  log.length = 0
+  store.act = async () => {
+    throw new Error('o Harness recusou')
+  }
+  reset()
+  await draw({ initialConfirm: true })
+  await buttonWith(tree, 'Apagar de vez').props.onClick()
+  await draw()
+  assert.match(textOf(byClass(tree, 'dob-group-error')[0]), /o Harness recusou/)
+  assert.deepEqual(log, [])
+  assert.equal(Boolean(buttonWith(tree, 'Apagar de vez')), true, 'it can be tried again')
+
+  // A new group has no delete at all, and "initialConfirm" is ignored without a group.
+  reset()
+  await draw({ room: undefined, initialConfirm: true })
+  assert.equal(textOf(all(tree).find((node) => node.props?.id === 'dob-group-title')), 'Novo grupo')
+  assert.equal(byClass(tree, 'dob-group-danger').length, 0)
+  assert.equal(all(tree).some((node) => node.type === 'button' && node.props.type === 'submit' && textOf(node) === 'Criar grupo'), true)
+})
+
+test('group page: the header offers settings and a trash can; the trash opens the form already asking; the box is the official composer surface', async () => {
+  const { exports, render, all, textOf, byClass } = groupUiSetup()
+  const { RoomPage, GroupDialog } = exports.internals
+  const ana = { id: 'a', name: 'Ana', leader: true, sessionId: 's1' }
+  const sala = { id: 'r1', nome: 'Dupla', membros: ['a'], fio: [], pensando: [], fila: [], avisos: [] }
+  const state = { loaded: true, bots: [ana], rooms: [sala] }
+  const store = { subscribe: () => () => {}, getSnapshot: () => state, act: async (action) => (action === 'room' ? sala : null), notify() {} }
+  const selection = { subscribe: () => () => {}, get: () => 'r1' }
+  let tree = null
+  const draw = () => render((p) => (tree = RoomPage(p)), { store, selection, openSession() {}, closeRoom() {} }).then(() => tree)
+  await draw()
+  const pill = byClass(tree, 'dob-room-pill')[0]
+  const main = byClass(pill, 'dob-room-pill-main')[0]
+  assert.equal(main.props.title, 'Configurar grupo: nome e bots')
+  assert.match(textOf(main), /Dupla/)
+  const trash = byClass(pill, 'dob-room-pill-remove')[0]
+  assert.equal(trash.props['aria-label'], 'Apagar o grupo Dupla')
+  assert.equal(trash.props.title, 'Apagar grupo')
+  // The name opens the form; the trash opens it on the confirmation.
+  main.props.onClick()
+  await draw()
+  assert.equal(all(tree).find((node) => node.type === GroupDialog).props.initialConfirm, false)
+  all(tree).find((node) => node.type === GroupDialog).props.onClose()
+  await draw()
+  byClass(tree, 'dob-room-pill-remove')[0].props.onClick()
+  await draw()
+  assert.equal(all(tree).find((node) => node.type === GroupDialog).props.initialConfirm, true)
+  // The message box: a column with the input and a footer row (hint and send), the send button with its arrow.
+  const form = byClass(tree, 'dob-room-form')[0]
+  const row = byClass(form, 'dob-room-form-row')[0]
+  assert.match(textOf(byClass(row, 'dob-room-form-hint')[0]), /@ para chamar um bot/)
+  const send = byClass(row, 'dob-room-send')[0]
+  assert.equal(send.props.type, 'submit')
+  assert.equal(send.props.disabled, true, 'nothing to send yet')
+  assert.equal(textOf(send), 'Enviar')
+  const css = source.match(/const ROOM_CSS = `([\s\S]*?)`/)[1]
+  // The surface and the stroke are the official composer's tokens, and no token the screen does not define.
+  assert.match(css, /\.dob-room-form\{[^}]*border:1px solid var\(--dsw-alias-border-l2\)[^}]*background:var\(--dsw-specific-input-major/)
+  assert.match(css, /\.dob-room-send\{[^}]*background:var\(--dsw-alias-button-primary-fill/)
+  assert.doesNotMatch(source, /--dsw-alias-bg-primary|--dsw-alias-state-danger-primary/, 'tokens the Harness does not define left the styles')
+})

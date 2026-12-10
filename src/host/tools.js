@@ -345,6 +345,42 @@ ${result.answer}` : `${result.target} terminou o pedido #${result.number} sem re
 }
 
 /**
+ * Inspects the groups the calling bot belongs to: lists them all, opens one group's member roster (with
+ * roles and descriptions), thread state and recent lines, paginates backwards, reads one message in full
+ * by `#seq`, or searches across the thread. Available in the bot's chat, voice call, group and work
+ * conversations; only sees groups the bot is a member of.
+ */
+export function botGroups(shared) {
+  return defineTool({
+    name: 'bot_groups',
+    description: [
+      'Consulta os grupos de bots em que você está: lista todos os seus grupos, mostra os participantes (com papel e descrição) e as falas de um grupo, lê uma fala inteira pelo número (#) ou busca por palavras.',
+      'Sem "grupo": dentro de um grupo, abre este grupo; fora dele, abre o único grupo em que você está ou lista todos (use "*" para listar todos mesmo estando em um grupo).',
+    ].join('\n'),
+    parameters: {
+      grupo: { type: 'string', description: 'Nome do grupo (pode ser parte do nome) ou "*" para listar todos os seus grupos. Vazio: este grupo (se estiver em um), o único em que você está, ou lista todos.' },
+      mensagem: { type: 'number', description: 'Número de uma fala específica (como 12 para [#12]) para ler o texto inteiro dela.' },
+      busca: { type: 'string', description: 'Palavras para procurar nas falas (sem diferenciar maiúsculas ou acentos).' },
+      antes_de: { type: 'number', description: 'Número (#) de uma fala para ler as falas anteriores a ela.' },
+      ultimas: { type: 'number', description: 'Quantas falas trazer (padrão 10, máximo 50).' },
+    },
+    output: text,
+    async execute(args, exec) {
+      const bot = callerOf(shared, exec)
+      if (!shared.meeting?.groupInfo) throw new Error('Os grupos de bots estão indisponíveis agora. Tente de novo em instantes.')
+      return shared.meeting.groupInfo(bot.id, {
+        sessionId: exec.agent?.id,
+        grupo: args.grupo,
+        mensagem: args.mensagem,
+        busca: args.busca,
+        antesDe: args.antes_de,
+        ultimas: args.ultimas,
+      })
+    },
+  })
+}
+
+/**
  * Sends a message, as the bot, to a group it is in, from its own chat (2026-12-01: the person asked a
  * bot to post in the group, and there was no way). The others answer there, in the group's queue.
  */
@@ -611,6 +647,7 @@ export function botMemoryRecall(shared) {
  */
 export const WORK_TOOLS = new Set([
   'bot_send',
+  'bot_groups',
   'bot_memory_recall',
   'bot_models',
   'bot_model',
@@ -718,6 +755,7 @@ export function apply(ctx, _config, shared) {
     botVoice(shared),
     botPermission(shared),
     botSend(shared),
+    botGroups(shared),
     botGroupSend(shared),
     botPrivateSend(shared),
     botMainSend(shared),

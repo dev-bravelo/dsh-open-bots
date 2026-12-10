@@ -14,7 +14,7 @@ import { isInside, samePath } from '../../src/shared/paths.js'
 import * as tools from '../../src/host/tools.js'
 import { fakeAgent, fakeStorage, harness, settle, sharedFor } from '../fakes.mjs'
 
-const BOT_TOOLS = ['bot_create', 'bot_models', 'bot_model', 'bot_identity_update', 'bot_profile_update', 'bot_undo', 'bot_appearance', 'bot_voice', 'bot_permission', 'bot_send', 'bot_group_send', 'bot_memory_write', 'bot_memory_forget', 'bot_memory_recall']
+const BOT_TOOLS = ['bot_create', 'bot_models', 'bot_model', 'bot_identity_update', 'bot_profile_update', 'bot_undo', 'bot_appearance', 'bot_voice', 'bot_permission', 'bot_send', 'bot_groups', 'bot_group_send', 'bot_memory_write', 'bot_memory_forget', 'bot_memory_recall']
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'open-bots-roster-'))
 after(() => rmSync(home, { recursive: true, force: true }))
@@ -277,7 +277,7 @@ test("a work conversation registered before birth runs as the bot from its first
   // There, the bot asks other bots, reads memory and changes itself, even at another bot's request; it
   // does not create bots, write memory or change its permission mode (maintainer's decision, 2026-12-02).
   tools.apply({ effect: (execute) => execute() }, {}, shared)
-  const work = ['bot_appearance', 'bot_identity_update', 'bot_memory_recall', 'bot_model', 'bot_models', 'bot_profile_update', 'bot_send', 'bot_undo', 'bot_voice']
+  const work = ['bot_appearance', 'bot_groups', 'bot_identity_update', 'bot_memory_recall', 'bot_model', 'bot_models', 'bot_profile_update', 'bot_send', 'bot_undo', 'bot_voice']
   assert.deepEqual([...child.tools].sort(), work)
   // A group conversation also takes a subject to the bot's private chat; a work conversation does not.
   shared.roster.addWork('grupo-1', bia.id)
@@ -592,6 +592,7 @@ test("a voice conversation is a copy of the chat: the bot's from birth, with all
   assert.equal(shared.roster.isWork('voz-1'), false, 'it is the bot talking to the person, not a work conversation')
   assert.equal(shared.scopes.has('voz-1'), true, 'persona, memory and tools are installed')
   assert.ok(agents.get('voz-1').tools.includes('bot_memory_write'), 'all the tools of the chat, unlike a work conversation')
+  assert.ok(agents.get('voz-1').tools.includes('bot_groups'), 'group inspection works in voice calls too')
   assert.ok(agents.get('voz-1').tools.includes('bot_main_send'), 'and the one that hands a job over to the chat')
   assert.ok(!agents.get(leader.sessionId).tools.includes('bot_main_send'), 'which the chat itself does not have')
   assert.ok(!agents.get('voz-1').tools.includes('bot_send'), 'asking another bot waits for it: that is work for the chat')

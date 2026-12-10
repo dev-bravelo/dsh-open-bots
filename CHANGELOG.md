@@ -6,10 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-Not installed yet (written 2026-12-09, in the group, on the user's order to fix it; reviewed the same day in
-another conversation, which did not write it).
+## [0.9.7] - 2026-12-09
+
+A fix to the pin of 0.9.4, written in the group on the user's order after a bot's conversation in an old group
+answered HTTP 400 (reviewed the same day in another conversation, which did not write it).
 - **Tests:** unit tests (526) and runtime tests on Harness 0.2.2-rc.1 (535 with the unit ones, on the Harness
-  bundled Node 24), run on the working tree before the commit. Not run in an isolated Harness, and not seen in
+  bundled Node 24), run on a clean copy of the commit of the fix. Not run in an isolated Harness, and not seen in
   real use: no old group was left on the machine to prove it on. `recoverPersona` gives back, character by
   character, each of the 7 pinned texts then in the everyday `prompt-base.json`; in the review it also cut the
   persona out of the first `system/message` of three real conversations (two in a group, one chat): from the

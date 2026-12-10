@@ -9,9 +9,10 @@ All notable changes are listed here. The format follows
 ## [0.9.4] - 2026-12-09
 
 Fixes HTTP 400 (`Invalid signature in thinking block ... The system prompt differs from the one this block was created with`) when a bot edits its identity/persona or toggles voice mode mid-conversation on routes without `thinking.block_binding` (such as custom-configured `anthropic/claude-fable-5-2` and `claude-subscription`).
-- **Tests:** unit tests (517) and runtime tests on Harness 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (526 in each, run on the Harness bundled Node 24). Not tested in an isolated live Harness server (`dsh web`) or with a live Anthropic API call — real proof against `claude-fable-5-2` and a live voice call check remain for after install.
+- **Tests:** unit tests (517) and runtime tests on Harness 0.2.1-rc.3, 0.2.2-rc.1 and 0.2.3-alpha.3 (526 in each, run on the Harness bundled Node 24).
 - **Stored data:** adds `prompt-base.json` in the plugin data root (bounded to the 100 newest sessions, always protecting active bot conversations) so pinned initial prompts survive app restarts. Safe to delete if needed.
 - **Back to 0.9.3:** install `.artifacts/dsh-open-bots-0.9.3.tgz`.
+- **Installed in the everyday Harness on 2026-12-09 (21:27) via live `install_bundle` (no restart), at the user's request.** Mid-conversation persona edit on `anthropic/claude-fable-5-2` passed in real use ("teste passou ok!"). A live voice call check remains pending.
 
 ### Fixed
 

@@ -6,6 +6,29 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.12] - 2026-12-11
+
+Raises inter-bot communication ceilings across 1:1 requests/notices and bot groups so technical plans, diffs and multi-step team reviews flow without artificial truncation or premature round cutoffs, while preserving high circuit-breakers against infinite loops.
+- **Tests:** unit tests (543/543) and `check-secrets` passing.
+
+### Changed
+
+- **Inter-bot text and round ceilings (`messages.js`, `rooms.js`, `meeting.js`, `outside.js`).** Raised 1:1 request (`MESSAGE_LIMIT`), 1:1 notice (`NOTICE_LIMIT`) and group message (`TEXT_LIMIT`) ceilings to `64 000` characters; raised stored request/answer previews (`ANSWER_PREVIEW`), cross-conversation records (`PART_LIMIT`) and `bot_groups` per-message read windows (`GROUP_READ_CHARS`) to `16 000` characters; raised autonomous group bot-to-bot follow-up rounds (`BOT_ROUNDS`) from `2` to `15` (`CONVERSATION_GUARD_MS` from `20 min` to `60 min`) and 1:1 chain/unattended request caps (`MAX_HOPS`, `MAX_UNATTENDED`) from `6` to `20`.
+
+### Fixed
+
+- **Additional `stream-errors.js` edge cases from independent `/code-review`.** Matched `snake_case` quota metrics (`input_tokens_per_minute`, `generate_requests_per_day`), plural/underscore balance wording (`Insufficient credits`, `insufficient_balance`), double-escaped `"\"retryDelay\":\"Xs\""` payloads, and hints in `(119 s, 120 s]` clamped to the `120 s` ceiling.
+
+## [0.9.11] - 2026-12-11
+
+Reclassifies temporary HTTP 429 per-minute quota errors (such as Gemini API Tier 1's 2M TPM cap, which pi-ai marks as terminal `QUOTA`) to `RATE_LIMIT` with a bounded `providerRetryAfterMs`, so `dsh-llm-retry` waits out the rolling minute window instead of failing turns immediately.
+- **Tests:** unit tests (`test/unit/stream-errors.test.mjs`, 22/22) and runtime integration test (`test/runtime/stream-errors.test.mjs`, against real `@deepseek-ai/dsh-llm` and `@deepseek-ai/dsh-llm-retry` on Harness `0.2.2-rc.1` and `0.2.1-rc.3`, 23/23) passing; `check-secrets --staged` clean.
+- **Review:** independent clean-context `/code-review` (5 findings, all fixed and re-verified): clamped attached `providerRetryAfterMs` to the provider's resolved `ctx.llm.providerRetryPolicy(provider).maxDelayMs` (default 10 000 ms) so `dsh-llm-retry` in `normal` mode never aborts with 0 retries on hints larger than `maxDelayMs`; ordered `retryAfterMs` extractors by precision (`Xs` → `Xms` → JSON `retryDelay`) so sub-second `ms` hints beat truncated `"0s"`; handled escaped/numeric `quotaValue` zero variants with separate test cases; checked `failure.status` and HTTP prefix before body `429` matching; aligned README and comment wording.
+
+### Fixed
+
+- **HTTP 429 per-minute quota errors ending turns with zero retries (`stream-errors.js`).** `reclassifiedCode` now turns a `QUOTA` failure carrying HTTP 429 (via `failure.status` or message) and a per-minute limit (prose `per minute` or CamelCase `PerMinute` in `quotaId`, normalizing escaped `\n`/`\r`/`\t` first) into `RATE_LIMIT`, while keeping daily/monthly/yearly quotas, `limit: 0`, zero `quotaValue`, non-429s and real balance/billing failures as `QUOTA`. `reclassifyChunk` extracts provider retry hints (`Please retry in Xs` / `Xms` / `"retryDelay":"Xs"`, +1 s safety margin, ignoring hints > 120 s) when `providerRetryAfterMs` is absent and clamps the attached delay to the provider's resolved retry policy `maxDelayMs` (falling back to 10 000 ms).
+
 ## [0.9.10] - 2026-12-11
 
 Two reliability improvements for everyday use: new bot conversations keep the model and reasoning effort of the bot's previous conversation, and concurrent group replies no longer fail with `atomic-write: timed out waiting for the writer lock`.

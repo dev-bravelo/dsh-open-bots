@@ -40,7 +40,7 @@ export const FLOWS = new Set(['pedido'])
 export const KEEP_PER_BOT = 60
 export const KEEP_DAYS = 14
 /** How much of each side of an interaction a record carries: the gist, not the whole exchange. */
-export const PART_LIMIT = 1500
+export const PART_LIMIT = 16_000
 /**
  * How many records wait in a conversation's inbox at once, so a bot the person has not talked to for long does
  * not get everything in one turn; the rest comes, oldest first, at the following turns.

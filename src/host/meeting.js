@@ -24,9 +24,9 @@ export const inject = ['agents', 'sessionController']
 // and never came back when the turn had to end in three).
 export const TURN_GUARD_MS = 10 * 60_000
 /** After the members react to the person's message, how many more rounds they may answer each other. */
-export const BOT_ROUNDS = 2
+export const BOT_ROUNDS = 15
 /** The longest the whole conversation after one message of the person may take (the queue's brake). */
-export const CONVERSATION_GUARD_MS = 20 * 60_000
+export const CONVERSATION_GUARD_MS = 60 * 60_000
 /** How many group lines go with a subject taken to the private chat (the Grok carries 8). */
 export const PRIVATE_LINES = 8
 /** What a bot's own chat knows of its groups: groups active in the last hours, a few lines each. */
@@ -37,7 +37,7 @@ export const GROUP_CONTEXT_CHARS = 300
 /** What bot_groups reads on demand: recent lines by default, up to a bounded window, each cut generously. */
 export const GROUP_READ_DEFAULT = 10
 export const GROUP_READ_MAX = 50
-export const GROUP_READ_CHARS = 1200
+export const GROUP_READ_CHARS = 16_000
 const POLL_MS = 300
 
 /** Lowercase without accents, to match "@lucio" with "Lúcio". */

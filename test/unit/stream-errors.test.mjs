@@ -3,7 +3,7 @@
 // of the providers and of pi-ai (2026-11-11).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { apply, inject, name, reclassifiedCode, reclassifyChunk, reclassifyStream } from '../../src/host/stream-errors.js'
+import { apply, inject, name, reclassifiedCode, reclassifyChunk, reclassifyStream, retryAfterMs } from '../../src/host/stream-errors.js'
 
 const CUT = 'The model server stopped this reply early. Try again.'
 /** What the stream showed before the end, in the real cut: reasoning, then a usage chunk of zeros. */
@@ -223,4 +223,155 @@ test('apply joins llm/stream, passes the request untouched and wraps next()', as
   const out = await collect(listeners.get('llm/stream')(request, downstream))
   assert.equal(calls, 1)
   assert.equal(out.at(-1).reason.failure.code, 'SERVER')
+})
+
+/** Real Gemini API Tier 1 per-minute TPM 429 misclassified as QUOTA by pi-ai (2026-12-11). */
+const GEMINI_TPM_429 =
+  '429 [{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits.\\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count, limit: 2000000, model: gemini-4-neon, description: Generate content input tokens per minute limit exceeded on Tier 1.\\nPlease retry in 29.080907479s.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateContentPaidTierInputTokensPerModelPerMinute","quotaValue":"2000000"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"29s"}]}}]'
+
+test('a 429 per-minute quota error becomes RATE_LIMIT and attaches providerRetryAfterMs with safety margin', async () => {
+  assert.equal(reclassifiedCode({ code: 'QUOTA', message: GEMINI_TPM_429 }, BEFORE_OUTPUT), 'RATE_LIMIT')
+  assert.equal(retryAfterMs(GEMINI_TPM_429), 30081, '29.081s rounded up + 1s safety margin')
+
+  const original = Object.freeze(finish('QUOTA', GEMINI_TPM_429))
+  const fixed = reclassifyChunk(original, BEFORE_OUTPUT)
+  assert.notEqual(fixed, original)
+  assert.equal(fixed.reason.failure.code, 'RATE_LIMIT')
+  assert.equal(fixed.reason.failure.providerRetryAfterMs, 30081)
+  assert.equal(fixed.reason.failure.message, GEMINI_TPM_429)
+
+  // Mid-identifier CamelCase quotaId and snake_case metric without prose "per minute" also match.
+  const camelOnly = '429 {"quotaId":"GenerateRequestsPerMinutePerProjectPerModel","retryDelay":"10s"}'
+  assert.equal(reclassifiedCode({ code: 'QUOTA', message: camelOnly }, BEFORE_OUTPUT), 'RATE_LIMIT')
+  assert.equal(retryAfterMs(camelOnly), 11000)
+  assert.equal(
+    reclassifiedCode({ code: 'QUOTA', message: '429 quota_exceeded: tokens_per_minute_limit' }, BEFORE_OUTPUT),
+    'RATE_LIMIT',
+  )
+
+  // Snake_case per-minute metric also matches.
+  const snakeOnly = '429 {"metric":"input_tokens_per_minute","retryDelay":"8s"}'
+  assert.equal(reclassifiedCode({ code: 'QUOTA', message: snakeOnly }, BEFORE_OUTPUT), 'RATE_LIMIT')
+  assert.equal(retryAfterMs(snakeOnly), 9000)
+
+  // Also works end-to-end through reclassifyStream (zero output before 429).
+  const out = await collect(reclassifyStream(streamOf(original)))
+  assert.equal(out[0].reason.failure.code, 'RATE_LIMIT')
+  assert.equal(out[0].reason.failure.providerRetryAfterMs, 30081)
+})
+
+test('daily quotas, limit: 0, zero quotaValue, non-429 and real balance errors stay QUOTA', () => {
+  const cases = [
+    // Daily quota (RPD) with prose, CamelCase-only mid-identifier quotaId, and snake_case metric
+    '429 {"error":{"code":429,"message":"Quota exceeded: GenerateRequestsPerDayPerProjectPerModel, limit: 1000, per day. Please retry in 3600s."}}',
+    '429 {"quotaId":"GenerateRequestsPerDayPerProjectPerModel","retryDelay":"20s"}',
+    '429 {"metric":"generate_requests_per_day","note":"even if per minute is mentioned"}',
+    // Free-tier model with zero quota: limit: 0 and quotaValue variants tested independently
+    '429 {"error":{"code":429,"message":"Quota exceeded for input tokens per minute, limit: 0. Please retry in 5s."}}',
+    '429 {"error":{"code":429,"message":"Quota exceeded for input tokens per minute","details":[{"quotaValue":"0"}]}}',
+    '429 {"error":{"code":429,"message":"Quota exceeded for input tokens per minute, \\"quotaValue\\":\\"0\\". Please retry in 5s."}}',
+    '429 {"error":{"code":429,"message":"Quota exceeded for input tokens per minute","details":[{"quotaValue":0}]}}',
+    // Not a 429 (explicit non-429 HTTP prefix even if 429 appears later in the body)
+    '402 Insufficient balance per minute check failed (ref 429)',
+    // Real balance/credit exhaustion even if mentioning per minute (singular, plural and snake_case)
+    '429 Insufficient credit balance to process per minute request',
+    '429 Insufficient credits to process per minute request',
+    '429 {"code":"insufficient_balance","note":"requests_per_minute"}',
+    // Generic OpenAI billing quota without per-minute marker
+    '429 You exceeded your current quota, please check your plan and billing details.',
+    // Billing explicitly disabled
+    '429 Billing disabled on project, requests per minute quota exceeded.',
+  ]
+  for (const message of cases) {
+    assert.equal(reclassifiedCode({ code: 'QUOTA', message }, BEFORE_OUTPUT), undefined, message)
+    const chunk = finish('QUOTA', message)
+    assert.equal(reclassifyChunk(chunk, BEFORE_OUTPUT), chunk, message)
+  }
+
+  // Explicit failure.status takes precedence over body text.
+  assert.equal(
+    reclassifiedCode({ code: 'QUOTA', status: 402, message: 'Quota exceeded per minute (code 429 in ref)' }, BEFORE_OUTPUT),
+    undefined,
+  )
+  assert.equal(
+    reclassifiedCode({ code: 'QUOTA', status: 429, message: 'Quota exceeded for input tokens per minute. Please retry in 10s.' }, BEFORE_OUTPUT),
+    'RATE_LIMIT',
+  )
+})
+
+test('retryAfterMs parses JSON retryDelay, ms hints, precedence over 0s, bounds >120s, and preserves existing providerRetryAfterMs', () => {
+  assert.equal(retryAfterMs('{"retryDelay":"12s"}'), 13000)
+  assert.equal(retryAfterMs('{\\"retryDelay\\":\\"12s\\"}'), 13000)
+  assert.equal(retryAfterMs('{\\"retryDelay\\":\\"12s\\"}'), 13000, 'double-escaped JSON retryDelay')
+  assert.equal(retryAfterMs('Please retry in 500ms.'), 1500)
+  assert.equal(retryAfterMs('Please retry in 450.12ms. {"retryDelay":"0s"}'), 1451, 'sub-second ms hint beats truncated 0s RetryInfo')
+  assert.equal(retryAfterMs('Please retry in 0s. {"retryDelay":"5s"}'), 6000, 'non-zero RetryInfo beats 0s prose')
+  assert.equal(retryAfterMs('Please retry in 120s.'), 120_000, '120s hint clamps at the 120s ceiling')
+  assert.equal(retryAfterMs('Please retry in 120.1s.'), undefined, 'raw hint above 120s is ignored')
+  assert.equal(retryAfterMs('Please retry in 180s.'), undefined, 'above 120s is ignored')
+  assert.equal(retryAfterMs('Please retry in 0s.'), undefined, 'zero is ignored')
+  assert.equal(retryAfterMs('no hint here'), undefined)
+
+  // Existing RATE_LIMIT without providerRetryAfterMs gets the extracted delay attached.
+  const rl = finish('RATE_LIMIT', '429 Please retry in 15.2s.')
+  const enriched = reclassifyChunk(rl, BEFORE_OUTPUT)
+  assert.equal(enriched.reason.failure.code, 'RATE_LIMIT')
+  assert.equal(enriched.reason.failure.providerRetryAfterMs, 16200)
+
+  // Clamping to a provider policy's maxDelayMs prevents dsh-llm-retry normal-mode 0-retry aborts.
+  const clamped = reclassifyChunk(rl, BEFORE_OUTPUT, { maxDelayMs: 10_000 })
+  assert.equal(clamped.reason.failure.providerRetryAfterMs, 10_000)
+  const zeroCap = reclassifyChunk(rl, BEFORE_OUTPUT, { maxDelayMs: 0 })
+  assert.equal(zeroCap, rl, 'zero maxDelayMs attaches no providerRetryAfterMs')
+
+  // Existing providerRetryAfterMs is preserved untouched.
+  const preset = finish('QUOTA', GEMINI_TPM_429, { providerRetryAfterMs: 45000 })
+  const kept = reclassifyChunk(preset, BEFORE_OUTPUT)
+  assert.equal(kept.reason.failure.code, 'RATE_LIMIT')
+  assert.equal(kept.reason.failure.providerRetryAfterMs, 45000)
+})
+
+test('apply clamps attached providerRetryAfterMs to the provider retry policy maxDelayMs', async () => {
+  const listeners = new Map()
+  const policies = new Map([
+    ['google', { mode: 'normal', maxDelayMs: 70_000 }],
+    ['default-provider', { mode: 'normal', maxDelayMs: 10_000 }],
+  ])
+  apply({
+    llm: {
+      providerRetryPolicy(provider) {
+        if (!policies.has(provider)) throw new Error(`unknown provider: ${provider}`)
+        return policies.get(provider)
+      },
+    },
+    on: (event, listener) => { listeners.set(event, listener); return () => listeners.delete(event) },
+  })
+  const hook = listeners.get('llm/stream')
+
+  // Custom google policy (70s): 29.08s passes through at 30081ms; 75s clamps to 70000ms.
+  const gNormal = await collect(hook({ provider: 'google', model: 'gemini-4-neon' }, () => streamOf(finish('QUOTA', GEMINI_TPM_429))))
+  assert.equal(gNormal[0].reason.failure.code, 'RATE_LIMIT')
+  assert.equal(gNormal[0].reason.failure.providerRetryAfterMs, 30081)
+
+  const gOver = await collect(hook(
+    { provider: 'google', model: 'gemini-4-neon' },
+    () => streamOf(finish('QUOTA', '429 Input tokens per minute exceeded. Please retry in 75s.')),
+  ))
+  assert.equal(gOver[0].reason.failure.code, 'RATE_LIMIT')
+  assert.equal(gOver[0].reason.failure.providerRetryAfterMs, 70_000)
+
+  // Default policy (10s): existing RATE_LIMIT with 15.2s hint clamps to 10000ms instead of aborting.
+  const defRl = await collect(hook(
+    { provider: 'default-provider', model: 'x' },
+    () => streamOf(finish('RATE_LIMIT', '429 Please retry in 15.2s.')),
+  ))
+  assert.equal(defRl[0].reason.failure.providerRetryAfterMs, 10_000)
+
+  // Unregistered provider falls back to the 10s default cap without throwing.
+  const unknown = await collect(hook(
+    { provider: 'unregistered', model: 'x' },
+    () => streamOf(finish('QUOTA', GEMINI_TPM_429)),
+  ))
+  assert.equal(unknown[0].reason.failure.code, 'RATE_LIMIT')
+  assert.equal(unknown[0].reason.failure.providerRetryAfterMs, 10_000)
 })

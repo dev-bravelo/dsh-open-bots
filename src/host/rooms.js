@@ -10,7 +10,7 @@ import { roomPath, roomsDir } from '../shared/paths.js'
 /** Bots in one room (decision by default, 2026-12-01). */
 export const MAX_MEMBERS = 6
 /** The longest message kept in the thread, as for a message between bots. */
-export const TEXT_LIMIT = 8000
+export const TEXT_LIMIT = 64_000
 /**
  * Messages kept per room: each bot keeps its own conversation; the thread serves what is new and the
  * screen. Every message and every reading point rewrites the room's file whole, so it stays small.

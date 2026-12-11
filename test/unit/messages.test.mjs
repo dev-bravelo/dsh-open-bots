@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createLedger, memoryFiles } from '../../src/host/ledger.js'
-import { MAX_UNATTENDED, createMessages, settledOutcome, workPrompt } from '../../src/host/messages.js'
+import { MAX_HOPS, MAX_UNATTENDED, MESSAGE_LIMIT, NOTICE_LIMIT, createMessages, settledOutcome, workPrompt } from '../../src/host/messages.js'
 import { lastAsker } from '../../src/host/said.js'
 import * as tools from '../../src/host/tools.js'
 
@@ -885,7 +885,7 @@ test('clear refusals: unknown target, to oneself, empty, too long and an inactiv
   await assert.rejects(messages.send(ana, 'Rui', 'oi'), /Não há bot chamado Rui\. Bots: Ana, Bia, Cris\./)
   await assert.rejects(messages.send(ana, 'ana', 'oi'), /você mesmo/)
   await assert.rejects(messages.send(ana, 'Bia', '  '), /Diga o que mandar/)
-  await assert.rejects(messages.send(ana, 'Bia', 'x'.repeat(8001)), /passa de 8000/)
+  await assert.rejects(messages.send(ana, 'Bia', 'x'.repeat(MESSAGE_LIMIT + 1)), new RegExp(`passa de ${MESSAGE_LIMIT}`))
   await assert.rejects(messages.send(ana, 'Bia', 'oi', { sessionId: 's-parada' }), /não está ativa/)
 })
 
@@ -894,12 +894,15 @@ test('a request made from inside a work conversation continues its chain, up to 
   const messages = createMessages(ctx, shared)
   // Ana → Bia → Cris → Ana …: each one asks the next from inside the work conversation it was asked in.
   let sessionId = 's-ana'
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < MAX_HOPS; i++) {
     await messages.send(bots[i % 3], bots[(i + 1) % 3].name, `rodada ${i}`, { sessionId })
     sessionId = starts.at(-1).spec.childId
   }
   // Only reached inside a work conversation, which the person does not see: the answer goes to whoever asked.
-  await assert.rejects(messages.send(bots[0], 'Bia', 'mais uma', { sessionId }), /corrente de pedidos entre bots passou de 6\. Pare aqui e responda com o que já tem: a sua resposta final volta para quem pediu\./)
+  await assert.rejects(
+    messages.send(bots[MAX_HOPS % 3], bots[(MAX_HOPS + 1) % 3].name, 'mais uma', { sessionId }),
+    new RegExp(`corrente de pedidos entre bots passou de ${MAX_HOPS}\\. Pare aqui e responda com o que já tem: a sua resposta final volta para quem pediu\\.`),
+  )
 })
 
 test("a ledger that cannot be read never takes a bot's step down: no notices, no work, an empty board", async () => {
@@ -1080,7 +1083,10 @@ test('a notice is information: recorded with a number, it opens no work conversa
   await messages.noticesSeen([1])
   assert.deepEqual(messages.noticesFor('bia').map((item) => item.numero), [2])
   // A long text is a request, not a notice: it is refused, never cut in silence.
-  await assert.rejects(messages.send(ana, 'Bia', 'x'.repeat(1501), { kind: 'aviso' }), /Um aviso tem até 1500 caracteres/)
+  await assert.rejects(
+    messages.send(ana, 'Bia', 'x'.repeat(NOTICE_LIMIT + 1), { kind: 'aviso' }),
+    new RegExp(`Um aviso tem até ${NOTICE_LIMIT} caracteres`),
+  )
   await assert.rejects(messages.send(ana, 'Bia', 'oi', { kind: 'recado' }), /tipo "pedido" ou "aviso"/)
   // A deleted bot takes its notices.
   messages.forgetBot('cris')

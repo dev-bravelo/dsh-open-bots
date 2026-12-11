@@ -39,17 +39,17 @@ export const WAIT_MS = 45_000
 export const IDLE_LIMIT_MS = 30 * 60_000
 const IDLE_CHECK_MS = 60_000
 /** How deep a chain of requests may go: a request made from inside a work conversation, and so on. */
-export const MAX_HOPS = 6
+export const MAX_HOPS = 20
 /**
  * How many requests a bot may make, in its conversation with the person, in turns the person did not
  * ask for (opened by another bot's answer or by a plugin message). The person speaking starts over.
  * Before, each late answer counted as a hop and a quick one did not, so the limit depended on how
  * fast the other bot answered (2026-12-02: an ordinary review cycle reached 5 of 6).
  */
-export const MAX_UNATTENDED = 6
-export const MESSAGE_LIMIT = 8000
-/** A notice is short: a longer text is a request, and is refused as a notice rather than cut. */
-export const NOTICE_LIMIT = 1500
+export const MAX_UNATTENDED = 20
+export const MESSAGE_LIMIT = 64_000
+/** Notices share the full message ceiling so technical handoffs are not rejected mid-flow. */
+export const NOTICE_LIMIT = 64_000
 const SUMMARY_LIMIT = 120
 /** While requests run here, this instance says so in the ledger this often (ledger.js OWNER_STALE_MS). */
 const BEAT_MS = 30_000
@@ -57,7 +57,7 @@ const BEAT_MS = 30_000
 const END_TRIES = 3
 const END_RETRY_MS = 400
 /** How much of a request and of its answer is kept, for the screen and for the bot's own conversation. */
-export const ANSWER_PREVIEW = 1500
+export const ANSWER_PREVIEW = 16_000
 /** What a bot's own conversation remembers of the work it did for other bots: how many, how far back. */
 export const RECENT_WORK_LIMIT = 6
 const RECENT_WORK_HOURS = 24
@@ -500,7 +500,7 @@ export function createMessages(ctx, shared, { waitMs = WAIT_MS, idleLimitMs = ID
       if (kind !== 'pedido' && kind !== 'aviso') throw new Error('Diga o tipo "pedido" ou "aviso".')
       const body = String(text ?? '').trim()
       if (!body) throw new Error('Diga o que mandar.')
-      if (body.length > MESSAGE_LIMIT) throw new Error(`A mensagem passa de ${MESSAGE_LIMIT} caracteres. Resuma.`)
+      if (kind === 'pedido' && body.length > MESSAGE_LIMIT) throw new Error(`A mensagem passa de ${MESSAGE_LIMIT} caracteres. Resuma.`)
       const wanted = String(toName ?? '').trim().toLowerCase()
       const target = roster.list().find((bot) => bot.name.toLowerCase() === wanted || bot.id === toName)
       if (!target) throw new Error(`Não há bot chamado ${toName}. Bots: ${roster.list().map((bot) => bot.name).join(', ')}.`)

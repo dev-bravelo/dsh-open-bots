@@ -38,3 +38,43 @@ test("a bot's model: its live chat, else its stored chat (read once a minute), e
   assert.deepEqual(await botSelection(ctx, shared, { sessionId: 'novo', model: { provider: 'p', model: 'm' } }, { now }), { provider: 'p', model: 'm' }, 'nothing recorded: its record')
   assert.equal(await botSelection(ctx, shared, { sessionId: 'outro' }, { now }), null, 'nothing at all: the default')
 })
+
+test('botSelection: fresh bypasses the cache, a broken live snapshot falls back to the log, and missing logs are not cached', async () => {
+  let stored = { events: [header('claude', 'sonnet', 'low')] }
+  let reads = 0
+  let clock = 100_000
+  const now = () => clock
+  const broken = {
+    session: {
+      snapshotEvents: () => {
+        throw new Error('sessão fechada')
+      },
+    },
+  }
+  const ctx = { agents: { get: (id) => (id === 'quebrado' ? broken : undefined) } }
+  const shared = { sessionLog: { read: async () => (reads++, stored) } }
+
+  // Cached read, then fresh read sees the updated log within the same minute.
+  assert.deepEqual(await botSelection(ctx, shared, { sessionId: 'parado-2' }, { now }), { provider: 'claude', model: 'sonnet', reasoningEffort: 'low' })
+  stored = { events: [{ type: 'model/selection', data: { provider: 'google', model: 'neon', reasoningEffort: 'xhigh' } }] }
+  assert.deepEqual(await botSelection(ctx, shared, { sessionId: 'parado-2' }, { now }), { provider: 'claude', model: 'sonnet', reasoningEffort: 'low' }, 'cached within one minute')
+  assert.deepEqual(await botSelection(ctx, shared, { sessionId: 'parado-2' }, { now, fresh: true }), { provider: 'google', model: 'neon', reasoningEffort: 'xhigh' }, 'fresh reads the latest log')
+  assert.equal(reads, 2)
+
+  // Live agent whose snapshotEvents throws falls back to sessionLog.
+  assert.deepEqual(await botSelection(ctx, shared, { sessionId: 'quebrado' }, { now, fresh: true }), { provider: 'google', model: 'neon', reasoningEffort: 'xhigh' })
+
+  // A transient sessionLog failure is not cached for a minute.
+  let available = false
+  const flaky = {
+    sessionLog: {
+      read: async () => {
+        if (!available) throw new Error('disco ocupado')
+        return { events: [header('nvidia', 'vl', 'high')] }
+      },
+    },
+  }
+  assert.equal(await botSelection(ctx, flaky, { sessionId: 'instavel' }, { now }), null)
+  available = true
+  assert.deepEqual(await botSelection(ctx, flaky, { sessionId: 'instavel' }, { now }), { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })
+})

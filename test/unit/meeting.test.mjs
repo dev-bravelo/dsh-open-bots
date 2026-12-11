@@ -1190,3 +1190,120 @@ test('opening a group conversation prepares bots/<id>/trabalho/tmp/ and survives
   }
 })
 
+test('group turns handle concurrent room writes, non-fatal markRead failures, and clear external writer lock timeout notices', async () => {
+  const warnings = []
+  let anaSlow
+  const anaGate = new Promise((resolve) => {
+    anaSlow = resolve
+  })
+  const { rooms, meeting, shared, done } = setup({
+    reply: (text, sessionId) => {
+      // Force ana (whose markRead fails) to finish AFTER bia so ana posts second, and cris passes.
+      if (text.includes('Você é Ana')) return anaGate.then(() => 'Ana respondeu depois da Bia')
+      if (text.includes('Você é Cris')) return PASS
+      return `Resposta rápida de ${sessionId}`
+    },
+  })
+  shared.warn = (message) => warnings.push(message)
+  try {
+    const { id } = await rooms.create({ nome: 'Equipe', membros: ['ana', 'bia', 'cris'] })
+    await rooms.post(id, { de: USER, texto: '@todos vamos alinhar?' })
+
+    // Fail markRead for ana (who posts second) and cris (who passes): neither abandons the turn nor re-delivers #1.
+    const realMarkRead = rooms.markRead.bind(rooms)
+    rooms.markRead = async (roomId, botId, seq) => {
+      if (botId === 'ana' || botId === 'cris') throw new Error('erro transitório de leitura')
+      return realMarkRead(roomId, botId, seq)
+    }
+    const roundPromise = meeting.round(id)
+    // Wait until bia has posted (#2) before releasing ana so ana posts #3 after bia.
+    while (rooms.get(id).fio.length < 2) await new Promise((resolve) => setTimeout(resolve, 5))
+    anaSlow()
+    const results = await roundPromise
+    rooms.markRead = realMarkRead
+    assert.equal(results.filter((r) => r.desfecho === 'falou').length, 2)
+    assert.equal(results.filter((r) => r.desfecho === 'passou').length, 1)
+    assert.ok(warnings.some((w) => /não foi possível marcar a leitura de Ana.*erro transitório de leitura/.test(w)))
+    // Ana heard bia (#2) via live relay while thinking and posted #3, so her post advanced lidoAte atomically to #3;
+    // Cris passed, and markPassed advanced lidoAte.cris to at least #1 even though her initial markRead failed.
+    assert.equal(rooms.get(id).lidoAte.ana, 3)
+    assert.ok(rooms.get(id).lidoAte.cris >= 1)
+    assert.equal(rooms.newFor(id, 'ana').some((m) => m.seq === 1), false, '#1 is never re-delivered to Ana')
+    assert.equal(rooms.newFor(id, 'cris').some((m) => m.seq === 1), false, '#1 is never re-delivered to Cris')
+
+    // External writer holding the real .lock past lockWaitMs AFTER initial markRead completes:
+    // run() logs the technical path and shows a clean Portuguese notice, and say() does the same.
+    warnings.length = 0
+    const tightRoot = mkdtempSync(path.join(os.tmpdir(), 'reuniao-lock-'))
+    const lockPath = `${roomPath(tightRoot, 'sala1')}.lock`
+    try {
+      const tightFiles = createFiles({ lockWaitMs: 60 })
+      const bots = new Map([['ana', { id: 'ana', name: 'Ana' }]])
+      const agents = new Map()
+      let releaseTurn
+      const markReadDone = new Promise((resolve) => {
+        releaseTurn = resolve
+      })
+      const ctx = {
+        agents: { get: (sid) => agents.get(sid) },
+        sessionController: {
+          create: async ({ sessionId }) => {
+            const events = []
+            const agent = {
+              id: sessionId,
+              status: 'idle',
+              session: { snapshotEvents: () => events, append: (type, data) => events.push({ type, data }) },
+              inject() {},
+              followup() {
+                agent.status = 'running'
+                // Wait deterministically until initial markRead finishes, THEN plant the external .lock before posting.
+                markReadDone.then(() => {
+                  writeFileSync(lockPath, `${process.pid}\n`)
+                  events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Minha resposta' }] } } })
+                  events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+                  agent.status = 'idle'
+                })
+              },
+            }
+            agents.set(sessionId, agent)
+            return { sessionId }
+          },
+          rename: async () => {},
+          cancel: () => {},
+        },
+      }
+      const tightShared = {
+        warn: (message) => warnings.push(message),
+        roster: { get: (botId) => bots.get(botId), addWork: () => {}, dropWork: () => {}, isWork: () => false },
+        scopes: { attach: () => {} },
+      }
+      const tightRooms = createRooms({ root: tightRoot, files: tightFiles, exists: (botId) => bots.has(botId), newId: () => 'sala1' })
+      const realTightMarkRead = tightRooms.markRead.bind(tightRooms)
+      tightRooms.markRead = async (...args) => {
+        const res = await realTightMarkRead(...args)
+        releaseTurn()
+        return res
+      }
+      const tightMeeting = createMeeting(ctx, tightShared, { rooms: tightRooms, root: tightRoot, pollMs: 5, guardMs: 2000 })
+      await tightRooms.create({ nome: 'Travada', membros: ['ana'] })
+      await tightRooms.post('sala1', { de: USER, texto: 'Ana, responde?' })
+      const [outcome] = await tightMeeting.round('sala1')
+      assert.equal(outcome.desfecho, 'falhou')
+      assert.equal(outcome.motivo, 'o arquivo do grupo ficou ocupado tempo demais para gravar a resposta; tente mandar de novo')
+      assert.doesNotMatch(outcome.motivo, /\.lock|atomic-write/, 'never leaks lock file path to the room UI')
+      assert.ok(
+        warnings.some((w) => /o arquivo do grupo travou ao gravar a vez de Ana:.*atomic-write: timed out waiting for the writer lock/.test(w)),
+        'run() logged the technical lock timeout in shared.warn',
+      )
+
+      // Other group writes (say) also sanitize FILE_LOCK_TIMEOUT instead of leaking the .lock path.
+      await assert.rejects(tightMeeting.say('sala1', 'Ainda travado?'), /O arquivo do grupo ficou ocupado tempo demais; tente de novo\./)
+    } finally {
+      rmSync(lockPath, { force: true })
+      rmSync(tightRoot, { recursive: true, force: true })
+    }
+  } finally {
+    done()
+  }
+})
+

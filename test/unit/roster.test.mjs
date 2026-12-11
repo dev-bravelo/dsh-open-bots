@@ -559,7 +559,7 @@ test('a model switch that fails on the conversation does not change the roster; 
   const after = shared.roster.get(leader.id)
   assert.equal(after.model, null)
   assert.equal(after.modelPinned, true, 'back to the default, but the conversation stayed pinned: the module follows it')
-  // A new conversation with no model follows the default on its own.
+  // A new conversation without a recorded previous selection or bot.model clears modelPinned and follows the default on its own.
   const renewed = await shared.roster.newConversation(leader.id)
   assert.equal(renewed.modelPinned, false)
   h.dispose()
@@ -833,4 +833,209 @@ test('own folder: work/ and work/tmp/ are prepared for new and existing bots wit
   assert.notEqual(renewed.sessionId, created.sessionId)
   assert.equal(readFileSync(doraPaths.tmp, 'utf8'), 'arquivo-regular-chamado-tmp')
   reopened.dispose()
+})
+
+const modelEvent = (provider, model, reasoningEffort) => ({
+  type: 'model/selection',
+  data: { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
+})
+const requestHeaderEvent = (provider, model, reasoningEffort, byDefault = false) => ({
+  type: 'request/header',
+  data: { header: { config: { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) }, ...(byDefault ? { adapterDefaults: { reasoningEffort: true } } : {}) } },
+})
+
+test('new conversation keeps the model and effort of the previous conversation, without changing bot.model or the profile default', async () => {
+  const h = harness()
+  const shared = sharedFor()
+  const onPinned = (bot) => shared.roster?.notePinned?.(bot.id).catch(() => {})
+  shared.model = createModelService(h.ctx, (message, opts) => shared.notices?.push?.({ message, ...opts }), { onPinned })
+  roster.apply(h.ctx, { home }, shared)
+  await settle()
+
+  const leader = shared.roster.leader()
+  const first = leader.sessionId
+  // User switched model and effort directly in the chat picker (bot.model stays null / "Padrão").
+  withLog(h.agents, first, [modelEvent('nvidia', 'vl', 'low')])
+
+  // Meanwhile, another chat changed the global Harness default to nvidia/lite.
+  await h.defaults.saveSelection({ provider: 'nvidia', model: 'lite' })
+
+  const second = await shared.roster.newConversation(leader.id)
+  await h.defaults.settled()
+  assert.deepEqual(h.models.get(second.sessionId), { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' }, 'inherits previous chat model and effort')
+  assert.equal(second.model, null, 'does not overwrite the bot record')
+  assert.equal(second.modelPinned, false, 'followDefault will not overwrite it later')
+  assert.deepEqual(h.defaults.currentSelection(), { provider: 'nvidia', model: 'lite' }, 'profile default is restored')
+  // followDefault does not move the inherited conversation back to the global default.
+  assert.equal(await shared.model.followDefault(shared.roster.list()), 0)
+  assert.deepEqual(h.models.get(second.sessionId), { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
+
+  // Even when the bot has a saved model, a switch made in the previous chat wins for the next conversation.
+  await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })
+  withLog(h.agents, second.sessionId, [requestHeaderEvent('nvidia', 'vl', 'high'), modelEvent('deepseek', 'chat')])
+  const third = await shared.roster.newConversation(leader.id)
+  assert.deepEqual(h.models.get(third.sessionId), { provider: 'deepseek', model: 'chat' }, 'previous chat switch overrides saved bot.model')
+  assert.deepEqual(third.model, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' }, 'saved bot.model stays untouched')
+
+  // An unsupported effort from the previous chat is dropped instead of blocking the new conversation.
+  withLog(h.agents, third.sessionId, [modelEvent('nvidia', 'vl', 'xhigh')])
+  const fourth = await shared.roster.newConversation(leader.id)
+  assert.deepEqual(h.models.get(fourth.sessionId), { provider: 'nvidia', model: 'vl' })
+  h.dispose()
+})
+
+test('new conversation reads the previous model from the stored log when stopped, and keeps it across startIn folder selection', async () => {
+  const h = harness()
+  const shared = sharedFor()
+  const onPinned = (bot) => shared.roster?.notePinned?.(bot.id).catch(() => {})
+  shared.model = createModelService(h.ctx, () => {}, { onPinned })
+  shared.archive = { sessions: async () => [] }
+  roster.apply(h.ctx, { home }, shared)
+  await settle()
+
+  const leader = shared.roster.leader()
+  const stopped = leader.sessionId
+  // Simulate restart: previous session is no longer live in memory; only sessionLog has it.
+  h.agents.delete(stopped)
+  let stored = { session: { cwd: path.join(home, 'bots', leader.id, 'trabalho') }, events: [requestHeaderEvent('nvidia', 'vl', 'low')] }
+  shared.sessionLog = { read: async (id) => (id === stopped ? stored : undefined) }
+
+  const second = await shared.roster.newConversation(leader.id)
+  assert.deepEqual(h.models.get(second.sessionId), { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
+
+  // Choosing a folder before the first message (startIn) preserves the model (even if switched right before picking the folder).
+  const project = mkdtempSync(path.join(os.tmpdir(), 'open-bots-model-folder-'))
+  withLog(h.agents, second.sessionId, [botLine('abertura'), modelEvent('nvidia', 'lite')])
+  const inFolder = await shared.roster.startIn(leader.id, { sessionId: second.sessionId, folder: project })
+  assert.equal(h.calls.create.at(-1).cwd, project)
+  assert.deepEqual(h.models.get(inFolder.sessionId), { provider: 'nvidia', model: 'lite' })
+
+  rmSync(project, { recursive: true, force: true })
+  delete shared.archive
+  delete shared.sessionLog
+  h.dispose()
+})
+
+test('new conversation handles a previous model removed from the catalog or failing provider gracefully', async () => {
+  const h = harness()
+  const shared = sharedFor()
+  const userWarnings = []
+  shared.warn = (message, opts) => userWarnings.push({ message, ...opts })
+  const onPinned = (bot) => shared.roster?.notePinned?.(bot.id).catch(() => {})
+  shared.model = createModelService(h.ctx, shared.warn, { onPinned })
+  roster.apply(h.ctx, { home }, shared)
+  await settle()
+
+  // Bot with no saved model: warns and falls back to the user default without pinning.
+  const leader = shared.roster.leader()
+  withLog(h.agents, leader.sessionId, [modelEvent('nvidia', 'sumiu')])
+  const second = await shared.roster.newConversation(leader.id)
+  assert.deepEqual(h.models.get(second.sessionId), { provider: 'deepseek', model: 'chat' })
+  assert.equal(second.modelPinned, false)
+  assert.ok(userWarnings.some((w) => w.user && /nvidia\/sumiu da conversa anterior.*usa o padrão/.test(w.message)))
+
+  // Bot with a valid saved model on another route: warns and falls back to its saved model.
+  userWarnings.length = 0
+  await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl' })
+  withLog(h.agents, second.sessionId, [modelEvent('nvidia', 'sumiu')])
+  const third = await shared.roster.newConversation(leader.id)
+  assert.deepEqual(h.models.get(third.sessionId), { provider: 'nvidia', model: 'vl' })
+  assert.ok(userWarnings.some((w) => w.user && /nvidia\/sumiu da conversa anterior.*tentando o modelo salvo/.test(w.message)))
+
+  // Same provider/model as bot.model (different effort) removed from catalog: emits a single clear user warning.
+  userWarnings.length = 0
+  const listModels = h.ctx.llm.listModels
+  await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl', reasoningEffort: 'high' })
+  h.ctx.llm.listModels = async (provider) => (provider === 'nvidia' ? [] : listModels(provider))
+  withLog(h.agents, third.sessionId, [modelEvent('nvidia', 'vl', 'low')])
+  const fourth = await shared.roster.newConversation(leader.id)
+  assert.deepEqual(h.models.get(fourth.sessionId), { provider: 'deepseek', model: 'chat' })
+  const routeWarnings = userWarnings.filter((w) => w.user && /nvidia\/vl/.test(w.message))
+  assert.equal(routeWarnings.length, 1, 'no duplicate warning for the same provider/model')
+
+  // Transient provider failure on the previous conversation's route falls back to a healthy saved bot.model.
+  userWarnings.length = 0
+  h.ctx.llm.listModels = listModels
+  await shared.roster.setModel(leader.id, { provider: 'deepseek', model: 'chat' })
+  h.ctx.llm.listModels = async (provider) => {
+    if (provider === 'nvidia') throw new Error('rede fora')
+    return listModels(provider)
+  }
+  withLog(h.agents, fourth.sessionId, [modelEvent('nvidia', 'vl', 'low')])
+  const fifth = await shared.roster.newConversation(leader.id)
+  assert.equal(h.calls.select.at(-1), `${fifth.sessionId}=deepseek/chat`, 'explicitly applied saved bot.model as fallback')
+  assert.deepEqual(h.models.get(fifth.sessionId), { provider: 'deepseek', model: 'chat' })
+  assert.ok(userWarnings.some((w) => w.user && /nvidia\/vl da conversa anterior.*tentando o modelo salvo/.test(w.message)))
+  h.dispose()
+})
+
+test('adopted new conversation inherits the previous chat model unless it already carries its own selection', async () => {
+  const h = harness()
+  const shared = sharedFor()
+  const onPinned = (bot) => shared.roster?.notePinned?.(bot.id).catch(() => {})
+  shared.model = createModelService(h.ctx, () => {}, { onPinned })
+  roster.apply(h.ctx, { home }, shared)
+  await settle()
+
+  const leader = shared.roster.leader()
+  // Bot was switched to vl and back to default (modelPinned = true), then user switched in chat to nvidia/vl low.
+  await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl' })
+  await shared.roster.setModel(leader.id, null)
+  assert.equal(shared.roster.leader().modelPinned, true)
+  withLog(h.agents, leader.sessionId, [modelEvent('nvidia', 'vl', 'low')])
+
+  // Blank draft ("New Session"): inherits nvidia/vl low; promoting it clears modelPinned so followDefault won't overwrite it.
+  const draft = fakeAgent('rascunho-herdado')
+  draft.session.snapshotEvents = () => []
+  h.agents.set('rascunho-herdado', draft)
+  h.ctx.emit('agent/created', { agent: draft, source: 'startup' })
+  await settle()
+  assert.deepEqual(h.models.get('rascunho-herdado'), { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
+  draft.emitSession({ type: 'user/message', data: { content: [{ type: 'text', text: 'oi' }] } })
+  await settle()
+  assert.equal(shared.roster.leader().sessionId, 'rascunho-herdado')
+  assert.equal(shared.roster.leader().modelPinned, false)
+  await h.defaults.saveSelection({ provider: 'nvidia', model: 'lite' })
+  assert.equal(await shared.model.followDefault(shared.roster.list()), 0)
+  assert.deepEqual(h.models.get('rascunho-herdado'), { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
+
+  // A reopened draft that already carries its own model choice is still adopted, without overwriting its choice.
+  withLog(h.agents, 'rascunho-herdado', [modelEvent('nvidia', 'vl', 'low')])
+  const picked = fakeAgent('rascunho-escolhido')
+  picked.session.snapshotEvents = () => [modelEvent('nvidia', 'lite')]
+  h.agents.set('rascunho-escolhido', picked)
+  h.ctx.emit('agent/created', { agent: picked, source: 'resume' })
+  await settle()
+  assert.equal(shared.roster.bySession('rascunho-escolhido')?.id, leader.id, 'draft was actually adopted')
+  assert.equal(shared.scopes.has('rascunho-escolhido'), true)
+  assert.equal(h.models.has('rascunho-escolhido'), false, 'keeps its own choice without calling selectModel')
+
+  // Non-draft adoption (e.g. automation without model events): inherits previous chat model and clears modelPinned.
+  await shared.roster.setModel(leader.id, { provider: 'nvidia', model: 'vl' })
+  await shared.roster.setModel(leader.id, null)
+  assert.equal(shared.roster.leader().modelPinned, true)
+  withLog(h.agents, shared.roster.leader().sessionId, [modelEvent('nvidia', 'vl', 'low')])
+  const auto = fakeAgent('automacao-sem-modelo')
+  auto.session.snapshotEvents = () => [personLine('rodar rotina')]
+  h.agents.set('automacao-sem-modelo', auto)
+  h.ctx.emit('agent/created', { agent: auto, source: 'startup' })
+  await settle()
+  assert.equal(shared.roster.leader().sessionId, 'automacao-sem-modelo')
+  assert.equal(shared.roster.leader().modelPinned, false)
+  assert.deepEqual(h.models.get('automacao-sem-modelo'), { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
+  await h.defaults.saveSelection({ provider: 'deepseek', model: 'chat' })
+  assert.equal(await shared.model.followDefault(shared.roster.list()), 0)
+  assert.deepEqual(h.models.get('automacao-sem-modelo'), { provider: 'nvidia', model: 'vl', reasoningEffort: 'low' })
+
+  // Non-draft adoption that already carries its own model (e.g. fork with request/header): adopted without overriding.
+  withLog(h.agents, 'automacao-sem-modelo', [modelEvent('nvidia', 'vl', 'low')])
+  const forked = fakeAgent('fork-com-modelo')
+  forked.session.snapshotEvents = () => [personLine('oi'), requestHeaderEvent('nvidia', 'lite')]
+  h.agents.set('fork-com-modelo', forked)
+  h.ctx.emit('agent/created', { agent: forked, source: 'startup' })
+  await settle()
+  assert.equal(shared.roster.leader().sessionId, 'fork-com-modelo')
+  assert.equal(shared.roster.leader().modelPinned, false)
+  assert.equal(h.models.has('fork-com-modelo'), false, 'fork keeps its own recorded model')
+  h.dispose()
 })

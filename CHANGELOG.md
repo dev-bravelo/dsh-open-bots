@@ -6,6 +6,22 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.10] - 2026-12-11
+
+Two reliability improvements for everyday use: new bot conversations keep the model and reasoning effort of the bot's previous conversation, and concurrent group replies no longer fail with `atomic-write: timed out waiting for the writer lock`.
+- **Tests:** unit tests (539) and `check-secrets` clean (114 files); runtime tests (9/9) passing against Harness `0.2.1-rc.3`, `0.2.2-rc.1` and `0.2.3-alpha.3`. Not exercised in an isolated live GUI window (by user rule, no test Harness is spun up unless requested).
+- **Review:** two independent clean-context `/code-review` passes (1 subagent per slice):
+  - Model inheritance (5 findings, all fixed): fallback to `bot.model` on transient catalog/apply errors for another route, single user warning when `bot.model` shares the same `provider/model` with a different effort, skipping disk log I/O in `adopt` when the adopted session already carries a model choice, `Promise.resolve().then(...)` guard in `selection.js`, `docs/architecture.md` alignment, and stronger assertions including non-draft adoption and `onPinned`.
+  - Group room lock (4 findings, all fixed): guaranteed `lidoAte` floor in `rooms.post`/`markPassed`/empty turns after a transient `markRead` failure so answered or passed messages are never re-delivered, sanitized `FILE_LOCK_TIMEOUT` across `say`/`postAsBot`/`setMembers`/`remove` too, deterministic external `.lock` test timing, and concurrent queue-recovery test.
+
+### Changed
+
+- **New conversations inherit the previous conversation's model and effort (`roster.js`, `selection.js`).** Opening a new conversation reads the bot's previous chat selection freshly (`botSelection(..., { fresh: true })`) from memory or the stored session log before creating the new session or archiving an untouched `startIn` conversation, applies it through `shared.model.apply` (preserving the profile's global default and dropping unsupported reasoning levels), and resets `modelPinned` to `Boolean(bot.model)` across `openConversation`, `adopt` and `promoteOnFirstMessage` so `followDefault` never overwrites an inherited choice. Adopted conversations that already carry their own model selection keep it untouched. If the previous model left the catalog or its provider fails, the bot warns and falls back to its saved `bot.model` (when on another route) or the user's default.
+
+### Fixed
+
+- **Group room writer lock timeouts under parallel replies (`files.js`, `rooms.js`, `meeting.js`).** `createFiles` now serializes same-process writes per normalized path in a FIFO queue before acquiring the cross-process `dsh-atomic-write` lock (with a 15 s wait budget instead of the 2 s minimum) and invalidates the read cache inside the lock before reading and after writing (preventing stale same-size reads on Windows). `rooms.post` accepts `markReadIfNext` to advance `lidoAte` in the same atomic write when nobody else spoke, cutting group writes in half. In `meeting.js`, `activeOf` cleanup now wraps `agent.followup` and `markRead` (preventing leaks and abandoned turns on transient `markRead` errors), and an external `FILE_LOCK_TIMEOUT` logs the technical path via `shared.warn` while showing a clear Portuguese notice in the group.
+
 ## [0.9.9] - 2026-12-10
 
 Own-folder boundary rule and dedicated `trabalho/tmp/` scratch subfolder for every bot, keeping a bot's private

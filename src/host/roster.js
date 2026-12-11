@@ -7,6 +7,7 @@ import { mkdirSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { botPaths, dataRoot, isInside, samePath } from '../shared/paths.js'
 import { personSaid } from './said.js'
+import { botSelection, chatSelection, sameSelection } from './selection.js'
 import { DOMAIN, FOLDER_MAX, LIMITS, RECENT_FOLDERS, parseBot, parseModel, parseVoice } from './storage.js'
 import { PERMISSION_OFF } from './permission.js'
 
@@ -172,6 +173,10 @@ export function apply(ctx, config, shared) {
       } catch (error) {
         warn(`não foi possível preparar a pasta de ${bot.name}: ${error?.message ?? error}`)
       }
+      // Read the previous conversation's model before this adoption replaces bot.sessionId; skip disk I/O
+      // when the adopted conversation already carries its own choice.
+      const inherited = sessionSelection(agent) ? null : await inheritedModel(bot)
+      if (closed || ownerOf(agent.id)) return
       // A blank draft (each "New Session", the one the Harness opens at start) is the bot's at once, so
       // its first step already runs with the bot's persona, model and mode. It becomes the bot's
       // current conversation only with the person's first message: until then the real one stays
@@ -184,7 +189,7 @@ export function apply(ctx, config, shared) {
         saved = await save({ ...bot, previousSessions: [...bot.previousSessions.filter((id) => !unused.includes(id)), agent.id] })
       } else {
         const previousSessions = bot.sessionId ? [...bot.previousSessions, bot.sessionId] : bot.previousSessions
-        saved = await save({ ...bot, sessionId: agent.id, previousSessions, lastMessage: null })
+        saved = await save({ ...bot, sessionId: agent.id, previousSessions, lastMessage: null, modelPinned: Boolean(bot.model) })
       }
       // Before the first step: the persona, the memory and the tools are in place when the turn runs.
       shared.scopes.attach(agent)
@@ -194,9 +199,10 @@ export function apply(ctx, config, shared) {
       Promise.resolve(ctx.sessionController.rename({ sessionId: agent.id, title: saved.name })).catch((error) =>
         warn(`não foi possível dar o nome de ${saved.name} à conversa: ${error?.message ?? error}`),
       )
-      // The model and the mode go on this conversation, current or not, before its first step.
+      // The model and the mode go on this conversation, current or not, before its first step,
+      // without overriding a choice the adopted conversation already carries.
       const onThis = { ...saved, sessionId: agent.id }
-      if (saved.model) await applyModel(onThis)
+      if (inherited && !sessionSelection(agent)) await applyModel(onThis, inherited)
       if (saved.permission) await applyPermission(onThis)
       if (draft) promoteOnFirstMessage(agent, saved.id)
       changed()
@@ -215,7 +221,7 @@ export function apply(ctx, config, shared) {
         const orphan = !bot.previousSessions.includes(agent.id)
         if (orphan && ownerOf(agent.id)) return
         const previousSessions = [...bot.previousSessions.filter((id) => id !== agent.id), ...(bot.sessionId ? [bot.sessionId] : [])]
-        await save({ ...bot, sessionId: agent.id, previousSessions, lastMessage: null })
+        await save({ ...bot, sessionId: agent.id, previousSessions, lastMessage: null, modelPinned: Boolean(bot.model) })
         if (orphan) shared.scopes.attach(agent)
         changed()
       }).catch((error) => warn(`a conversa nova não virou a atual do bot: ${error?.message ?? error}`))
@@ -317,9 +323,34 @@ export function apply(ctx, config, shared) {
     return resolved
   }
 
+  /** The model and reasoning level already recorded on an agent's own events, if any. */
+  function sessionSelection(agent) {
+    try {
+      return chatSelection(agent?.session?.snapshotEvents?.() ?? [])
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * The model a new conversation of the bot should start with: what its previous conversation was
+   * using (switched in the Harness picker or applied earlier), falling back to the bot's saved
+   * model (or null, the user's default, when neither exists).
+   */
+  async function inheritedModel(bot) {
+    if (!bot?.sessionId) return bot?.model ?? null
+    try {
+      return (await botSelection(ctx, shared, bot, { fresh: true })) ?? null
+    } catch {
+      return bot.model ?? null
+    }
+  }
+
   async function openConversation(bot, { introduce: greet, createdBy, opening, folder, replaces }) {
     // The bot's own folder (and its tmp/ scratch space) always exists, in a conversation born elsewhere too.
     const own = ensureOwnFolders(bot.id)
+    // Read the previous conversation's model before creating the new session or archiving `replaces`.
+    const inherited = await inheritedModel(bot)
     const cwd = folder ?? own
     const sessionId = randomUUID()
     creating.add(sessionId)
@@ -354,8 +385,9 @@ export function apply(ctx, config, shared) {
     }
     const agent = ctx.agents.get(saved.sessionId)
     if (agent) shared.scopes.attach(agent)
-    // The conversation is born with the user's default; a bot with its own model or mode switches before speaking.
-    if (saved.model) await applyModel(saved)
+    // The conversation is born with the user's default; keep the previous conversation's model
+    // (or the bot's own model) and permission mode before speaking.
+    if (inherited) await applyModel(saved, inherited)
     if (saved.permission) await applyPermission(saved)
     changed()
     if (greet) introduce(saved, createdBy, opening)
@@ -376,11 +408,34 @@ export function apply(ctx, config, shared) {
     return usable
   }
 
-  async function applyModel(bot) {
+  async function applyModel(bot, selection = bot.model) {
+    if (!selection) return
     if (!shared.model) return warn(`o modelo de ${bot.name} vale quando o módulo de modelo estiver ativo`)
+    const applySaved = async () => {
+      try {
+        await shared.model.applyToBot(bot)
+      } catch (error) {
+        warn(`não foi possível pôr o modelo de ${bot.name}: ${error?.message ?? error}`)
+      }
+    }
+    if (sameSelection(selection, bot.model)) return applySaved()
+    const sameRoute = Boolean(bot.model && bot.model.provider === selection.provider && bot.model.model === selection.model)
     try {
-      await shared.model.applyToBot(bot)
+      if (await shared.model.available(selection)) {
+        await shared.model.apply(bot.sessionId, selection)
+        return
+      }
+      if (sameRoute) return applySaved()
+      if (bot.model) {
+        warn(`o modelo ${selection.provider}/${selection.model} da conversa anterior de ${bot.name} não está no catálogo; tentando o modelo salvo`, { user: true })
+        return applySaved()
+      }
+      warn(`o modelo ${selection.provider}/${selection.model} da conversa anterior de ${bot.name} não está no catálogo; ${bot.name} usa o padrão por enquanto`, { user: true })
     } catch (error) {
+      if (bot.model && !sameRoute) {
+        warn(`não foi possível pôr o modelo ${selection.provider}/${selection.model} da conversa anterior de ${bot.name} (${error?.message ?? error}); tentando o modelo salvo`, { user: true })
+        return applySaved()
+      }
       warn(`não foi possível pôr o modelo de ${bot.name}: ${error?.message ?? error}`)
     }
   }

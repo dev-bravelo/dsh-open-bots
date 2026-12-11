@@ -397,6 +397,19 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     return { ok: false, desfecho: 'falhou', motivo: `passou de ${Math.max(1, Math.round(guardMs / 60_000))} minutos e foi parada` }
   }
 
+  const isLockTimeout = (error) =>
+    error?.code === 'FILE_LOCK_TIMEOUT' || /atomic-write:\s*timed out waiting for the writer lock/i.test(String(error?.message ?? error))
+
+  async function lockWrite(context, fn) {
+    try {
+      return await fn()
+    } catch (error) {
+      if (!isLockTimeout(error)) throw error
+      shared.warn?.(`o arquivo do grupo travou em ${context}: ${error?.message ?? error}`)
+      throw new Error('O arquivo do grupo ficou ocupado tempo demais; tente de novo.')
+    }
+  }
+
   /** A member's turn, shown on the screen while it runs; a failure is kept as a notice for the room. */
   async function run(roomId, botId, options) {
     let shown = false
@@ -413,7 +426,13 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       // A wrong group or bot is the caller's error; once the bot was reading, a failure is its outcome,
       // shown in the group, never lost.
       if (!shown) throw error
-      const result = { desfecho: 'falhou', bot: shared.roster.get(botId)?.name ?? 'um bot', motivo: String(error?.message ?? error).slice(0, 300) }
+      const botName = shared.roster.get(botId)?.name ?? 'um bot'
+      let motivo = String(error?.message ?? error).slice(0, 300)
+      if (isLockTimeout(error)) {
+        shared.warn?.(`o arquivo do grupo travou ao gravar a vez de ${botName}: ${error?.message ?? error}`)
+        motivo = 'o arquivo do grupo ficou ocupado tempo demais para gravar a resposta; tente mandar de novo'
+      }
+      const result = { desfecho: 'falhou', bot: botName, motivo }
       notice(roomId, result)
       return result
     } finally {
@@ -446,15 +465,22 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     const heard = fresh.length ? fresh : items
     const state = { agent, delivered: heard.at(-1).seq, name: bot.name, baseline }
     activeOf(roomId).set(botId, state)
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: turnPrompt(rooms.get(roomId) ?? room, bot, heard, nameOf, { closing, first: typeof first === 'function' ? first() : first }) }], source: { kind: 'agent-message', form: 'relay' } }))
-    await rooms.markRead(roomId, botId, state.delivered)
     let answer
+    let readMarked = true
     try {
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: turnPrompt(rooms.get(roomId) ?? room, bot, heard, nameOf, { closing, first: typeof first === 'function' ? first() : first }) }], source: { kind: 'agent-message', form: 'relay' } }))
+      // Once followup has started the agent's turn, a transient markRead error must never abandon the
+      // running turn or leak `activeOf`: log it and let the turn complete (posting/passing/empty catch up lidoAte).
+      await rooms.markRead(roomId, botId, state.delivered).catch((error) => {
+        readMarked = false
+        shared.warn?.(`não foi possível marcar a leitura de ${bot.name} no grupo: ${error?.message ?? error}`)
+      })
       answer = await answerAfter(agent, baseline, () => setWorking(roomId, botId, true))
     } finally {
       if (activeOf(roomId).get(botId) === state) activeOf(roomId).delete(botId)
     }
     const delivered = state.delivered
+    const ensureRead = () => (readMarked ? Promise.resolve() : rooms.markRead(roomId, botId, delivered).catch(() => {}))
     // A pass leaves a mark the screen shows ("leu e passou", plan item 7); never fails the turn.
     const passed = async () => {
       await rooms.markPassed(roomId, botId, delivered).catch(() => {})
@@ -462,7 +488,10 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       return { desfecho: 'passou', bot: bot.name }
     }
     if (!answer.ok) return { desfecho: answer.desfecho, bot: bot.name, motivo: answer.motivo }
-    if (!answer.texto) return { desfecho: 'vazio', bot: bot.name }
+    if (!answer.texto) {
+      await ensureRead()
+      return { desfecho: 'vazio', bot: bot.name }
+    }
     if (isPass(answer.texto)) return passed()
     // A bot may copy the way messages reach it ("[#4] Bia: …", seen on the trial run on 2026-12-01):
     // that prefix is taken off. A message longer than the group keeps is cut, not lost.
@@ -473,12 +502,14 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       shared.warn?.(`${bot.name} passou com uma nota no grupo: ${said.replace(/\s+/g, ' ').slice(0, 160)}`)
       return passed()
     }
-    if (!said) return { desfecho: 'vazio', bot: bot.name }
+    if (!said) {
+      await ensureRead()
+      return { desfecho: 'vazio', bot: bot.name }
+    }
     if (isPass(said)) return passed()
     const texto = said.length > TEXT_LIMIT ? `${said.slice(0, TEXT_LIMIT - 1)}…` : said
-    const posted = await rooms.post(roomId, { de: botId, texto })
-    // Nobody spoke while it worked: its own message is already in its conversation, not new for it.
-    if (posted.seq === delivered + 1) await rooms.markRead(roomId, botId, posted.seq)
+    // Nobody spoke while it worked: advance lidoAte in the same atomic write as post.
+    const posted = await rooms.post(roomId, { de: botId, texto, markReadIfNext: delivered })
     await relay(roomId, botId)
     return { desfecho: 'falou', bot: bot.name, mensagem: posted }
   }
@@ -687,7 +718,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
       if (!room) return false
       generations.set(roomId, (generations.get(roomId) ?? 0) + 1)
       await retire(Object.values(room.conversas ?? {}))
-      const removed = await rooms.remove(roomId)
+      const removed = await lockWrite('apagar o grupo', () => rooms.remove(roomId))
       thinking.delete(roomId)
       notices.delete(roomId)
       bump()
@@ -696,7 +727,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
     /** New bots for a group: a bot that leaves has its conversation there archived (it stops running as the bot). */
     async setMembers(roomId, membros) {
       const before = rooms.get(roomId)
-      const room = await rooms.setMembers(roomId, membros)
+      const room = await lockWrite('atualizar os membros do grupo', () => rooms.setMembers(roomId, membros))
       await retire(Object.entries(before?.conversas ?? {}).filter(([botId]) => !room.membros.includes(botId)).map(([, sessionId]) => sessionId))
       bump()
       return room
@@ -1115,7 +1146,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
      * conversation starts in the background (the screen follows the thread). Returns the message.
      */
     async say(roomId, texto, { respondeA } = {}) {
-      const message = await rooms.post(roomId, { de: USER, texto, respondeA })
+      const message = await lockWrite('enviar mensagem no grupo', () => rooms.post(roomId, { de: USER, texto, respondeA }))
       bump()
       triggers.set(roomId, message.seq)
       // The uncalled members' order starts one further at each message of the person.
@@ -1142,7 +1173,7 @@ export function createMeeting(ctx, shared, { rooms, root, guardMs = TURN_GUARD_M
         throw new Error(wanted && matches.length ? `Há mais de um grupo com esse nome. Diga qual: ${names}.` : `Diga em qual grupo. Você está em: ${names}.`)
       }
       const room = matches[0]
-      const message = await rooms.post(room.id, { de: botId, texto })
+      const message = await lockWrite(`enviar mensagem de ${shared.roster.get(botId)?.name ?? botId} no grupo`, () => rooms.post(room.id, { de: botId, texto }))
       bump()
       // Its question joins the talk going on, if any: no pass from now on is opened by it. Marked right
       // after the post, before anything awaits, so a pass that starts meanwhile already knows (review).

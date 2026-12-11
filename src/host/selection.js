@@ -35,23 +35,37 @@ const known = new Map()
 
 /**
  * The model a bot thinks with: what its own chat uses now; else the model of its record; else null (the
- * person's default). A live chat is read from memory; a stopped one from its stored log.
+ * person's default). A live chat is read from memory; a stopped one from its stored log (pass fresh: true
+ * to bypass the one-minute cache when the latest choice matters, such as opening a new conversation).
  */
-export async function botSelection(ctx, shared, bot, { now = Date.now } = {}) {
+export async function botSelection(ctx, shared, bot, { now = Date.now, fresh = false } = {}) {
   if (!bot) return null
   if (bot.sessionId) {
     const live = ctx.agents?.get?.(bot.sessionId)
     let selection
+    let readLive = false
     if (live?.session?.snapshotEvents) {
-      selection = chatSelection(live.session.snapshotEvents())
-    } else {
-      const cached = known.get(bot.sessionId)
-      if (cached && now() - cached.at < READ_AGAIN_MS) return cached.selection ?? bot.model ?? null
-      const stored = await Promise.resolve(shared.sessionLog?.read?.(bot.sessionId)).catch(() => undefined)
-      selection = chatSelection(stored?.events ?? [])
+      try {
+        selection = chatSelection(live.session.snapshotEvents())
+        readLive = true
+      } catch {
+        // Closed or unreadable in memory: fall back to the stored log below.
+      }
     }
-    known.set(bot.sessionId, { at: now(), selection })
-    if (known.size > 200) known.delete(known.keys().next().value)
+    let cacheable = readLive
+    if (!readLive) {
+      const cached = !fresh ? known.get(bot.sessionId) : undefined
+      if (cached && now() - cached.at < READ_AGAIN_MS) return cached.selection ?? bot.model ?? null
+      const stored = await Promise.resolve()
+        .then(() => shared.sessionLog?.read?.(bot.sessionId))
+        .catch(() => undefined)
+      selection = chatSelection(stored?.events ?? [])
+      cacheable = stored !== undefined
+    }
+    if (cacheable) {
+      known.set(bot.sessionId, { at: now(), selection })
+      if (known.size > 200) known.delete(known.keys().next().value)
+    }
     if (selection) return selection
   }
   return bot.model ?? null

@@ -159,3 +159,74 @@ test('an id that is not a plain name reaches no file, and an unreadable room fil
     done()
   }
 })
+
+test('concurrent writes to the same room serialize cleanly without writer lock timeouts or stale-cache loss', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'salas-concorrencia-'))
+  const files = createFiles({ lockWaitMs: 300 })
+  const members = ['ana', 'bia', 'cris', 'duda', 'eva', 'fabi']
+  const rooms = createRooms({ root, files, exists: (id) => BOTS.has(id), newId: () => 'sala-cheia' })
+  try {
+    const { id } = await rooms.create({ nome: 'Concorrência', membros: members })
+    await rooms.post(id, { de: USER, texto: 'Mensagem inicial' })
+    // Fire 24 concurrent mutations on the exact same room file (posts, markRead, setConversation).
+    const ops = [
+      ...members.map((botId) => rooms.setConversation(id, botId, `sess-${botId}`)),
+      ...members.map((botId) => rooms.markRead(id, botId, 1)),
+      ...members.map((botId, idx) => rooms.post(id, { de: botId, texto: `Fala A de ${botId} #${idx}` })),
+      ...members.map((botId, idx) => rooms.post(id, { de: botId, texto: `Fala B de ${botId} #${idx}` })),
+    ]
+    await Promise.all(ops)
+    const room = rooms.get(id)
+    assert.equal(room.fio.length, 13, 'all 12 concurrent posts preserved alongside the initial message')
+    assert.deepEqual(
+      room.fio.map((m) => m.seq),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+      'monotonic sequence numbers without gaps or collisions',
+    )
+    for (const botId of members) {
+      assert.equal(room.conversas[botId], `sess-${botId}`)
+      assert.equal(room.lidoAte[botId], 1)
+    }
+
+    // A failed write chained concurrently behind another write never blocks the caller queued right behind it.
+    const target = path.join(root, 'salas', `${id}.json`)
+    const failed = files.update(target, () => {
+      throw new Error('falha proposital')
+    })
+    const after = rooms.post(id, { de: USER, texto: 'Depois da falha' })
+    await assert.rejects(failed, /falha proposital/)
+    assert.equal((await after).seq, 14)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('post with markReadIfNext advances lidoAte to own seq if alone or at least to delivered if another spoke', async () => {
+  const { rooms, done } = setup()
+  try {
+    const { id } = await rooms.create({ membros: ['ana', 'bia'] })
+    await rooms.post(id, { de: USER, texto: 'Pergunta' })
+    // Nobody spoke after seq 1: ana posts seq 2 with markReadIfNext: 1 -> lidoAte.ana becomes 2 atomically.
+    const m2 = await rooms.post(id, { de: 'ana', texto: 'Resposta', markReadIfNext: 1 })
+    assert.equal(m2.seq, 2)
+    assert.equal(rooms.get(id).lidoAte.ana, 2)
+    assert.deepEqual(rooms.newFor(id, 'ana'), [])
+
+    // bia spoke (seq 3) while ana was working on seq 2 (even if ana's earlier markRead failed while lidoAte was still 0).
+    const { id: id2 } = await rooms.create({ membros: ['ana', 'bia'] })
+    await rooms.post(id2, { de: USER, texto: 'Tema' })
+    await rooms.post(id2, { de: 'bia', texto: 'Bia falou primeiro' })
+    const m3 = await rooms.post(id2, { de: 'ana', texto: 'Ana falou depois', markReadIfNext: 1 })
+    assert.equal(m3.seq, 3)
+    assert.equal(rooms.get(id2).lidoAte.ana, 1, 'guarantees at least delivered=1 without skipping bia message #2')
+    assert.deepEqual(
+      rooms.newFor(id2, 'ana').map((m) => [m.seq, m.proprio]),
+      [
+        [2, false],
+        [3, true],
+      ],
+    )
+  } finally {
+    done()
+  }
+})

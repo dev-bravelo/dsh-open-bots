@@ -156,8 +156,12 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
     /**
      * A message in the thread, from the person (USER) or from a member, optionally replying to an earlier
      * message (its seq). Numbers never repeat in a room, even after old messages leave the thread.
+     * When `markReadIfNext` is passed for a member, `lidoAte[de]` advances in the same atomic write:
+     * to `message.seq` if nobody else spoke meanwhile (`seq === markReadIfNext + 1`), or to at least
+     * `Math.min(markReadIfNext, message.seq - 1)` otherwise so an earlier transient `markRead` failure
+     * never re-delivers messages this turn already answered without skipping concurrent replies.
      */
-    async post(roomId, { de, texto, respondeA }) {
+    async post(roomId, { de, texto, respondeA, markReadIfNext }) {
       const text = String(texto ?? '').trim()
       if (!text) throw new Error('A mensagem está vazia.')
       if (text.length > TEXT_LIMIT) throw new Error(`A mensagem passa de ${TEXT_LIMIT} caracteres.`)
@@ -170,9 +174,12 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
         if (room.fio.length > threadLimit) room.fio.splice(0, room.fio.length - threadLimit)
         // A member who speaks no longer "read and passed".
         if (de !== USER) delete room.passaram[de]
-        // Saying something does not move the member's reading point: while it worked, others may have
-        // spoken, and those messages are still new for it. Its own come back marked as its own (newFor);
-        // whoever runs the turn marks as read what it delivered (markRead).
+        // Advance lidoAte atomically in the same write: past own message when nobody spoke meanwhile,
+        // or at least up to markReadIfNext so messages already answered are never re-delivered.
+        if (de !== USER && Number.isInteger(markReadIfNext) && markReadIfNext >= 0) {
+          const floor = message.seq === markReadIfNext + 1 ? message.seq : Math.min(markReadIfNext, message.seq - 1)
+          room.lidoAte[de] = Math.max(room.lidoAte[de] ?? 0, floor)
+        }
         return { ...message }
       })
     },
@@ -205,7 +212,10 @@ export function createRooms({ root, files, exists = () => true, now = Date.now, 
         // Only a real message number: anything else (null, '', false, negative, fractional) never lowers a good mark.
         const n = Number(seq)
         if (!Number.isInteger(n) || n < 1) return room.passaram[botId]
-        room.passaram[botId] = Math.min(n, lastSeq(room))
+        const marked = Math.min(n, lastSeq(room))
+        room.passaram[botId] = marked
+        // Having read up to `marked` and passed also guarantees the reading point is at least `marked`.
+        room.lidoAte[botId] = Math.max(room.lidoAte[botId] ?? 0, marked)
         return room.passaram[botId]
       })
     },
